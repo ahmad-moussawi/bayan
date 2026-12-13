@@ -2,12 +2,19 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
+  AlterTableRequest,
+  CharsetInfo,
+  CreateDatabaseRequest,
+  CreateTableRequest,
+  DDLResult,
   DatabaseInfo,
   DatabaseObjects,
+  DatabaseProgrammables,
   ExecuteQueryRequest,
   ExecuteQueryResponse,
   RowFilter,
   RowPage,
+  TableOperationRequest,
   TableSchema,
 } from '../models/database.model';
 
@@ -15,11 +22,33 @@ import {
 export class DbApiService {
   private readonly http = inject(HttpClient);
 
+  async listCharsets(): Promise<CharsetInfo[]> {
+    const res = await firstValueFrom(
+      this.http.get<{ charsets: CharsetInfo[] }>('/api/v1/charsets')
+    );
+    return res.charsets ?? [];
+  }
+
   async listDatabases(): Promise<DatabaseInfo[]> {
     const res = await firstValueFrom(
       this.http.get<{ databases: DatabaseInfo[] }>('/api/v1/databases')
     );
     return res.databases ?? [];
+  }
+
+  async createDatabase(req: CreateDatabaseRequest): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.post<DDLResult>('/api/v1/databases', req)
+    );
+  }
+
+  async dropDatabase(database: string, preview = false): Promise<DDLResult> {
+    const params = preview ? new HttpParams().set('preview', 'true') : undefined;
+    return firstValueFrom(
+      this.http.delete<DDLResult>(`/api/v1/databases/${enc(database)}`, {
+        params,
+      })
+    );
   }
 
   async listObjects(database: string): Promise<DatabaseObjects> {
@@ -32,6 +61,83 @@ export class DbApiService {
     return firstValueFrom(
       this.http.get<TableSchema>(
         `/api/v1/databases/${enc(database)}/tables/${enc(table)}/schema`
+      )
+    );
+  }
+
+  async createTable(database: string, req: CreateTableRequest): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.post<DDLResult>(`/api/v1/databases/${enc(database)}/tables`, req)
+    );
+  }
+
+  async alterTable(
+    database: string,
+    table: string,
+    req: AlterTableRequest
+  ): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.post<DDLResult>(
+        `/api/v1/databases/${enc(database)}/tables/${enc(table)}/alter`,
+        req
+      )
+    );
+  }
+
+  async tableOperation(
+    database: string,
+    table: string,
+    req: TableOperationRequest
+  ): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.post<DDLResult>(
+        `/api/v1/databases/${enc(database)}/tables/${enc(table)}/operations`,
+        req
+      )
+    );
+  }
+
+  async showCreateTable(database: string, table: string): Promise<string> {
+    const res = await firstValueFrom(
+      this.http.get<{ ddl: string }>(
+        `/api/v1/databases/${enc(database)}/tables/${enc(table)}/ddl`
+      )
+    );
+    return res.ddl;
+  }
+
+  async listProgrammables(database: string): Promise<DatabaseProgrammables> {
+    return firstValueFrom(
+      this.http.get<DatabaseProgrammables>(
+        `/api/v1/databases/${enc(database)}/programmables`
+      )
+    );
+  }
+
+  async showCreateProgrammable(
+    database: string,
+    kind: string,
+    name: string
+  ): Promise<string> {
+    const res = await firstValueFrom(
+      this.http.get<{ ddl: string }>(
+        `/api/v1/databases/${enc(database)}/programmables/${enc(kind)}/${enc(name)}/ddl`
+      )
+    );
+    return res.ddl;
+  }
+
+  async dropProgrammable(
+    database: string,
+    kind: string,
+    name: string,
+    preview = false
+  ): Promise<DDLResult> {
+    const params = preview ? new HttpParams().set('preview', 'true') : undefined;
+    return firstValueFrom(
+      this.http.delete<DDLResult>(
+        `/api/v1/databases/${enc(database)}/programmables/${enc(kind)}/${enc(name)}`,
+        { params }
       )
     );
   }

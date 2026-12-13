@@ -42,6 +42,15 @@ func (f *fakeConn) Capabilities() db.Capabilities {
 func (f *fakeConn) ListDatabases(context.Context) ([]db.DatabaseInfo, error) {
 	return []db.DatabaseInfo{{Name: "woodb_dev", Charset: "utf8mb4"}}, nil
 }
+func (f *fakeConn) ListCharsets(context.Context) ([]db.CharsetInfo, error) {
+	return []db.CharsetInfo{{Charset: "utf8mb4", DefaultCollation: "utf8mb4_0900_ai_ci", Collations: []string{"utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci"}}}, nil
+}
+func (f *fakeConn) CreateDatabase(_ context.Context, req db.CreateDatabaseRequest) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: "CREATE DATABASE `" + req.Name + "`", Executed: !req.Preview}, nil
+}
+func (f *fakeConn) DropDatabase(_ context.Context, database string, preview bool) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: "DROP DATABASE `" + database + "`", Executed: !preview}, nil
+}
 func (f *fakeConn) ListObjects(_ context.Context, database string) (*db.DatabaseObjects, error) {
 	return &db.DatabaseObjects{
 		Database: database,
@@ -59,6 +68,33 @@ func (f *fakeConn) GetTableSchema(_ context.Context, database, table string) (*d
 			{Name: "email", Type: "varchar(255)"},
 		},
 	}, nil
+}
+func (f *fakeConn) CreateTable(_ context.Context, req db.CreateTableRequest) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: "CREATE TABLE `" + req.Database + "`.`" + req.Name + "` (...)", Executed: !req.Preview}, nil
+}
+func (f *fakeConn) AlterTable(_ context.Context, req db.AlterTableRequest) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: "ALTER TABLE `" + req.Database + "`.`" + req.Table + "` ...", Executed: !req.Preview}, nil
+}
+func (f *fakeConn) TableOperation(_ context.Context, req db.TableOperationRequest) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: req.Action + " `" + req.Table + "`", Executed: !req.Preview}, nil
+}
+func (f *fakeConn) ShowCreateTable(_ context.Context, _, table string) (string, error) {
+	return "CREATE TABLE `" + table + "` (`id` bigint NOT NULL)", nil
+}
+func (f *fakeConn) ListProgrammables(_ context.Context, database string) (*db.DatabaseProgrammables, error) {
+	return &db.DatabaseProgrammables{
+		Database: database,
+		Views:    []db.ProgrammableSummary{{Name: "v_users", Kind: "view"}},
+		Triggers: []db.ProgrammableSummary{{Name: "tr_users", Kind: "trigger", Table: "users", Timing: "BEFORE", Event: "INSERT"}},
+		Routines: []db.ProgrammableSummary{{Name: "sp_ping", Kind: "procedure"}},
+		Events:   []db.ProgrammableSummary{},
+	}, nil
+}
+func (f *fakeConn) ShowCreateProgrammable(_ context.Context, _, kind, name string) (string, error) {
+	return "CREATE " + kind + " `" + name + "` ...", nil
+}
+func (f *fakeConn) DropProgrammable(_ context.Context, database, kind, name string, preview bool) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: "DROP " + kind + " `" + database + "`.`" + name + "`", Executed: !preview}, nil
 }
 func (f *fakeConn) QueryRows(_ context.Context, req db.RowQueryRequest) (*db.RowPage, error) {
 	return &db.RowPage{
@@ -282,5 +318,96 @@ func TestReadOnlySessionBlocksMutations(t *testing.T) {
 	h.ServeHTTP(insRec, insReq)
 	if insRec.Code != http.StatusForbidden {
 		t.Fatalf("read-only insert status = %d, want 403", insRec.Code)
+	}
+
+	// Preview DDL is still allowed in read-only mode, while execution is blocked.
+	prevReq := httptest.NewRequest(http.MethodPost, "/api/v1/databases", bytes.NewBufferString(`{"name":"test_db","preview":true}`))
+	prevReq.Host = "127.0.0.1:8080"
+	prevReq.AddCookie(cookie)
+	prevReq.Header.Set(csrfHeaderName, resp.CSRFToken)
+	prevRec := httptest.NewRecorder()
+	h.ServeHTTP(prevRec, prevReq)
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("read-only preview create db status = %d, want 200", prevRec.Code)
+	}
+
+	execReq := httptest.NewRequest(http.MethodPost, "/api/v1/databases", bytes.NewBufferString(`{"name":"test_db","preview":false}`))
+	execReq.Host = "127.0.0.1:8080"
+	execReq.AddCookie(cookie)
+	execReq.Header.Set(csrfHeaderName, resp.CSRFToken)
+	execRec := httptest.NewRecorder()
+	h.ServeHTTP(execRec, execReq)
+	if execRec.Code != http.StatusForbidden {
+		t.Fatalf("read-only create db status = %d, want 403", execRec.Code)
+	}
+}
+
+func TestPhase2DDLAndProgrammableHandlers(t *testing.T) {
+	fc := &fakeConn{}
+	db.Register("mysql", &fakeDriver{conn: fc})
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeLocal
+
+	sessions := session.NewManager(time.Minute, time.Minute)
+	defer sessions.CloseAll()
+
+	h := NewHandler(&cfg, sessions, testLogger())
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"engine":"mysql","host":"127.0.0.1","username":"root"}`))
+	loginReq.Host = "127.0.0.1:8080"
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	var authResp authResponse
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &authResp)
+	cookie := loginRec.Result().Cookies()[0]
+
+	doReq := func(method, target, body string) *httptest.ResponseRecorder {
+		var buf *bytes.Buffer
+		if body != "" {
+			buf = bytes.NewBufferString(body)
+		} else {
+			buf = &bytes.Buffer{}
+		}
+		req := httptest.NewRequest(method, target, buf)
+		req.Host = "127.0.0.1:8080"
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set(csrfHeaderName, authResp.CSRFToken)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := doReq(http.MethodGet, "/api/v1/charsets", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /charsets = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/databases", `{"name":"new_db"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /databases = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/databases/new_db/tables", `{"name":"items","columns":[{"name":"id","type":"INT"}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /tables = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/databases/new_db/tables/items/alter", `{"action":"drop_column","columnName":"old"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /alter = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/databases/new_db/tables/items/operations", `{"action":"optimize"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /operations = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/databases/new_db/tables/items/ddl", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /ddl = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/databases/new_db/programmables", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /programmables = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/databases/new_db/programmables/view/v_users/ddl", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /programmables/view/v_users/ddl = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/databases/new_db/programmables/view/v_users?preview=true", ""); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /programmables preview = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/databases/new_db", ""); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /databases = %d", rec.Code)
 	}
 }

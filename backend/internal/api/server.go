@@ -62,9 +62,19 @@ func NewHandler(cfg *config.Config, sessions *session.Manager, logger *slog.Logg
 	mux.HandleFunc("GET /api/v1/auth/me", handleMe(sessions))
 
 	// Schema & Objects
+	mux.HandleFunc("GET /api/v1/charsets", requireSession(sessions, handleListCharsets()))
 	mux.HandleFunc("GET /api/v1/databases", requireSession(sessions, handleListDatabases()))
+	mux.HandleFunc("POST /api/v1/databases", requireSession(sessions, handleCreateDatabase()))
+	mux.HandleFunc("DELETE /api/v1/databases/{db}", requireSession(sessions, handleDropDatabase()))
 	mux.HandleFunc("GET /api/v1/databases/{db}/objects", requireSession(sessions, handleListObjects()))
+	mux.HandleFunc("POST /api/v1/databases/{db}/tables", requireSession(sessions, handleCreateTable()))
 	mux.HandleFunc("GET /api/v1/databases/{db}/tables/{table}/schema", requireSession(sessions, handleGetTableSchema()))
+	mux.HandleFunc("GET /api/v1/databases/{db}/tables/{table}/ddl", requireSession(sessions, handleShowCreateTable()))
+	mux.HandleFunc("POST /api/v1/databases/{db}/tables/{table}/alter", requireSession(sessions, handleAlterTable()))
+	mux.HandleFunc("POST /api/v1/databases/{db}/tables/{table}/operations", requireSession(sessions, handleTableOperation()))
+	mux.HandleFunc("GET /api/v1/databases/{db}/programmables", requireSession(sessions, handleListProgrammables()))
+	mux.HandleFunc("GET /api/v1/databases/{db}/programmables/{kind}/{name}/ddl", requireSession(sessions, handleShowCreateProgrammable()))
+	mux.HandleFunc("DELETE /api/v1/databases/{db}/programmables/{kind}/{name}", requireSession(sessions, handleDropProgrammable()))
 
 	// Table Data CRUD
 	mux.HandleFunc("GET /api/v1/databases/{db}/tables/{table}/rows", requireSession(sessions, handleQueryRows()))

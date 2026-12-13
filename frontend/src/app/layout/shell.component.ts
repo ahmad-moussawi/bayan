@@ -16,6 +16,8 @@ import { WorkspaceService } from '../core/services/workspace.service';
 import { SchemaExplorerComponent } from '../features/explorer/schema-explorer.component';
 import { LoginComponent } from '../features/login/login.component';
 import { SqlTabComponent } from '../features/sql-editor/sql-tab.component';
+import { ProgrammableViewerComponent } from '../features/structure/programmable-viewer.component';
+import { TableDesignerComponent } from '../features/structure/table-designer.component';
 import { TableBrowserComponent } from '../features/table-browser/table-browser.component';
 
 @Component({
@@ -33,6 +35,8 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
     LoginComponent,
     SchemaExplorerComponent,
     TableBrowserComponent,
+    TableDesignerComponent,
+    ProgrammableViewerComponent,
     SqlTabComponent,
   ],
   template: `
@@ -150,6 +154,10 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
                     >
                       @if (tab.kind === 'table') {
                         <span class="rounded bg-emerald-500/15 px-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">T</span>
+                      } @else if (tab.kind === 'create-table') {
+                        <span class="rounded bg-emerald-500/15 px-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">+TBL</span>
+                      } @else if (tab.kind === 'programmable') {
+                        <span class="rounded bg-amber-500/15 px-1 text-[10px] font-bold text-amber-700 dark:text-amber-300">DDL</span>
                       } @else if (tab.kind === 'sql') {
                         <span class="rounded bg-blue-500/15 px-1 text-[10px] font-bold text-blue-700 dark:text-sky-300">SQL</span>
                       }
@@ -196,16 +204,27 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
                                   Connected Workspace
                                 </h1>
                                 <p class="mt-1 text-sm text-[var(--text-muted)]">
-                                  Browse tables in the sidebar or launch a SQL tab.
+                                  Browse tables, design schemas, inspect views/routines, or run SQL.
                                 </p>
                               </div>
-                              <button
-                                type="button"
-                                (click)="workspace.addSqlTab(schemaStore.activeDatabase() || undefined)"
-                                class="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 dark:text-slate-950"
-                              >
-                                + Open SQL Query
-                              </button>
+                              <div class="flex items-center gap-2">
+                                @if (!authService.session()?.readOnly && schemaStore.activeDatabase()) {
+                                  <button
+                                    type="button"
+                                    (click)="workspace.openCreateTableTab(schemaStore.activeDatabase())"
+                                    class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium hover:opacity-85"
+                                  >
+                                    + New Table
+                                  </button>
+                                }
+                                <button
+                                  type="button"
+                                  (click)="workspace.addSqlTab(schemaStore.activeDatabase() || undefined)"
+                                  class="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 dark:text-slate-950"
+                                >
+                                  + Open SQL Query
+                                </button>
+                              </div>
                             </div>
 
                             <div class="grid gap-4 sm:grid-cols-2">
@@ -267,6 +286,23 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
                         <app-table-browser
                           [database]="tab.database"
                           [table]="tab.table"
+                        />
+                      } @else if (tab.kind === 'create-table' && tab.database) {
+                        <app-table-designer
+                          [tabId]="tab.id"
+                          [database]="tab.database"
+                        />
+                      } @else if (
+                        tab.kind === 'programmable' &&
+                        tab.database &&
+                        tab.programmableKind &&
+                        tab.programmableName
+                      ) {
+                        <app-programmable-viewer
+                          [tabId]="tab.id"
+                          [database]="tab.database"
+                          [kind]="tab.programmableKind"
+                          [name]="tab.programmableName"
                         />
                       } @else {
                         <app-sql-tab

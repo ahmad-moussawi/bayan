@@ -23,10 +23,40 @@ func (s *stubConn) SetPoolLimits(int, int)                           {}
 func (s *stubConn) ListDatabases(context.Context) ([]db.DatabaseInfo, error) {
 	return nil, nil
 }
+func (s *stubConn) ListCharsets(context.Context) ([]db.CharsetInfo, error) {
+	return nil, nil
+}
+func (s *stubConn) CreateDatabase(context.Context, db.CreateDatabaseRequest) (*db.DDLResult, error) {
+	return nil, nil
+}
+func (s *stubConn) DropDatabase(context.Context, string, bool) (*db.DDLResult, error) {
+	return nil, nil
+}
 func (s *stubConn) ListObjects(context.Context, string) (*db.DatabaseObjects, error) {
 	return nil, nil
 }
 func (s *stubConn) GetTableSchema(context.Context, string, string) (*db.TableSchema, error) {
+	return nil, nil
+}
+func (s *stubConn) CreateTable(context.Context, db.CreateTableRequest) (*db.DDLResult, error) {
+	return nil, nil
+}
+func (s *stubConn) AlterTable(context.Context, db.AlterTableRequest) (*db.DDLResult, error) {
+	return nil, nil
+}
+func (s *stubConn) TableOperation(context.Context, db.TableOperationRequest) (*db.DDLResult, error) {
+	return nil, nil
+}
+func (s *stubConn) ShowCreateTable(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (s *stubConn) ListProgrammables(context.Context, string) (*db.DatabaseProgrammables, error) {
+	return nil, nil
+}
+func (s *stubConn) ShowCreateProgrammable(context.Context, string, string, string) (string, error) {
+	return "", nil
+}
+func (s *stubConn) DropProgrammable(context.Context, string, string, string, bool) (*db.DDLResult, error) {
 	return nil, nil
 }
 func (s *stubConn) QueryRows(context.Context, db.RowQueryRequest) (*db.RowPage, error) {

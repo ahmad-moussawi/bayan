@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  AlterTableRequest,
   ColumnInfo,
   ResultColumn,
   RowFilter,
@@ -21,6 +22,8 @@ import {
 } from '../../core/models/database.model';
 import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { DbApiService } from '../../core/services/db-api.service';
+import { SchemaStoreService } from '../../core/services/schema-store.service';
+import { TableOperationsComponent } from './table-operations.component';
 
 interface InspectedCell {
   rowIndex: number;
@@ -40,7 +43,7 @@ interface InsertFieldState {
 @Component({
   selector: 'app-table-browser',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CdkScrollable, FormsModule],
+  imports: [CdkScrollable, FormsModule, TableOperationsComponent],
   template: `
     <div class="flex h-full flex-col overflow-hidden">
       <!-- Top Action Bar -->
@@ -68,6 +71,15 @@ interface InsertFieldState {
               class="rounded px-2.5 py-1 transition-colors"
             >
               Structure
+            </button>
+            <button
+              type="button"
+              (click)="subView.set('operations')"
+              [class.bg-[var(--bg-panel)]]="subView() === 'operations'"
+              [class.font-semibold]="subView() === 'operations'"
+              class="rounded px-2.5 py-1 transition-colors"
+            >
+              Operations
             </button>
           </div>
         </div>
@@ -302,8 +314,8 @@ interface InsertFieldState {
             </div>
           </div>
         }
-      } @else {
-        <!-- Structure Sub-view -->
+      } @else if (subView() === 'structure') {
+        <!-- Editable Structure Sub-view -->
         <div cdkScrollable class="min-h-0 flex-1 space-y-6 overflow-y-auto p-4 text-xs">
           @if (schema(); as s) {
             <div class="flex flex-wrap gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
@@ -314,10 +326,22 @@ interface InsertFieldState {
               }
             </div>
 
+            <!-- Columns -->
             <section>
-              <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Columns ({{ s.columns.length }})
-              </h3>
+              <div class="mb-2 flex items-center justify-between">
+                <h3 class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Columns ({{ s.columns.length }})
+                </h3>
+                @if (!isReadOnly()) {
+                  <button
+                    type="button"
+                    (click)="openColumnModal()"
+                    class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 font-medium"
+                  >
+                    + Add Column
+                  </button>
+                }
+              </div>
               <div class="overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
                 <table class="w-full border-collapse text-left">
                   <thead class="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
@@ -329,6 +353,9 @@ interface InsertFieldState {
                       <th class="px-3 py-2">Default</th>
                       <th class="px-3 py-2">Extra</th>
                       <th class="px-3 py-2">Comment</th>
+                      @if (!isReadOnly()) {
+                        <th class="px-3 py-2 text-right">Actions</th>
+                      }
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-[var(--border-subtle)]">
@@ -349,6 +376,24 @@ interface InsertFieldState {
                         </td>
                         <td class="px-3 py-2 font-mono text-[var(--text-muted)]">{{ col.extra }}</td>
                         <td class="px-3 py-2 text-[var(--text-muted)]">{{ col.comment }}</td>
+                        @if (!isReadOnly()) {
+                          <td class="px-3 py-2 text-right whitespace-nowrap space-x-2">
+                            <button
+                              type="button"
+                              (click)="openColumnModal(col)"
+                              class="text-[var(--accent)] hover:underline"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              (click)="dropColumnWithConfirm(col.name)"
+                              class="text-red-600 hover:underline dark:text-red-400"
+                            >
+                              Drop
+                            </button>
+                          </td>
+                        }
                       </tr>
                     }
                   </tbody>
@@ -356,10 +401,22 @@ interface InsertFieldState {
               </div>
             </section>
 
+            <!-- Indexes -->
             <section>
-              <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Indexes ({{ s.indexes.length }})
-              </h3>
+              <div class="mb-2 flex items-center justify-between">
+                <h3 class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Indexes ({{ s.indexes.length }})
+                </h3>
+                @if (!isReadOnly()) {
+                  <button
+                    type="button"
+                    (click)="openIndexModal()"
+                    class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 font-medium"
+                  >
+                    + Add Index
+                  </button>
+                }
+              </div>
               <div class="overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
                 <table class="w-full border-collapse text-left">
                   <thead class="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
@@ -368,6 +425,9 @@ interface InsertFieldState {
                       <th class="px-3 py-2">Columns</th>
                       <th class="px-3 py-2">Unique</th>
                       <th class="px-3 py-2">Type</th>
+                      @if (!isReadOnly()) {
+                        <th class="px-3 py-2 text-right">Actions</th>
+                      }
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-[var(--border-subtle)]">
@@ -377,19 +437,42 @@ interface InsertFieldState {
                         <td class="px-3 py-2 font-mono">{{ idx.columns.join(', ') }}</td>
                         <td class="px-3 py-2">{{ idx.unique ? 'YES' : 'NO' }}</td>
                         <td class="px-3 py-2">{{ idx.type }}</td>
+                        @if (!isReadOnly()) {
+                          <td class="px-3 py-2 text-right">
+                            <button
+                              type="button"
+                              (click)="dropIndexWithConfirm(idx.name)"
+                              class="text-red-600 hover:underline dark:text-red-400"
+                            >
+                              Drop
+                            </button>
+                          </td>
+                        }
                       </tr>
                     } @empty {
-                      <tr><td colspan="4" class="px-3 py-3 text-[var(--text-muted)]">No indexes.</td></tr>
+                      <tr><td [attr.colspan]="isReadOnly() ? 4 : 5" class="px-3 py-3 text-[var(--text-muted)]">No indexes.</td></tr>
                     }
                   </tbody>
                 </table>
               </div>
             </section>
 
+            <!-- Foreign Keys -->
             <section>
-              <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Foreign Keys ({{ s.foreignKeys.length }})
-              </h3>
+              <div class="mb-2 flex items-center justify-between">
+                <h3 class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Foreign Keys ({{ s.foreignKeys.length }})
+                </h3>
+                @if (!isReadOnly()) {
+                  <button
+                    type="button"
+                    (click)="openFKModal()"
+                    class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 font-medium"
+                  >
+                    + Add Foreign Key
+                  </button>
+                }
+              </div>
               <div class="overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
                 <table class="w-full border-collapse text-left">
                   <thead class="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
@@ -399,6 +482,9 @@ interface InsertFieldState {
                       <th class="px-3 py-2">References</th>
                       <th class="px-3 py-2">On Update</th>
                       <th class="px-3 py-2">On Delete</th>
+                      @if (!isReadOnly()) {
+                        <th class="px-3 py-2 text-right">Actions</th>
+                      }
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-[var(--border-subtle)]">
@@ -409,9 +495,20 @@ interface InsertFieldState {
                         <td class="px-3 py-2 font-mono">{{ fk.referencedTable }}.{{ fk.referencedColumn }}</td>
                         <td class="px-3 py-2">{{ fk.onUpdate }}</td>
                         <td class="px-3 py-2">{{ fk.onDelete }}</td>
+                        @if (!isReadOnly()) {
+                          <td class="px-3 py-2 text-right">
+                            <button
+                              type="button"
+                              (click)="dropFKWithConfirm(fk.name)"
+                              class="text-red-600 hover:underline dark:text-red-400"
+                            >
+                              Drop
+                            </button>
+                          </td>
+                        }
                       </tr>
                     } @empty {
-                      <tr><td colspan="5" class="px-3 py-3 text-[var(--text-muted)]">No foreign keys.</td></tr>
+                      <tr><td [attr.colspan]="isReadOnly() ? 5 : 6" class="px-3 py-3 text-[var(--text-muted)]">No foreign keys.</td></tr>
                     }
                   </tbody>
                 </table>
@@ -419,6 +516,12 @@ interface InsertFieldState {
             </section>
           }
         </div>
+      } @else {
+        <app-table-operations
+          class="min-h-0 flex-1"
+          [database]="database()"
+          [table]="table()"
+        />
       }
 
       <!-- Cell Inspector / Inline Edit Dialog -->
@@ -543,7 +646,7 @@ interface InsertFieldState {
         </form>
       </dialog>
 
-      <!-- Delete Confirmation Dialog -->
+      <!-- Delete Rows Dialog -->
       <dialog
         #deleteDialog
         aria-labelledby="delete-dialog-title"
@@ -576,6 +679,325 @@ interface InsertFieldState {
           </div>
         </div>
       </dialog>
+
+      <!-- Add / Edit Column Dialog -->
+      <dialog
+        #columnDialog
+        aria-labelledby="column-dialog-title"
+        class="m-auto w-full max-w-lg rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
+      >
+        <form (ngSubmit)="submitColumnAlter(false)" class="space-y-3 text-xs">
+          <h1 id="column-dialog-title" class="text-sm font-semibold">
+            {{ colEditingOrigName ? 'Modify Column ' + colEditingOrigName : 'Add Column' }}
+          </h1>
+
+          <div class="grid grid-cols-2 gap-3">
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Name</span>
+              <input
+                [(ngModel)]="colForm.name"
+                name="colFormName"
+                type="text"
+                required
+                autofocus
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+              />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Type</span>
+              <input
+                [(ngModel)]="colForm.type"
+                name="colFormType"
+                type="text"
+                required
+                placeholder="VARCHAR(255)"
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+              />
+            </label>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3">
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Default (optional)</span>
+              <input
+                [(ngModel)]="colForm.defaultValue"
+                name="colFormDefault"
+                type="text"
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+              />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Comment</span>
+              <input
+                [(ngModel)]="colForm.comment"
+                name="colFormComment"
+                type="text"
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5"
+              />
+            </label>
+          </div>
+
+          <div class="flex flex-wrap gap-4">
+            <label class="flex items-center gap-1.5">
+              <input [(ngModel)]="colForm.nullable" name="colFormNull" type="checkbox" />
+              <span>Nullable</span>
+            </label>
+            <label class="flex items-center gap-1.5">
+              <input [(ngModel)]="colForm.autoIncrement" name="colFormAI" type="checkbox" />
+              <span>AUTO_INCREMENT</span>
+            </label>
+            <label class="flex items-center gap-1.5">
+              <input [(ngModel)]="colForm.defaultExpr" name="colFormExpr" type="checkbox" />
+              <span>Expression default (e.g. CURRENT_TIMESTAMP)</span>
+            </label>
+          </div>
+
+          @if (alterPreviewSQL(); as sql) {
+            <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
+          }
+
+          <div class="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              (click)="closeColumnDialog()"
+              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              (click)="submitColumnAlter(true)"
+              [disabled]="saving()"
+              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
+            >
+              Preview SQL
+            </button>
+            <button
+              type="submit"
+              [disabled]="saving()"
+              class="rounded-md bg-[var(--accent)] px-3 py-1.5 font-semibold text-white dark:text-slate-950"
+            >
+              Apply
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <!-- Add Index Dialog -->
+      <dialog
+        #indexDialog
+        aria-labelledby="index-dialog-title"
+        class="m-auto w-full max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
+      >
+        <form (ngSubmit)="submitIndexAlter(false)" class="space-y-3 text-xs">
+          <h1 id="index-dialog-title" class="text-sm font-semibold">Add Index</h1>
+          <label class="block">
+            <span class="mb-1 block font-medium text-[var(--text-muted)]">Index Name</span>
+            <input
+              [(ngModel)]="idxForm.name"
+              name="idxFormName"
+              type="text"
+              autofocus
+              placeholder="idx_email"
+              class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+            />
+          </label>
+          <label class="block">
+            <span class="mb-1 block font-medium text-[var(--text-muted)]">Columns (comma-separated)</span>
+            <input
+              [(ngModel)]="idxForm.columnsCsv"
+              name="idxFormCols"
+              type="text"
+              required
+              placeholder="email"
+              class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+            />
+          </label>
+          <div class="flex items-center gap-4">
+            <label class="flex items-center gap-1.5">
+              <input [(ngModel)]="idxForm.unique" name="idxFormUnique" type="checkbox" />
+              <span>Unique</span>
+            </label>
+            <select
+              [(ngModel)]="idxForm.type"
+              name="idxFormType"
+              class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1"
+            >
+              <option value="BTREE">BTREE</option>
+              <option value="HASH">HASH</option>
+              <option value="FULLTEXT">FULLTEXT</option>
+            </select>
+          </div>
+
+          @if (alterPreviewSQL(); as sql) {
+            <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
+          }
+
+          <div class="flex justify-end gap-2">
+            <button
+              type="button"
+              (click)="closeIndexDialog()"
+              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              (click)="submitIndexAlter(true)"
+              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
+            >
+              Preview SQL
+            </button>
+            <button
+              type="submit"
+              class="rounded-md bg-[var(--accent)] px-3 py-1.5 font-semibold text-white dark:text-slate-950"
+            >
+              Add Index
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <!-- Add Foreign Key Dialog -->
+      <dialog
+        #fkDialog
+        aria-labelledby="fk-dialog-title"
+        class="m-auto w-full max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
+      >
+        <form (ngSubmit)="submitFKAlter(false)" class="space-y-3 text-xs">
+          <h1 id="fk-dialog-title" class="text-sm font-semibold">Add Foreign Key</h1>
+          <label class="block">
+            <span class="mb-1 block font-medium text-[var(--text-muted)]">Constraint Name (optional)</span>
+            <input
+              [(ngModel)]="fkForm.name"
+              name="fkFormName"
+              type="text"
+              autofocus
+              class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+            />
+          </label>
+          <label class="block">
+            <span class="mb-1 block font-medium text-[var(--text-muted)]">Local Column</span>
+            <input
+              [(ngModel)]="fkForm.column"
+              name="fkFormCol"
+              type="text"
+              required
+              class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+            />
+          </label>
+          <div class="grid grid-cols-2 gap-3">
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Referenced Table</span>
+              <input
+                [(ngModel)]="fkForm.referencedTable"
+                name="fkFormRefTbl"
+                type="text"
+                required
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+              />
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Referenced Column</span>
+              <input
+                [(ngModel)]="fkForm.referencedColumn"
+                name="fkFormRefCol"
+                type="text"
+                required
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+              />
+            </label>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">On Delete</span>
+              <select
+                [(ngModel)]="fkForm.onDelete"
+                name="fkFormDel"
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5"
+              >
+                <option value="">Default</option>
+                <option value="CASCADE">CASCADE</option>
+                <option value="RESTRICT">RESTRICT</option>
+                <option value="SET NULL">SET NULL</option>
+                <option value="NO ACTION">NO ACTION</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">On Update</span>
+              <select
+                [(ngModel)]="fkForm.onUpdate"
+                name="fkFormUpd"
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5"
+              >
+                <option value="">Default</option>
+                <option value="CASCADE">CASCADE</option>
+                <option value="RESTRICT">RESTRICT</option>
+                <option value="NO ACTION">NO ACTION</option>
+              </select>
+            </label>
+          </div>
+
+          @if (alterPreviewSQL(); as sql) {
+            <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
+          }
+
+          <div class="flex justify-end gap-2">
+            <button
+              type="button"
+              (click)="closeFKDialog()"
+              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              (click)="submitFKAlter(true)"
+              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
+            >
+              Preview SQL
+            </button>
+            <button
+              type="submit"
+              class="rounded-md bg-[var(--accent)] px-3 py-1.5 font-semibold text-white dark:text-slate-950"
+            >
+              Add FK
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <!-- Drop Structure Item Confirmation Dialog -->
+      <dialog
+        #dropAlterDialog
+        aria-labelledby="drop-alter-title"
+        class="m-auto w-full max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
+      >
+        <div class="space-y-4 text-xs">
+          <h1 id="drop-alter-title" class="text-sm font-semibold">Confirm Schema Change</h1>
+          @if (alterPreviewSQL(); as sql) {
+            <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
+          }
+          <div class="flex justify-end gap-2">
+            <button
+              type="button"
+              autofocus
+              (click)="closeDropAlterDialog()"
+              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              (click)="confirmDropAlter()"
+              [disabled]="saving()"
+              class="rounded-md bg-red-600 px-3 py-1.5 font-semibold text-white hover:bg-red-700"
+            >
+              Execute Drop
+            </button>
+          </div>
+        </div>
+      </dialog>
     </div>
   `,
 })
@@ -583,6 +1005,7 @@ export class TableBrowserComponent {
   private readonly api = inject(DbApiService);
   private readonly auth = inject(AuthService);
   private readonly clipboard = inject(Clipboard);
+  private readonly schemaStore = inject(SchemaStoreService);
 
   readonly database = input.required<string>();
   readonly table = input.required<string>();
@@ -590,8 +1013,12 @@ export class TableBrowserComponent {
   private readonly cellDialogRef = viewChild<ElementRef<HTMLDialogElement>>('cellDialog');
   private readonly insertDialogRef = viewChild<ElementRef<HTMLDialogElement>>('insertDialog');
   private readonly deleteDialogRef = viewChild<ElementRef<HTMLDialogElement>>('deleteDialog');
+  private readonly columnDialogRef = viewChild<ElementRef<HTMLDialogElement>>('columnDialog');
+  private readonly indexDialogRef = viewChild<ElementRef<HTMLDialogElement>>('indexDialog');
+  private readonly fkDialogRef = viewChild<ElementRef<HTMLDialogElement>>('fkDialog');
+  private readonly dropAlterDialogRef = viewChild<ElementRef<HTMLDialogElement>>('dropAlterDialog');
 
-  readonly subView = signal<'data' | 'structure'>('data');
+  readonly subView = signal<'data' | 'structure' | 'operations'>('data');
   readonly schema = signal<TableSchema | null>(null);
   readonly rowPage = signal<RowPage | null>(null);
   readonly loading = signal(false);
@@ -608,12 +1035,34 @@ export class TableBrowserComponent {
   readonly inspectedCell = signal<InspectedCell | null>(null);
   readonly insertFields = signal<InsertFieldState[]>([]);
   readonly copied = signal(false);
+  readonly alterPreviewSQL = signal<string | null>(null);
 
   filterCol = '';
   filterOp = '=';
   filterVal = '';
   editValue = '';
   editNull = false;
+
+  colEditingOrigName: string | null = null;
+  colForm = {
+    name: '',
+    type: 'VARCHAR(255)',
+    nullable: true,
+    defaultValue: '',
+    defaultExpr: false,
+    autoIncrement: false,
+    comment: '',
+  };
+  idxForm = { name: '', columnsCsv: '', unique: false, type: 'BTREE' };
+  fkForm = {
+    name: '',
+    column: '',
+    referencedTable: '',
+    referencedColumn: 'id',
+    onDelete: 'CASCADE',
+    onUpdate: '',
+  };
+  private pendingDropAlter: AlterTableRequest | null = null;
 
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
   readonly selectedCount = computed(() => this.selectedRowIndices().size);
@@ -954,6 +1403,177 @@ export class TableBrowserComponent {
       await this.loadRowsOnly();
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Failed to delete rows'));
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  // Structure DDL handlers
+  openColumnModal(col?: ColumnInfo): void {
+    this.alterPreviewSQL.set(null);
+    if (col) {
+      this.colEditingOrigName = col.name;
+      this.colForm = {
+        name: col.name,
+        type: col.type,
+        nullable: col.nullable,
+        defaultValue: col.default ?? '',
+        defaultExpr: (col.default ?? '').toUpperCase().startsWith('CURRENT_TIMESTAMP'),
+        autoIncrement: !!col.autoIncrement,
+        comment: col.comment ?? '',
+      };
+    } else {
+      this.colEditingOrigName = null;
+      this.colForm = {
+        name: '',
+        type: 'VARCHAR(255)',
+        nullable: true,
+        defaultValue: '',
+        defaultExpr: false,
+        autoIncrement: false,
+        comment: '',
+      };
+    }
+    this.columnDialogRef()?.nativeElement.showModal();
+  }
+
+  closeColumnDialog(): void {
+    this.columnDialogRef()?.nativeElement.close();
+  }
+
+  async submitColumnAlter(preview: boolean): Promise<void> {
+    const req: AlterTableRequest = {
+      action: this.colEditingOrigName ? 'modify_column' : 'add_column',
+      column: {
+        name: this.colEditingOrigName ?? this.colForm.name.trim(),
+        newName: this.colEditingOrigName ? this.colForm.name.trim() : undefined,
+        type: this.colForm.type.trim(),
+        nullable: this.colForm.nullable,
+        default: this.colForm.defaultValue.trim() !== '' ? this.colForm.defaultValue : null,
+        defaultExpr: this.colForm.defaultExpr,
+        autoIncrement: this.colForm.autoIncrement,
+        comment: this.colForm.comment.trim() || undefined,
+      },
+      preview,
+    };
+    await this.runAlter(req, preview, () => this.closeColumnDialog());
+  }
+
+  openIndexModal(): void {
+    this.alterPreviewSQL.set(null);
+    this.idxForm = { name: '', columnsCsv: '', unique: false, type: 'BTREE' };
+    this.indexDialogRef()?.nativeElement.showModal();
+  }
+
+  closeIndexDialog(): void {
+    this.indexDialogRef()?.nativeElement.close();
+  }
+
+  async submitIndexAlter(preview: boolean): Promise<void> {
+    const req: AlterTableRequest = {
+      action: 'add_index',
+      index: {
+        name: this.idxForm.name.trim(),
+        columns: this.idxForm.columnsCsv
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        unique: this.idxForm.unique,
+        type: this.idxForm.type,
+      },
+      preview,
+    };
+    await this.runAlter(req, preview, () => this.closeIndexDialog());
+  }
+
+  openFKModal(): void {
+    this.alterPreviewSQL.set(null);
+    this.fkForm = {
+      name: '',
+      column: '',
+      referencedTable: '',
+      referencedColumn: 'id',
+      onDelete: 'CASCADE',
+      onUpdate: '',
+    };
+    this.fkDialogRef()?.nativeElement.showModal();
+  }
+
+  closeFKDialog(): void {
+    this.fkDialogRef()?.nativeElement.close();
+  }
+
+  async submitFKAlter(preview: boolean): Promise<void> {
+    const req: AlterTableRequest = {
+      action: 'add_fk',
+      foreignKey: {
+        name: this.fkForm.name.trim() || undefined,
+        column: this.fkForm.column.trim(),
+        referencedTable: this.fkForm.referencedTable.trim(),
+        referencedColumn: this.fkForm.referencedColumn.trim(),
+        onDelete: this.fkForm.onDelete || undefined,
+        onUpdate: this.fkForm.onUpdate || undefined,
+      },
+      preview,
+    };
+    await this.runAlter(req, preview, () => this.closeFKDialog());
+  }
+
+  async dropColumnWithConfirm(colName: string): Promise<void> {
+    await this.openDropAlter({ action: 'drop_column', columnName: colName, preview: true });
+  }
+
+  async dropIndexWithConfirm(idxName: string): Promise<void> {
+    await this.openDropAlter({ action: 'drop_index', indexName: idxName, preview: true });
+  }
+
+  async dropFKWithConfirm(fkName: string): Promise<void> {
+    await this.openDropAlter({ action: 'drop_fk', foreignKeyName: fkName, preview: true });
+  }
+
+  private async openDropAlter(req: AlterTableRequest): Promise<void> {
+    this.pendingDropAlter = { ...req, preview: false };
+    this.alterPreviewSQL.set(null);
+    try {
+      const res = await this.api.alterTable(this.database(), this.table(), req);
+      this.alterPreviewSQL.set(res.sql);
+    } catch (err: unknown) {
+      this.error.set(extractApiError(err, 'Unable to preview DDL'));
+      return;
+    }
+    this.dropAlterDialogRef()?.nativeElement.showModal();
+  }
+
+  closeDropAlterDialog(): void {
+    this.dropAlterDialogRef()?.nativeElement.close();
+    this.pendingDropAlter = null;
+  }
+
+  async confirmDropAlter(): Promise<void> {
+    if (!this.pendingDropAlter) {
+      return;
+    }
+    await this.runAlter(this.pendingDropAlter, false, () => this.closeDropAlterDialog());
+  }
+
+  private async runAlter(
+    req: AlterTableRequest,
+    preview: boolean,
+    onSuccessClose: () => void
+  ): Promise<void> {
+    this.saving.set(true);
+    this.error.set(null);
+    try {
+      const res = await this.api.alterTable(this.database(), this.table(), req);
+      if (preview) {
+        this.alterPreviewSQL.set(res.sql);
+      } else {
+        onSuccessClose();
+        await this.refresh();
+        await this.schemaStore.refreshDatabase(this.database());
+      }
+    } catch (err: unknown) {
+      this.error.set(extractApiError(err, 'ALTER TABLE failed'));
     } finally {
       this.saving.set(false);
     }

@@ -50,6 +50,22 @@ type DatabaseInfo struct {
 	Collation string `json:"collation,omitempty"`
 }
 
+// CharsetInfo describes an available character set and its collations.
+type CharsetInfo struct {
+	Charset          string   `json:"charset"`
+	DefaultCollation string   `json:"defaultCollation"`
+	Description      string   `json:"description,omitempty"`
+	Collations       []string `json:"collations"`
+}
+
+// CreateDatabaseRequest defines parameters for creating a database.
+type CreateDatabaseRequest struct {
+	Name      string `json:"name"`
+	Charset   string `json:"charset,omitempty"`
+	Collation string `json:"collation,omitempty"`
+	Preview   bool   `json:"preview,omitempty"`
+}
+
 // ObjectSummary represents a table or view in a database.
 type ObjectSummary struct {
 	Name   string `json:"name"`
@@ -106,6 +122,104 @@ type TableSchema struct {
 	Columns     []ColumnInfo     `json:"columns"`
 	Indexes     []IndexInfo      `json:"indexes"`
 	ForeignKeys []ForeignKeyInfo `json:"foreignKeys"`
+}
+
+// ColumnSpec defines a column for CREATE TABLE or ALTER TABLE.
+type ColumnSpec struct {
+	Name          string  `json:"name"`
+	NewName       string  `json:"newName,omitempty"`
+	Type          string  `json:"type"`
+	Nullable      bool    `json:"nullable"`
+	Default       *string `json:"default,omitempty"`
+	DefaultExpr   bool    `json:"defaultExpr,omitempty"`
+	AutoIncrement bool    `json:"autoIncrement,omitempty"`
+	PrimaryKey    bool    `json:"primaryKey,omitempty"`
+	Comment       string  `json:"comment,omitempty"`
+	After         string  `json:"after,omitempty"`
+}
+
+// IndexSpec defines an index for CREATE TABLE or ALTER TABLE.
+type IndexSpec struct {
+	Name    string   `json:"name"`
+	Columns []string `json:"columns"`
+	Unique  bool     `json:"unique,omitempty"`
+	Primary bool     `json:"primary,omitempty"`
+	Type    string   `json:"type,omitempty"`
+}
+
+// ForeignKeySpec defines a foreign key for CREATE TABLE or ALTER TABLE.
+type ForeignKeySpec struct {
+	Name             string `json:"name,omitempty"`
+	Column           string `json:"column"`
+	ReferencedTable  string `json:"referencedTable"`
+	ReferencedColumn string `json:"referencedColumn"`
+	OnUpdate         string `json:"onUpdate,omitempty"`
+	OnDelete         string `json:"onDelete,omitempty"`
+}
+
+// CreateTableRequest defines parameters for creating a table.
+type CreateTableRequest struct {
+	Database    string           `json:"database"`
+	Name        string           `json:"name"`
+	Engine      string           `json:"engine,omitempty"`
+	Charset     string           `json:"charset,omitempty"`
+	Collation   string           `json:"collation,omitempty"`
+	Comment     string           `json:"comment,omitempty"`
+	Columns     []ColumnSpec     `json:"columns"`
+	Indexes     []IndexSpec      `json:"indexes,omitempty"`
+	ForeignKeys []ForeignKeySpec `json:"foreignKeys,omitempty"`
+	Preview     bool             `json:"preview,omitempty"`
+}
+
+// AlterTableRequest defines a structural alteration on an existing table.
+type AlterTableRequest struct {
+	Database       string          `json:"database"`
+	Table          string          `json:"table"`
+	Action         string          `json:"action"` // add_column | modify_column | drop_column | add_index | drop_index | add_fk | drop_fk
+	Column         *ColumnSpec     `json:"column,omitempty"`
+	ColumnName     string          `json:"columnName,omitempty"`
+	Index          *IndexSpec      `json:"index,omitempty"`
+	IndexName      string          `json:"indexName,omitempty"`
+	ForeignKey     *ForeignKeySpec `json:"foreignKey,omitempty"`
+	ForeignKeyName string          `json:"foreignKeyName,omitempty"`
+	Preview        bool            `json:"preview,omitempty"`
+}
+
+// TableOperationRequest defines maintenance or lifecycle operations on a table.
+type TableOperationRequest struct {
+	Database string `json:"database"`
+	Table    string `json:"table"`
+	Action   string `json:"action"` // rename | truncate | drop | optimize | analyze | check
+	NewName  string `json:"newName,omitempty"`
+	Preview  bool   `json:"preview,omitempty"`
+}
+
+// DDLResult reports generated SQL and whether it was executed.
+type DDLResult struct {
+	SQL      string         `json:"sql"`
+	Executed bool           `json:"executed"`
+	Columns  []ResultColumn `json:"columns,omitempty"`
+	Rows     [][]any        `json:"rows,omitempty"`
+}
+
+// ProgrammableSummary describes a view, trigger, routine, or event.
+type ProgrammableSummary struct {
+	Name    string `json:"name"`
+	Kind    string `json:"kind"` // view | trigger | procedure | function | event
+	Table   string `json:"table,omitempty"`
+	Timing  string `json:"timing,omitempty"`
+	Event   string `json:"event,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Definer string `json:"definer,omitempty"`
+}
+
+// DatabaseProgrammables groups non-table schema objects in a database.
+type DatabaseProgrammables struct {
+	Database string                `json:"database"`
+	Views    []ProgrammableSummary `json:"views"`
+	Triggers []ProgrammableSummary `json:"triggers"`
+	Routines []ProgrammableSummary `json:"routines"`
+	Events   []ProgrammableSummary `json:"events"`
 }
 
 // RowFilter defines a single WHERE condition on a column.
@@ -192,8 +306,18 @@ type Conn interface {
 	ServerVersion(ctx context.Context) (string, error)
 	SetPoolLimits(maxOpen, maxIdle int)
 	ListDatabases(ctx context.Context) ([]DatabaseInfo, error)
+	ListCharsets(ctx context.Context) ([]CharsetInfo, error)
+	CreateDatabase(ctx context.Context, req CreateDatabaseRequest) (*DDLResult, error)
+	DropDatabase(ctx context.Context, database string, preview bool) (*DDLResult, error)
 	ListObjects(ctx context.Context, database string) (*DatabaseObjects, error)
 	GetTableSchema(ctx context.Context, database, table string) (*TableSchema, error)
+	CreateTable(ctx context.Context, req CreateTableRequest) (*DDLResult, error)
+	AlterTable(ctx context.Context, req AlterTableRequest) (*DDLResult, error)
+	TableOperation(ctx context.Context, req TableOperationRequest) (*DDLResult, error)
+	ShowCreateTable(ctx context.Context, database, table string) (string, error)
+	ListProgrammables(ctx context.Context, database string) (*DatabaseProgrammables, error)
+	ShowCreateProgrammable(ctx context.Context, database, kind, name string) (string, error)
+	DropProgrammable(ctx context.Context, database, kind, name string, preview bool) (*DDLResult, error)
 	QueryRows(ctx context.Context, req RowQueryRequest) (*RowPage, error)
 	InsertRow(ctx context.Context, database, table string, values map[string]any) (int64, error)
 	UpdateRow(ctx context.Context, database, table string, key map[string]any, changes map[string]any) (int64, error)

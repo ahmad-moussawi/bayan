@@ -4,6 +4,20 @@ export interface DatabaseInfo {
   collation?: string;
 }
 
+export interface CharsetInfo {
+  charset: string;
+  defaultCollation: string;
+  description?: string;
+  collations: string[];
+}
+
+export interface CreateDatabaseRequest {
+  name: string;
+  charset?: string;
+  collation?: string;
+  preview?: boolean;
+}
+
 export interface ObjectSummary {
   name: string;
   type: 'table' | 'view' | string;
@@ -54,6 +68,100 @@ export interface TableSchema {
   columns: ColumnInfo[];
   indexes: IndexInfo[];
   foreignKeys: ForeignKeyInfo[];
+}
+
+export interface ColumnSpec {
+  name: string;
+  newName?: string;
+  type: string;
+  nullable: boolean;
+  default?: string | null;
+  defaultExpr?: boolean;
+  autoIncrement?: boolean;
+  primaryKey?: boolean;
+  comment?: string;
+  after?: string;
+}
+
+export interface IndexSpec {
+  name: string;
+  columns: string[];
+  unique?: boolean;
+  primary?: boolean;
+  type?: string;
+}
+
+export interface ForeignKeySpec {
+  name?: string;
+  column: string;
+  referencedTable: string;
+  referencedColumn: string;
+  onUpdate?: string;
+  onDelete?: string;
+}
+
+export interface CreateTableRequest {
+  database?: string;
+  name: string;
+  engine?: string;
+  charset?: string;
+  collation?: string;
+  comment?: string;
+  columns: ColumnSpec[];
+  indexes?: IndexSpec[];
+  foreignKeys?: ForeignKeySpec[];
+  preview?: boolean;
+}
+
+export interface AlterTableRequest {
+  action:
+    | 'add_column'
+    | 'modify_column'
+    | 'drop_column'
+    | 'add_index'
+    | 'drop_index'
+    | 'add_fk'
+    | 'drop_fk';
+  column?: ColumnSpec;
+  columnName?: string;
+  index?: IndexSpec;
+  indexName?: string;
+  foreignKey?: ForeignKeySpec;
+  foreignKeyName?: string;
+  preview?: boolean;
+}
+
+export interface TableOperationRequest {
+  action: 'rename' | 'truncate' | 'drop' | 'optimize' | 'analyze' | 'check';
+  newName?: string;
+  preview?: boolean;
+}
+
+export interface DDLResult {
+  sql: string;
+  executed: boolean;
+  columns?: ResultColumn[];
+  rows?: unknown[][];
+}
+
+export type ProgrammableKind = 'view' | 'trigger' | 'procedure' | 'function' | 'event';
+
+export interface ProgrammableSummary {
+  name: string;
+  kind: ProgrammableKind | string;
+  table?: string;
+  timing?: string;
+  event?: string;
+  status?: string;
+  definer?: string;
+}
+
+export interface DatabaseProgrammables {
+  database: string;
+  views: ProgrammableSummary[];
+  triggers: ProgrammableSummary[];
+  routines: ProgrammableSummary[];
+  events: ProgrammableSummary[];
 }
 
 export interface ResultColumn {
