@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"sync"
 )
@@ -222,6 +223,44 @@ type DatabaseProgrammables struct {
 	Events   []ProgrammableSummary `json:"events"`
 }
 
+// ExportRequest configures streaming SQL, CSV, or JSON export.
+type ExportRequest struct {
+	Database         string   `json:"database"`
+	Tables           []string `json:"tables,omitempty"`
+	Format           string   `json:"format"` // sql | csv | json
+	IncludeStructure bool     `json:"includeStructure"`
+	IncludeData      bool     `json:"includeData"`
+	BatchSize        int      `json:"batchSize,omitempty"`
+	LineEnding       string   `json:"lineEnding,omitempty"` // lf | crlf
+}
+
+// ImportProgress reports streaming SQL or CSV import progress.
+type ImportProgress struct {
+	Phase        string `json:"phase"` // running | done | error
+	Processed    int    `json:"processed"`
+	RowsAffected int64  `json:"rowsAffected"`
+	BytesRead    int64  `json:"bytesRead"`
+	TotalBytes   int64  `json:"totalBytes"`
+	Error        string `json:"error,omitempty"`
+}
+
+// ExplainResult holds tabular EXPLAIN output and optional EXPLAIN FORMAT=JSON.
+type ExplainResult struct {
+	SQL     string         `json:"sql"`
+	Columns []ResultColumn `json:"columns"`
+	Rows    [][]any        `json:"rows"`
+	RawJSON string         `json:"rawJson,omitempty"`
+}
+
+// SearchResult represents an object or column match across accessible schemas.
+type SearchResult struct {
+	Kind     string `json:"kind"` // database | table | view | column | routine
+	Database string `json:"database"`
+	Table    string `json:"table,omitempty"`
+	Name     string `json:"name"`
+	Detail   string `json:"detail,omitempty"`
+}
+
 // RowFilter defines a single WHERE condition on a column.
 type RowFilter struct {
 	Column   string `json:"column"`
@@ -324,6 +363,11 @@ type Conn interface {
 	DeleteRows(ctx context.Context, database, table string, keys []map[string]any) (int64, error)
 	ExecuteQuery(ctx context.Context, req ExecuteQueryRequest, onConnID func(uint64)) (*ExecuteQueryResponse, error)
 	KillQuery(ctx context.Context, connID uint64) error
+	Export(ctx context.Context, req ExportRequest, w io.Writer) error
+	ImportSQL(ctx context.Context, database string, r io.Reader, totalBytes int64, stopOnError bool, onProgress func(ImportProgress)) error
+	ImportCSV(ctx context.Context, database, table string, r io.Reader, totalBytes int64, hasHeader bool, onProgress func(ImportProgress)) error
+	ExplainQuery(ctx context.Context, database, sqlText string) (*ExplainResult, error)
+	GlobalSearch(ctx context.Context, query string, limit int) ([]SearchResult, error)
 	QuoteIdentifier(ident string) string
 }
 

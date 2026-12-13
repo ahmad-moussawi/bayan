@@ -10,9 +10,14 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ExecuteQueryResponse, StatementResult } from '../../core/models/database.model';
+import {
+  ExecuteQueryResponse,
+  ExplainResult,
+  StatementResult,
+} from '../../core/models/database.model';
 import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { DbApiService } from '../../core/services/db-api.service';
+import { QueryLibraryService } from '../../core/services/query-library.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { ThemeService } from '../../core/services/theme.service';
 import { SqlEditorComponent } from './sql-editor.component';
@@ -48,6 +53,15 @@ import { SqlEditorComponent } from './sql-editor.component';
             {{ running() ? 'Running...' : 'Run Query' }}
           </button>
 
+          <button
+            type="button"
+            (click)="explain(sql())"
+            [disabled]="running()"
+            class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85 disabled:opacity-50"
+          >
+            Explain
+          </button>
+
           @if (running()) {
             <button
               type="button"
@@ -69,28 +83,201 @@ import { SqlEditorComponent } from './sql-editor.component';
               {{ res.totalDurationMs }} ms
             </span>
           }
+          <button
+            type="button"
+            (click)="libraryOpen.set(!libraryOpen())"
+            [class.ring-1]="libraryOpen()"
+            [class.ring-[var(--accent)]]="libraryOpen()"
+            class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85"
+          >
+            History &amp; Snippets
+          </button>
           <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px] uppercase text-[var(--text-muted)]">
             {{ dialect() }}
           </span>
         </div>
       </div>
 
-      <!-- SQL Editor -->
-      <div class="min-h-40 flex-1">
-        <app-sql-editor
-          [value]="sql()"
-          [dark]="themeService.isDark()"
-          [dialect]="dialect()"
-          [schema]="editorSchema()"
-          (valueChange)="sqlChange.emit($event)"
-          (runQuery)="run($event)"
-        />
+      <!-- Editor + Optional Library Side Drawer -->
+      <div class="flex min-h-40 flex-1 gap-3 overflow-hidden">
+        <div class="min-w-0 flex-1">
+          <app-sql-editor
+            [value]="sql()"
+            [dark]="themeService.isDark()"
+            [dialect]="dialect()"
+            [schema]="editorSchema()"
+            (valueChange)="sqlChange.emit($event)"
+            (runQuery)="run($event)"
+          />
+        </div>
+
+        @if (libraryOpen()) {
+          <aside class="flex w-72 shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs">
+            <div class="flex border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1">
+              <button
+                type="button"
+                (click)="libraryTab.set('history')"
+                [class.bg-[var(--bg-panel)]]="libraryTab() === 'history'"
+                [class.font-semibold]="libraryTab() === 'history'"
+                class="flex-1 rounded py-1"
+              >
+                History ({{ queryLibrary.history().length }})
+              </button>
+              <button
+                type="button"
+                (click)="libraryTab.set('snippets')"
+                [class.bg-[var(--bg-panel)]]="libraryTab() === 'snippets'"
+                [class.font-semibold]="libraryTab() === 'snippets'"
+                class="flex-1 rounded py-1"
+              >
+                Snippets ({{ queryLibrary.snippets().length }})
+              </button>
+            </div>
+
+            @if (libraryTab() === 'history') {
+              <div class="flex items-center justify-between border-b border-[var(--border-subtle)] px-2.5 py-1.5">
+                <span class="text-[11px] text-[var(--text-muted)]">Recent queries</span>
+                @if (queryLibrary.history().length > 0) {
+                  <button
+                    type="button"
+                    (click)="queryLibrary.clearHistory()"
+                    class="text-[11px] text-red-600 hover:underline dark:text-red-400"
+                  >
+                    Clear
+                  </button>
+                }
+              </div>
+              <div cdkScrollable class="min-h-0 flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto">
+                @for (item of queryLibrary.history(); track item.id) {
+                  <button
+                    type="button"
+                    (click)="loadFromLibrary(item.sql, item.database)"
+                    class="block w-full p-2.5 text-left hover:bg-[var(--bg-elevated)]"
+                  >
+                    <div class="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
+                      <span>{{ item.database || '(no db)' }} • {{ item.durationMs }} ms</span>
+                      <span [class.text-emerald-600]="item.success" [class.text-red-600]="!item.success">
+                        {{ item.success ? 'OK' : 'ERR' }}
+                      </span>
+                    </div>
+                    <div class="mt-1 line-clamp-2 font-mono text-[11px]">{{ item.sql }}</div>
+                  </button>
+                } @empty {
+                  <p class="p-3 text-[var(--text-muted)]">No queries executed yet.</p>
+                }
+              </div>
+            } @else {
+              <form
+                (ngSubmit)="saveCurrentSnippet()"
+                class="space-y-1.5 border-b border-[var(--border-subtle)] p-2.5"
+              >
+                <div class="flex gap-1.5">
+                  <input
+                    [(ngModel)]="newSnippetName"
+                    name="newSnippetName"
+                    type="text"
+                    placeholder="Snippet name..."
+                    class="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    [disabled]="!newSnippetName.trim() || !sql().trim()"
+                    class="rounded bg-[var(--accent)] px-2.5 py-1 font-semibold text-white disabled:opacity-40 dark:text-slate-950"
+                  >
+                    Save
+                  </button>
+                </div>
+              </form>
+              <div cdkScrollable class="min-h-0 flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto">
+                @for (snip of queryLibrary.snippets(); track snip.id) {
+                  <div class="flex items-start justify-between gap-2 p-2.5 hover:bg-[var(--bg-elevated)]">
+                    <button
+                      type="button"
+                      (click)="loadFromLibrary(snip.sql, snip.database)"
+                      class="min-w-0 flex-1 text-left"
+                    >
+                      <div class="truncate font-semibold">{{ snip.name }}</div>
+                      <div class="mt-0.5 line-clamp-2 font-mono text-[11px] text-[var(--text-muted)]">
+                        {{ snip.sql }}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      (click)="queryLibrary.deleteSnippet(snip.id)"
+                      aria-label="Delete snippet"
+                      class="shrink-0 text-red-600 hover:underline dark:text-red-400"
+                    >
+                      ×
+                    </button>
+                  </div>
+                } @empty {
+                  <p class="p-3 text-[var(--text-muted)]">Save reusable SQL snippets above.</p>
+                }
+              </div>
+            }
+          </aside>
+        }
       </div>
 
-      <!-- Results Area -->
+      <!-- Results / EXPLAIN Area -->
       <div class="flex h-64 shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
         @if (error(); as err) {
           <div class="p-3 text-xs text-red-600 dark:text-red-400">{{ err }}</div>
+        } @else if (explainResult(); as exp) {
+          <div class="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs">
+            <span class="font-semibold">EXPLAIN Plan</span>
+            <span class="font-mono text-[11px] text-[var(--text-muted)] truncate max-w-lg">{{ exp.sql }}</span>
+          </div>
+          <div cdkScrollable class="min-h-0 flex-1 overflow-auto p-2 space-y-3">
+            <table class="w-full border-collapse text-left text-xs">
+              <thead class="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                <tr>
+                  @for (col of exp.columns; track $index) {
+                    <th class="px-2.5 py-1.5 font-semibold whitespace-nowrap">{{ col.name }}</th>
+                  }
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[var(--border-subtle)]">
+                @for (row of exp.rows; track $index) {
+                  <tr>
+                    @for (cell of row; track $index; let colIdx = $index) {
+                      <td class="px-2.5 py-1.5 font-mono whitespace-nowrap">
+                        @if (exp.columns[colIdx].name === 'type' && cell) {
+                          <span
+                            class="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                            [class.bg-red-500/15]="cell === 'ALL'"
+                            [class.text-red-700]="cell === 'ALL'"
+                            [class.dark:text-red-300]="cell === 'ALL'"
+                            [class.bg-amber-500/15]="cell === 'index'"
+                            [class.text-amber-700]="cell === 'index'"
+                            [class.dark:text-amber-300]="cell === 'index'"
+                            [class.bg-emerald-500/15]="cell !== 'ALL' && cell !== 'index'"
+                            [class.text-emerald-700]="cell !== 'ALL' && cell !== 'index'"
+                            [class.dark:text-emerald-300]="cell !== 'ALL' && cell !== 'index'"
+                          >
+                            {{ cell }}
+                          </span>
+                        } @else if (cell === null || cell === undefined) {
+                          <span class="italic text-[var(--text-muted)]">NULL</span>
+                        } @else {
+                          {{ formatCell(cell) }}
+                        }
+                      </td>
+                    }
+                  </tr>
+                }
+              </tbody>
+            </table>
+
+            @if (exp.rawJson) {
+              <details class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 text-xs">
+                <summary class="cursor-pointer font-medium text-[var(--text-muted)]">
+                  EXPLAIN FORMAT=JSON
+                </summary>
+                <pre class="mt-2 overflow-x-auto font-mono text-[11px]">{{ exp.rawJson }}</pre>
+              </details>
+            }
+          </div>
         } @else if (response(); as res) {
           <!-- Statement Tabs -->
           <div class="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-xs">
@@ -161,7 +348,7 @@ import { SqlEditorComponent } from './sql-editor.component';
           }
         } @else {
           <div class="p-3 text-xs text-[var(--text-muted)]">
-            Run a SQL statement above to view results here.
+            Run a SQL statement or click Explain above to view results here.
           </div>
         }
       </div>
@@ -173,6 +360,7 @@ export class SqlTabComponent {
   private readonly auth = inject(AuthService);
   readonly schemaStore = inject(SchemaStoreService);
   readonly themeService = inject(ThemeService);
+  readonly queryLibrary = inject(QueryLibraryService);
 
   readonly sql = input<string>('');
   readonly database = input<string | undefined>(undefined);
@@ -182,8 +370,12 @@ export class SqlTabComponent {
   readonly running = signal(false);
   readonly error = signal<string | null>(null);
   readonly response = signal<ExecuteQueryResponse | null>(null);
+  readonly explainResult = signal<ExplainResult | null>(null);
   readonly selectedResultIndex = signal(0);
   readonly selectedDb = signal('');
+  readonly libraryOpen = signal(false);
+  readonly libraryTab = signal<'history' | 'snippets'>('history');
+  newSnippetName = '';
   private activeQueryId: string | null = null;
 
   readonly dialect = computed<'mysql' | 'mariadb'>(() =>
@@ -233,6 +425,7 @@ export class SqlTabComponent {
 
     this.running.set(true);
     this.error.set(null);
+    this.explainResult.set(null);
     this.selectedResultIndex.set(0);
 
     try {
@@ -242,11 +435,44 @@ export class SqlTabComponent {
         sql: sqlText,
       });
       this.response.set(res);
+      const firstErr = res.results.find((r) => r.error)?.error;
+      this.queryLibrary.recordHistory({
+        database: this.selectedDb() || undefined,
+        sql: sqlText,
+        durationMs: res.totalDurationMs,
+        success: !firstErr,
+        error: firstErr,
+      });
     } catch (err: unknown) {
-      this.error.set(extractApiError(err, 'Query execution failed'));
+      const msg = extractApiError(err, 'Query execution failed');
+      this.error.set(msg);
+      this.queryLibrary.recordHistory({
+        database: this.selectedDb() || undefined,
+        sql: sqlText,
+        durationMs: 0,
+        success: false,
+        error: msg,
+      });
     } finally {
       this.running.set(false);
       this.activeQueryId = null;
+    }
+  }
+
+  async explain(sqlText: string): Promise<void> {
+    if (!sqlText.trim() || this.running()) {
+      return;
+    }
+    this.running.set(true);
+    this.error.set(null);
+    this.response.set(null);
+    try {
+      const exp = await this.api.explainQuery(this.selectedDb(), sqlText);
+      this.explainResult.set(exp);
+    } catch (err: unknown) {
+      this.error.set(extractApiError(err, 'EXPLAIN failed'));
+    } finally {
+      this.running.set(false);
     }
   }
 
@@ -259,6 +485,25 @@ export class SqlTabComponent {
     } catch {
       // Query may have already completed.
     }
+  }
+
+  loadFromLibrary(sqlText: string, db?: string): void {
+    this.sqlChange.emit(sqlText);
+    if (db) {
+      this.onDbChange(db);
+    }
+  }
+
+  saveCurrentSnippet(): void {
+    if (!this.newSnippetName.trim() || !this.sql().trim()) {
+      return;
+    }
+    this.queryLibrary.saveSnippet(
+      this.newSnippetName,
+      this.sql(),
+      this.selectedDb() || undefined
+    );
+    this.newSnippetName = '';
   }
 
   formatCell(val: unknown): string {

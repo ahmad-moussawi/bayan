@@ -1,10 +1,10 @@
 import { Routes } from '@angular/router';
-import { ShellComponent } from './layout/shell.component';
 
 export const routes: Routes = [
   {
     path: '',
-    component: ShellComponent,
+    loadComponent: () =>
+      import('./layout/shell.component').then((m) => m.ShellComponent),
   },
   {
     path: '**',

@@ -84,7 +84,13 @@ func NewHandler(cfg *config.Config, sessions *session.Manager, logger *slog.Logg
 
 	// Query Execution & Cancellation
 	mux.HandleFunc("POST /api/v1/query/execute", requireSession(sessions, handleExecuteQuery(sessions)))
+	mux.HandleFunc("POST /api/v1/query/explain", requireSession(sessions, handleExplainQuery()))
 	mux.HandleFunc("POST /api/v1/query/{queryId}/cancel", requireSession(sessions, handleCancelQuery(sessions)))
+
+	// Streaming Import / Export & Search
+	mux.HandleFunc("GET /api/v1/transfer/export", requireSession(sessions, handleExport()))
+	mux.HandleFunc("POST /api/v1/transfer/import", requireSession(sessions, handleImport()))
+	mux.HandleFunc("GET /api/v1/search", requireSession(sessions, handleGlobalSearch()))
 
 	// Return structured JSON 404 for unknown API paths instead of falling back to index.html.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {

@@ -87,6 +87,29 @@ func handleCancelQuery(sessions *session.Manager) http.HandlerFunc {
 	}
 }
 
+type explainQueryHTTPRequest struct {
+	Database string `json:"database"`
+	SQL      string `json:"sql"`
+}
+
+func handleExplainQuery() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		var req explainQueryHTTPRequest
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+
+		res, err := sess.Conn.ExplainQuery(r.Context(), req.Database, req.SQL)
+		if err != nil {
+			writeDBError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
 func newQueryID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])

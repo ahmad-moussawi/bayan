@@ -7,6 +7,7 @@ import {
   effect,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { AuthService } from '../core/services/auth.service';
 import { ConfigService } from '../core/services/config.service';
@@ -15,10 +16,12 @@ import { ThemeService } from '../core/services/theme.service';
 import { WorkspaceService } from '../core/services/workspace.service';
 import { SchemaExplorerComponent } from '../features/explorer/schema-explorer.component';
 import { LoginComponent } from '../features/login/login.component';
+import { CommandPaletteComponent } from '../features/search/command-palette.component';
 import { SqlTabComponent } from '../features/sql-editor/sql-tab.component';
 import { ProgrammableViewerComponent } from '../features/structure/programmable-viewer.component';
 import { TableDesignerComponent } from '../features/structure/table-designer.component';
 import { TableBrowserComponent } from '../features/table-browser/table-browser.component';
+import { TransferTabComponent } from '../features/transfer/transfer-tab.component';
 
 @Component({
   selector: 'app-shell',
@@ -37,6 +40,8 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
     TableBrowserComponent,
     TableDesignerComponent,
     ProgrammableViewerComponent,
+    TransferTabComponent,
+    CommandPaletteComponent,
     SqlTabComponent,
   ],
   template: `
@@ -82,7 +87,26 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
 
         <div class="flex items-center gap-2">
           @if (authService.session(); as sess) {
-            <span class="hidden items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-primary)] sm:inline-flex">
+            <button
+              type="button"
+              ngToolbarWidget
+              (click)="openPalette()"
+              class="hidden h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] md:inline-flex"
+            >
+              <span>Search</span>
+              <kbd class="rounded border border-[var(--border-subtle)] px-1 font-mono text-[10px]">⌘K</kbd>
+            </button>
+
+            <button
+              type="button"
+              ngToolbarWidget
+              (click)="workspace.openTransferTab(schemaStore.activeDatabase() || undefined)"
+              class="hidden h-8 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium hover:opacity-85 sm:inline-flex"
+            >
+              Import / Export
+            </button>
+
+            <span class="hidden items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-primary)] lg:inline-flex">
               <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
               <span class="font-mono">{{ sess.username }}&#64;{{ sess.label }}</span>
               <span class="text-[var(--text-muted)]">({{ sess.engine }})</span>
@@ -158,6 +182,8 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
                         <span class="rounded bg-emerald-500/15 px-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">+TBL</span>
                       } @else if (tab.kind === 'programmable') {
                         <span class="rounded bg-amber-500/15 px-1 text-[10px] font-bold text-amber-700 dark:text-amber-300">DDL</span>
+                      } @else if (tab.kind === 'transfer') {
+                        <span class="rounded bg-purple-500/15 px-1 text-[10px] font-bold text-purple-700 dark:text-purple-300">XFR</span>
                       } @else if (tab.kind === 'sql') {
                         <span class="rounded bg-blue-500/15 px-1 text-[10px] font-bold text-blue-700 dark:text-sky-300">SQL</span>
                       }
@@ -204,10 +230,17 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
                                   Connected Workspace
                                 </h1>
                                 <p class="mt-1 text-sm text-[var(--text-muted)]">
-                                  Browse tables, design schemas, inspect views/routines, or run SQL.
+                                  Browse tables, design schemas, import/export dumps, or press <kbd class="rounded border border-[var(--border-subtle)] px-1 font-mono text-xs">Cmd/Ctrl+K</kbd> to search.
                                 </p>
                               </div>
-                              <div class="flex items-center gap-2">
+                              <div class="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  (click)="workspace.openTransferTab(schemaStore.activeDatabase() || undefined)"
+                                  class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium hover:opacity-85"
+                                >
+                                  Import / Export
+                                </button>
                                 @if (!authService.session()?.readOnly && schemaStore.activeDatabase()) {
                                   <button
                                     type="button"
@@ -304,6 +337,11 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
                           [kind]="tab.programmableKind"
                           [name]="tab.programmableName"
                         />
+                      } @else if (tab.kind === 'transfer') {
+                        <app-transfer-tab
+                          [initialDatabase]="tab.database"
+                          [initialTable]="tab.table"
+                        />
                       } @else {
                         <app-sql-tab
                           [sql]="tab.sql ?? ''"
@@ -319,6 +357,8 @@ import { TableBrowserComponent } from '../features/table-browser/table-browser.c
             </div>
           </main>
         </div>
+
+        <app-command-palette #palette />
       }
     </div>
   `,
@@ -330,6 +370,7 @@ export class ShellComponent {
   readonly themeService = inject(ThemeService);
   readonly workspace = inject(WorkspaceService);
 
+  private readonly paletteRef = viewChild<CommandPaletteComponent>('palette');
   readonly sidebarOpen = signal(true);
 
   constructor() {
@@ -347,6 +388,10 @@ export class ShellComponent {
 
   toggleSidebar(): void {
     this.sidebarOpen.update((open) => !open);
+  }
+
+  openPalette(): void {
+    this.paletteRef()?.open();
   }
 
   closeTab(event: MouseEvent, id: string): void {

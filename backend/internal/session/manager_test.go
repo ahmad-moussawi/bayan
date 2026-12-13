@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"io"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,6 +79,19 @@ func (s *stubConn) KillQuery(_ context.Context, connID uint64) error {
 	s.killedID.Store(connID)
 	s.killCalls.Add(1)
 	return nil
+}
+func (s *stubConn) Export(context.Context, db.ExportRequest, io.Writer) error { return nil }
+func (s *stubConn) ImportSQL(context.Context, string, io.Reader, int64, bool, func(db.ImportProgress)) error {
+	return nil
+}
+func (s *stubConn) ImportCSV(context.Context, string, string, io.Reader, int64, bool, func(db.ImportProgress)) error {
+	return nil
+}
+func (s *stubConn) ExplainQuery(context.Context, string, string) (*db.ExplainResult, error) {
+	return nil, nil
+}
+func (s *stubConn) GlobalSearch(context.Context, string, int) ([]db.SearchResult, error) {
+	return nil, nil
 }
 func (s *stubConn) QuoteIdentifier(ident string) string { return "`" + ident + "`" }
 

@@ -1,0 +1,543 @@
+import { CdkScrollable } from '@angular/cdk/scrolling';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { ImportProgressEvent } from '../../core/models/database.model';
+import { AuthService } from '../../core/services/auth.service';
+import { DbApiService } from '../../core/services/db-api.service';
+import { SchemaStoreService } from '../../core/services/schema-store.service';
+
+@Component({
+  selector: 'app-transfer-tab',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [CdkScrollable, FormsModule],
+  template: `
+    <div class="flex h-full flex-col overflow-hidden">
+      <!-- Sub-view Header -->
+      <div class="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2">
+        <div class="flex items-center gap-3">
+          <h1 class="text-xs font-semibold">Data Transfer</h1>
+          <div class="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
+            <button
+              type="button"
+              (click)="mode.set('export')"
+              [class.bg-[var(--bg-panel)]]="mode() === 'export'"
+              [class.font-semibold]="mode() === 'export'"
+              class="rounded px-3 py-1"
+            >
+              Export
+            </button>
+            <button
+              type="button"
+              (click)="mode.set('import')"
+              [class.bg-[var(--bg-panel)]]="mode() === 'import'"
+              [class.font-semibold]="mode() === 'import'"
+              class="rounded px-3 py-1"
+            >
+              Import
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div cdkScrollable class="min-h-0 flex-1 overflow-y-auto p-6">
+        @if (mode() === 'export') {
+          <div class="mx-auto max-w-2xl space-y-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-xs">
+            <div>
+              <h2 class="text-sm font-semibold">Streaming Export</h2>
+              <p class="mt-0.5 text-[var(--text-muted)]">
+                Streams SQL dumps, CSV, or JSON directly from the server without buffering whole tables in memory.
+              </p>
+            </div>
+
+            <div class="grid gap-3 sm:grid-cols-2">
+              <label class="block">
+                <span class="mb-1 block font-medium text-[var(--text-muted)]">Database</span>
+                <select
+                  [ngModel]="exportDb()"
+                  (ngModelChange)="onExportDbChange($event)"
+                  name="exportDb"
+                  class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5"
+                >
+                  <option value="">Select database...</option>
+                  @for (db of schemaStore.databases(); track db.name) {
+                    <option [value]="db.name">{{ db.name }}</option>
+                  }
+                </select>
+              </label>
+
+              <label class="block">
+                <span class="mb-1 block font-medium text-[var(--text-muted)]">Format</span>
+                <select
+                  [ngModel]="exportFormat()"
+                  (ngModelChange)="exportFormat.set($event)"
+                  name="exportFormat"
+                  class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5"
+                >
+                  <option value="sql">SQL Dump (.sql)</option>
+                  <option value="csv">CSV (.csv)</option>
+                  <option value="json">JSON (.json)</option>
+                </select>
+              </label>
+            </div>
+
+            @if (exportFormat() === 'sql') {
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="font-medium text-[var(--text-muted)]">
+                    Tables ({{ selectedSqlTables().size === 0 ? 'All base tables' : selectedSqlTables().size + ' selected' }})
+                  </span>
+                  @if (selectedSqlTables().size > 0) {
+                    <button
+                      type="button"
+                      (click)="clearSqlTables()"
+                      class="text-[var(--accent)] hover:underline"
+                    >
+                      Reset to all
+                    </button>
+                  }
+                </div>
+                <div class="grid max-h-40 grid-cols-2 gap-1.5 overflow-y-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 sm:grid-cols-3">
+                  @for (tbl of availableTables(exportDb()); track tbl) {
+                    <label class="flex items-center gap-1.5 truncate">
+                      <input
+                        type="checkbox"
+                        [checked]="selectedSqlTables().has(tbl)"
+                        (change)="toggleSqlTable(tbl, $any($event.target).checked)"
+                      />
+                      <span class="truncate font-mono">{{ tbl }}</span>
+                    </label>
+                  } @empty {
+                    <span class="text-[var(--text-muted)]">No tables loaded for this database.</span>
+                  }
+                </div>
+              </div>
+
+              <div class="grid gap-3 sm:grid-cols-3">
+                <label class="flex items-center gap-2">
+                  <input [(ngModel)]="includeStructure" name="includeStructure" type="checkbox" />
+                  <span>Include CREATE TABLE</span>
+                </label>
+                <label class="flex items-center gap-2">
+                  <input [(ngModel)]="includeData" name="includeData" type="checkbox" />
+                  <span>Include INSERT data</span>
+                </label>
+                <label class="flex items-center gap-2">
+                  <span>Batch:</span>
+                  <input
+                    [(ngModel)]="batchSize"
+                    name="batchSize"
+                    type="number"
+                    min="1"
+                    max="2000"
+                    class="w-20 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 font-mono"
+                  />
+                </label>
+              </div>
+            } @else {
+              <label class="block">
+                <span class="mb-1 block font-medium text-[var(--text-muted)]">Table</span>
+                <select
+                  [(ngModel)]="singleExportTable"
+                  name="singleExportTable"
+                  class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+                >
+                  <option value="">Select table...</option>
+                  @for (tbl of availableTables(exportDb()); track tbl) {
+                    <option [value]="tbl">{{ tbl }}</option>
+                  }
+                </select>
+              </label>
+            }
+
+            <div class="flex flex-wrap items-center gap-6 border-t border-[var(--border-subtle)] pt-3">
+              <label class="flex items-center gap-2">
+                <span class="text-[var(--text-muted)]">Line Endings:</span>
+                <select
+                  [(ngModel)]="lineEnding"
+                  name="lineEnding"
+                  class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1"
+                >
+                  <option value="lf">LF (\n)</option>
+                  <option value="crlf">CRLF (\r\n)</option>
+                </select>
+              </label>
+
+              <label class="flex items-center gap-2">
+                <input [(ngModel)]="exportGzip" name="exportGzip" type="checkbox" />
+                <span>Compress with Gzip (.gz)</span>
+              </label>
+            </div>
+
+            <div class="flex justify-end">
+              <button
+                type="button"
+                (click)="downloadExport()"
+                [disabled]="!canDownloadExport()"
+                class="rounded-md bg-[var(--accent)] px-4 py-2 font-semibold text-white hover:opacity-90 disabled:opacity-40 dark:text-slate-950"
+              >
+                Download Export
+              </button>
+            </div>
+          </div>
+        } @else {
+          <!-- Import -->
+          <div class="mx-auto max-w-2xl space-y-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-xs">
+            <div>
+              <h2 class="text-sm font-semibold">Streaming Import</h2>
+              <p class="mt-0.5 text-[var(--text-muted)]">
+                Upload <code class="font-mono">.sql</code>, <code class="font-mono">.sql.gz</code>, or <code class="font-mono">.csv</code> files with live Server-Sent Events progress.
+              </p>
+            </div>
+
+            @if (isReadOnly()) {
+              <div class="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-amber-800 dark:text-amber-300">
+                Import is disabled because this session is in read-only mode.
+              </div>
+            } @else {
+              <div class="grid gap-3 sm:grid-cols-2">
+                <label class="block">
+                  <span class="mb-1 block font-medium text-[var(--text-muted)]">Target Database</span>
+                  <select
+                    [ngModel]="importDb()"
+                    (ngModelChange)="onImportDbChange($event)"
+                    name="importDb"
+                    class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5"
+                  >
+                    <option value="">Select database...</option>
+                    @for (db of schemaStore.databases(); track db.name) {
+                      <option [value]="db.name">{{ db.name }}</option>
+                    }
+                  </select>
+                </label>
+
+                <label class="block">
+                  <span class="mb-1 block font-medium text-[var(--text-muted)]">Format</span>
+                  <select
+                    [ngModel]="importFormat()"
+                    (ngModelChange)="importFormat.set($event)"
+                    name="importFormat"
+                    class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5"
+                  >
+                    <option value="sql">SQL (.sql / .sql.gz)</option>
+                    <option value="csv">CSV (.csv / .csv.gz)</option>
+                  </select>
+                </label>
+              </div>
+
+              @if (importFormat() === 'csv') {
+                <div class="grid gap-3 sm:grid-cols-2 items-center">
+                  <label class="block">
+                    <span class="mb-1 block font-medium text-[var(--text-muted)]">Target Table</span>
+                    <select
+                      [(ngModel)]="importTable"
+                      name="importTable"
+                      class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+                    >
+                      <option value="">Select table...</option>
+                      @for (tbl of availableTables(importDb()); track tbl) {
+                        <option [value]="tbl">{{ tbl }}</option>
+                      }
+                    </select>
+                  </label>
+                  <label class="flex items-center gap-2 pt-4">
+                    <input [(ngModel)]="csvHasHeader" name="csvHasHeader" type="checkbox" />
+                    <span>First row contains column names</span>
+                  </label>
+                </div>
+              } @else {
+                <label class="flex items-center gap-2">
+                  <input [(ngModel)]="stopOnError" name="stopOnError" type="checkbox" />
+                  <span>Stop on first SQL statement error</span>
+                </label>
+              }
+
+              <label class="block">
+                <span class="mb-1 block font-medium text-[var(--text-muted)]">Source File</span>
+                <input
+                  type="file"
+                  accept=".sql,.gz,.csv,.txt"
+                  (change)="onFileSelected($event)"
+                  class="block w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 text-xs file:mr-3 file:rounded file:border-0 file:bg-[var(--bg-elevated)] file:px-3 file:py-1 file:text-xs file:font-medium"
+                />
+              </label>
+
+              @if (importProgress(); as p) {
+                <div class="space-y-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
+                  <div class="flex items-center justify-between">
+                    <span class="font-medium capitalize">{{ p.phase }}</span>
+                    <span class="font-mono text-[11px] text-[var(--text-muted)]">
+                      {{ progressPercent() }}% • {{ p.processed }} {{ importFormat() === 'csv' ? 'rows' : 'statements' }} • {{ p.rowsAffected }} affected
+                    </span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                    <div
+                      class="h-full bg-[var(--accent)] transition-all"
+                      [style.width.%]="progressPercent()"
+                    ></div>
+                  </div>
+                </div>
+              }
+
+              @if (importError(); as err) {
+                <div class="rounded-md border border-red-500/30 bg-red-500/10 p-2.5 text-red-700 dark:text-red-300">
+                  {{ err }}
+                </div>
+              }
+
+              <div class="flex justify-end gap-2">
+                @if (importing()) {
+                  <button
+                    type="button"
+                    (click)="abortImport()"
+                    class="rounded-md bg-red-600 px-4 py-2 font-semibold text-white hover:bg-red-700"
+                  >
+                    Abort
+                  </button>
+                }
+                <button
+                  type="button"
+                  (click)="startImport()"
+                  [disabled]="!canStartImport() || importing()"
+                  class="rounded-md bg-[var(--accent)] px-4 py-2 font-semibold text-white hover:opacity-90 disabled:opacity-40 dark:text-slate-950"
+                >
+                  {{ importing() ? 'Importing...' : 'Start Import' }}
+                </button>
+              </div>
+            }
+          </div>
+        }
+      </div>
+    </div>
+  `,
+})
+export class TransferTabComponent {
+  private readonly api = inject(DbApiService);
+  private readonly auth = inject(AuthService);
+  readonly schemaStore = inject(SchemaStoreService);
+
+  readonly initialDatabase = input<string | undefined>(undefined);
+  readonly initialTable = input<string | undefined>(undefined);
+
+  readonly mode = signal<'export' | 'import'>('export');
+  readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
+
+  // Export state
+  readonly exportDb = signal('');
+  readonly exportFormat = signal<'sql' | 'csv' | 'json'>('sql');
+  readonly selectedSqlTables = signal<Set<string>>(new Set());
+  singleExportTable = '';
+  includeStructure = true;
+  includeData = true;
+  batchSize = 250;
+  lineEnding: 'lf' | 'crlf' = 'lf';
+  exportGzip = false;
+
+  // Import state
+  readonly importDb = signal('');
+  readonly importFormat = signal<'sql' | 'csv'>('sql');
+  importTable = '';
+  csvHasHeader = true;
+  stopOnError = true;
+  readonly selectedFile = signal<File | null>(null);
+  readonly importing = signal(false);
+  readonly importProgress = signal<ImportProgressEvent | null>(null);
+  readonly importError = signal<string | null>(null);
+  private abortController: AbortController | null = null;
+
+  readonly progressPercent = computed(() => {
+    const p = this.importProgress();
+    if (!p) {
+      return 0;
+    }
+    if (p.phase === 'done') {
+      return 100;
+    }
+    if (p.totalBytes <= 0) {
+      return 0;
+    }
+    return Math.min(100, Math.round((p.bytesRead / p.totalBytes) * 100));
+  });
+
+  constructor() {
+    effect(() => {
+      const db = this.initialDatabase() || this.schemaStore.activeDatabase() || '';
+      if (db && !this.exportDb()) {
+        this.onExportDbChange(db);
+      }
+      if (db && !this.importDb()) {
+        this.onImportDbChange(db);
+      }
+      const tbl = this.initialTable();
+      if (tbl) {
+        this.singleExportTable = tbl;
+        this.importTable = tbl;
+      }
+    });
+  }
+
+  availableTables(db: string): string[] {
+    if (!db) {
+      return [];
+    }
+    return (this.schemaStore.objectsByDb()[db]?.objects ?? [])
+      .filter((o) => o.type === 'table')
+      .map((o) => o.name);
+  }
+
+  onExportDbChange(db: string): void {
+    this.exportDb.set(db);
+    this.selectedSqlTables.set(new Set());
+    this.singleExportTable = '';
+    if (db) {
+      void this.schemaStore.loadObjects(db);
+    }
+  }
+
+  onImportDbChange(db: string): void {
+    this.importDb.set(db);
+    this.importTable = '';
+    if (db) {
+      void this.schemaStore.loadObjects(db);
+    }
+  }
+
+  toggleSqlTable(tbl: string, checked: boolean): void {
+    this.selectedSqlTables.update((set) => {
+      const next = new Set(set);
+      if (checked) {
+        next.add(tbl);
+      } else {
+        next.delete(tbl);
+      }
+      return next;
+    });
+  }
+
+  clearSqlTables(): void {
+    this.selectedSqlTables.set(new Set());
+  }
+
+  canDownloadExport(): boolean {
+    if (!this.exportDb()) {
+      return false;
+    }
+    if (this.exportFormat() !== 'sql' && !this.singleExportTable) {
+      return false;
+    }
+    return true;
+  }
+
+  downloadExport(): void {
+    if (!this.canDownloadExport()) {
+      return;
+    }
+    const fmt = this.exportFormat();
+    const tables =
+      fmt === 'sql'
+        ? Array.from(this.selectedSqlTables())
+        : [this.singleExportTable];
+
+    const url = this.api.buildExportUrl({
+      database: this.exportDb(),
+      tables,
+      format: fmt,
+      includeStructure: this.includeStructure,
+      includeData: this.includeData,
+      batchSize: this.batchSize,
+      lineEnding: this.lineEnding,
+      gzip: this.exportGzip,
+    });
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = '';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  onFileSelected(event: Event): void {
+    const inputEl = event.target as HTMLInputElement;
+    this.selectedFile.set(inputEl.files?.[0] ?? null);
+    this.importError.set(null);
+    this.importProgress.set(null);
+  }
+
+  canStartImport(): boolean {
+    if (!this.importDb() || !this.selectedFile()) {
+      return false;
+    }
+    if (this.importFormat() === 'csv' && !this.importTable) {
+      return false;
+    }
+    return true;
+  }
+
+  async startImport(): Promise<void> {
+    const file = this.selectedFile();
+    if (!file || !this.canStartImport()) {
+      return;
+    }
+
+    const form = new FormData();
+    form.append('database', this.importDb());
+    form.append('format', this.importFormat());
+    if (this.importFormat() === 'csv') {
+      form.append('table', this.importTable);
+      form.append('hasHeader', String(this.csvHasHeader));
+    } else {
+      form.append('stopOnError', String(this.stopOnError));
+    }
+    form.append('totalBytes', String(file.size));
+    form.append('file', file, file.name);
+
+    this.importing.set(true);
+    this.importError.set(null);
+    this.importProgress.set({
+      phase: 'running',
+      processed: 0,
+      rowsAffected: 0,
+      bytesRead: 0,
+      totalBytes: file.size,
+    });
+
+    this.abortController = new AbortController();
+    try {
+      await this.api.importStream(
+        form,
+        this.auth.csrfToken(),
+        (ev) => {
+          this.importProgress.set(ev);
+          if (ev.phase === 'error' && ev.error) {
+            this.importError.set(ev.error);
+          }
+        },
+        this.abortController.signal
+      );
+      await this.schemaStore.refreshDatabase(this.importDb());
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        this.importError.set('Import aborted by user');
+      } else {
+        this.importError.set(
+          err instanceof Error ? err.message : 'Import failed'
+        );
+      }
+    } finally {
+      this.importing.set(false);
+      this.abortController = null;
+    }
+  }
+
+  abortImport(): void {
+    this.abortController?.abort();
+  }
+}

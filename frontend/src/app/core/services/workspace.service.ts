@@ -4,7 +4,7 @@ import { ProgrammableKind } from '../models/database.model';
 export interface WorkspaceTab {
   id: string;
   title: string;
-  kind: 'overview' | 'table' | 'sql' | 'create-table' | 'programmable';
+  kind: 'overview' | 'table' | 'sql' | 'create-table' | 'programmable' | 'transfer';
   closable: boolean;
   database?: string;
   table?: string;
@@ -93,6 +93,31 @@ export class WorkspaceService {
           database,
           programmableKind: kind,
           programmableName: name,
+        },
+      ]);
+    }
+    this.activeTabId.set(id);
+  }
+
+  openTransferTab(database?: string, table?: string): void {
+    const id = 'transfer';
+    const existing = this.tabs().find((t) => t.id === id);
+    if (existing) {
+      this.tabs.update((list) =>
+        list.map((t) =>
+          t.id === id ? { ...t, database: database ?? t.database, table: table ?? t.table } : t
+        )
+      );
+    } else {
+      this.tabs.update((list) => [
+        ...list,
+        {
+          id,
+          title: 'Import / Export',
+          kind: 'transfer',
+          closable: true,
+          database,
+          table,
         },
       ]);
     }

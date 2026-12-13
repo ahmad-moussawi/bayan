@@ -208,3 +208,45 @@ export interface ExecuteQueryResponse {
   results: StatementResult[];
   totalDurationMs: number;
 }
+
+export interface ImportProgressEvent {
+  phase: 'running' | 'done' | 'error';
+  processed: number;
+  rowsAffected: number;
+  bytesRead: number;
+  totalBytes: number;
+  error?: string;
+}
+
+export interface ExplainResult {
+  sql: string;
+  columns: ResultColumn[];
+  rows: unknown[][];
+  rawJson?: string;
+}
+
+export interface SearchResult {
+  kind: 'database' | 'table' | 'view' | 'column' | 'routine' | string;
+  database: string;
+  table?: string;
+  name: string;
+  detail?: string;
+}
+
+export interface QueryHistoryEntry {
+  id: string;
+  database?: string;
+  sql: string;
+  executedAt: string;
+  durationMs: number;
+  success: boolean;
+  error?: string;
+}
+
+export interface SavedSnippet {
+  id: string;
+  name: string;
+  database?: string;
+  sql: string;
+  createdAt: string;
+}

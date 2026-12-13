@@ -12,8 +12,11 @@ import {
   DatabaseProgrammables,
   ExecuteQueryRequest,
   ExecuteQueryResponse,
+  ExplainResult,
+  ImportProgressEvent,
   RowFilter,
   RowPage,
+  SearchResult,
   TableOperationRequest,
   TableSchema,
 } from '../models/database.model';
@@ -228,6 +231,139 @@ export class DbApiService {
         {}
       )
     );
+  }
+
+  async explainQuery(database: string | undefined, sql: string): Promise<ExplainResult> {
+    return firstValueFrom(
+      this.http.post<ExplainResult>('/api/v1/query/explain', {
+        database: database || undefined,
+        sql,
+      })
+    );
+  }
+
+  async globalSearch(q: string, limit = 40): Promise<SearchResult[]> {
+    const params = new HttpParams().set('q', q).set('limit', String(limit));
+    const res = await firstValueFrom(
+      this.http.get<{ results: SearchResult[] }>('/api/v1/search', { params })
+    );
+    return res.results ?? [];
+  }
+
+  buildExportUrl(opts: {
+    database: string;
+    tables?: string[];
+    format: 'sql' | 'csv' | 'json';
+    includeStructure?: boolean;
+    includeData?: boolean;
+    batchSize?: number;
+    lineEnding?: 'lf' | 'crlf';
+    gzip?: boolean;
+  }): string {
+    const params = new URLSearchParams();
+    params.set('database', opts.database);
+    params.set('format', opts.format);
+    if (opts.tables && opts.tables.length > 0) {
+      params.set('tables', opts.tables.join(','));
+    }
+    if (opts.includeStructure !== undefined) {
+      params.set('structure', String(opts.includeStructure));
+    }
+    if (opts.includeData !== undefined) {
+      params.set('data', String(opts.includeData));
+    }
+    if (opts.batchSize) {
+      params.set('batchSize', String(opts.batchSize));
+    }
+    if (opts.lineEnding) {
+      params.set('lineEnding', opts.lineEnding);
+    }
+    if (opts.gzip) {
+      params.set('gzip', 'true');
+    }
+    return `/api/v1/transfer/export?${params.toString()}`;
+  }
+
+  async importStream(
+    formData: FormData,
+    csrfToken: string | null,
+    onEvent: (ev: ImportProgressEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (csrfToken) {
+      headers['X-WooDB-CSRF'] = csrfToken;
+    }
+
+    const response = await fetch('/api/v1/transfer/import', {
+      method: 'POST',
+      headers,
+      body: formData,
+      credentials: 'same-origin',
+      signal,
+    });
+
+    if (!response.ok) {
+      let msg = `Import failed (HTTP ${response.status})`;
+      try {
+        const body = (await response.json()) as { message?: string };
+        if (body?.message) {
+          msg = body.message;
+        }
+      } catch {
+        // Ignore JSON parse error
+      }
+      throw new Error(msg);
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) {
+      throw new Error('Streaming response body unavailable');
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+
+      let sepIdx = buffer.indexOf('\n\n');
+      while (sepIdx !== -1) {
+        const frame = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        this.dispatchSSEFrame(frame, onEvent);
+        sepIdx = buffer.indexOf('\n\n');
+      }
+    }
+
+    if (buffer.trim()) {
+      this.dispatchSSEFrame(buffer, onEvent);
+    }
+  }
+
+  private dispatchSSEFrame(
+    frame: string,
+    onEvent: (ev: ImportProgressEvent) => void
+  ): void {
+    let dataLine = '';
+    for (const line of frame.split('\n')) {
+      if (line.startsWith('data:')) {
+        dataLine += line.slice(5).trim();
+      }
+    }
+    if (!dataLine) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(dataLine) as ImportProgressEvent;
+      onEvent(parsed);
+    } catch {
+      // Ignore malformed SSE payload
+    }
   }
 }
 

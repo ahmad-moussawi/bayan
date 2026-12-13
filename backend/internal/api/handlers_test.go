@@ -2,10 +2,14 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,6 +147,45 @@ func (f *fakeConn) ExecuteQuery(ctx context.Context, req db.ExecuteQueryRequest,
 func (f *fakeConn) KillQuery(_ context.Context, connID uint64) error {
 	f.killedID.Store(connID)
 	return nil
+}
+func (f *fakeConn) Export(_ context.Context, req db.ExportRequest, w io.Writer) error {
+	switch req.Format {
+	case "csv":
+		_, _ = io.WriteString(w, "id,email\n1,alice@example.com\n")
+	case "json":
+		_, _ = io.WriteString(w, `[{"id":1,"email":"alice@example.com"}]`)
+	default:
+		_, _ = io.WriteString(w, "-- SQL export for "+req.Database+"\nSELECT 1;\n")
+	}
+	return nil
+}
+func (f *fakeConn) ImportSQL(_ context.Context, _ string, r io.Reader, totalBytes int64, _ bool, onProgress func(db.ImportProgress)) error {
+	n, _ := io.Copy(io.Discard, r)
+	if onProgress != nil {
+		onProgress(db.ImportProgress{Phase: "running", Processed: 1, RowsAffected: 2, BytesRead: n, TotalBytes: totalBytes})
+		onProgress(db.ImportProgress{Phase: "done", Processed: 2, RowsAffected: 4, BytesRead: n, TotalBytes: totalBytes})
+	}
+	return nil
+}
+func (f *fakeConn) ImportCSV(_ context.Context, _, _ string, r io.Reader, totalBytes int64, _ bool, onProgress func(db.ImportProgress)) error {
+	n, _ := io.Copy(io.Discard, r)
+	if onProgress != nil {
+		onProgress(db.ImportProgress{Phase: "done", Processed: 1, RowsAffected: 1, BytesRead: n, TotalBytes: totalBytes})
+	}
+	return nil
+}
+func (f *fakeConn) ExplainQuery(_ context.Context, _, sqlText string) (*db.ExplainResult, error) {
+	return &db.ExplainResult{
+		SQL:     sqlText,
+		Columns: []db.ResultColumn{{Name: "id", Type: "INT"}, {Name: "type", Type: "VARCHAR"}},
+		Rows:    [][]any{{1, "ALL"}},
+		RawJSON: `{"query_block":{"select_id":1}}`,
+	}, nil
+}
+func (f *fakeConn) GlobalSearch(_ context.Context, query string, _ int) ([]db.SearchResult, error) {
+	return []db.SearchResult{
+		{Kind: "table", Database: "woodb_dev", Table: "users", Name: "users", Detail: "InnoDB"},
+	}, nil
 }
 
 func TestPhase1EndToEndHandlers(t *testing.T) {
@@ -409,5 +452,109 @@ func TestPhase2DDLAndProgrammableHandlers(t *testing.T) {
 	}
 	if rec := doReq(http.MethodDelete, "/api/v1/databases/new_db", ""); rec.Code != http.StatusOK {
 		t.Fatalf("DELETE /databases = %d", rec.Code)
+	}
+}
+
+func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
+	fc := &fakeConn{}
+	db.Register("mysql", &fakeDriver{conn: fc})
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeLocal
+
+	sessions := session.NewManager(time.Minute, time.Minute)
+	defer sessions.CloseAll()
+
+	h := NewHandler(&cfg, sessions, testLogger())
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"engine":"mysql","host":"127.0.0.1","username":"root"}`))
+	loginReq.Host = "127.0.0.1:8080"
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	var authResp authResponse
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &authResp)
+	cookie := loginRec.Result().Cookies()[0]
+
+	// 1. Export SQL & gzip
+	{
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/transfer/export?database=woodb_dev&format=sql&gzip=true", nil)
+		req.Host = "127.0.0.1:8080"
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("export gzip status = %d", rec.Code)
+		}
+		if !strings.Contains(rec.Header().Get("Content-Disposition"), ".sql.gz") {
+			t.Errorf("unexpected Content-Disposition: %q", rec.Header().Get("Content-Disposition"))
+		}
+		gr, err := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("invalid gzip body: %v", err)
+		}
+		raw, _ := io.ReadAll(gr)
+		_ = gr.Close()
+		if !strings.Contains(string(raw), "SQL export for woodb_dev") {
+			t.Errorf("unexpected decompressed export: %q", string(raw))
+		}
+	}
+
+	// 2. Import SQL via multipart SSE
+	{
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		_ = mw.WriteField("database", "woodb_dev")
+		_ = mw.WriteField("format", "sql")
+		fw, _ := mw.CreateFormFile("file", "dump.sql")
+		_, _ = fw.Write([]byte("SELECT 1; SELECT 2;"))
+		_ = mw.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/transfer/import", &body)
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set(csrfHeaderName, authResp.CSRFToken)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("import status = %d, body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Header().Get("Content-Type"), "text/event-stream") {
+			t.Errorf("Content-Type = %q, want text/event-stream", rec.Header().Get("Content-Type"))
+		}
+		if !strings.Contains(rec.Body.String(), "event: complete") {
+			t.Errorf("expected SSE complete event, got:\n%s", rec.Body.String())
+		}
+	}
+
+	// 3. EXPLAIN query
+	{
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/query/explain", bytes.NewBufferString(`{"database":"woodb_dev","sql":"SELECT * FROM users"}`))
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set(csrfHeaderName, authResp.CSRFToken)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("explain status = %d, body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"rawJson"`) {
+			t.Errorf("expected rawJson in explain response: %s", rec.Body.String())
+		}
+	}
+
+	// 4. Global search
+	{
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=users", nil)
+		req.Host = "127.0.0.1:8080"
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("search status = %d", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), `"users"`) {
+			t.Errorf("expected users in search results: %s", rec.Body.String())
+		}
 	}
 }

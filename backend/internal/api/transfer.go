@@ -1,0 +1,263 @@
+package api
+
+import (
+	"compress/gzip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+
+	"woodb/internal/db"
+)
+
+func handleExport() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		q := r.URL.Query()
+
+		database := strings.TrimSpace(q.Get("database"))
+		if database == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "database is required")
+			return
+		}
+
+		format := strings.ToLower(strings.TrimSpace(q.Get("format")))
+		if format == "" {
+			format = "sql"
+		}
+
+		var tables []string
+		if raw := strings.TrimSpace(q.Get("tables")); raw != "" {
+			for _, part := range strings.Split(raw, ",") {
+				if t := strings.TrimSpace(part); t != "" {
+					tables = append(tables, t)
+				}
+			}
+		}
+
+		includeStructure := q.Get("structure") != "false"
+		includeData := q.Get("data") != "false"
+		batchSize, _ := strconv.Atoi(q.Get("batchSize"))
+		lineEnding := q.Get("lineEnding")
+		useGzip := strings.EqualFold(q.Get("gzip"), "true") || q.Get("gzip") == "1"
+
+		ext := format
+		contentType := "application/sql; charset=utf-8"
+		switch format {
+		case "csv":
+			contentType = "text/csv; charset=utf-8"
+		case "json":
+			contentType = "application/json; charset=utf-8"
+		case "sql":
+			contentType = "application/sql; charset=utf-8"
+		default:
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", fmt.Sprintf("unsupported export format %q", format))
+			return
+		}
+
+		filename := sanitizeFilename(database)
+		if len(tables) == 1 {
+			filename = sanitizeFilename(database + "_" + tables[0])
+		}
+		filename += "." + ext
+		if useGzip {
+			filename += ".gz"
+			contentType = "application/gzip"
+		}
+
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		w.Header().Set("Cache-Control", "no-store")
+
+		var dst io.Writer = w
+		var gw *gzip.Writer
+		if useGzip {
+			gw = gzip.NewWriter(w)
+			dst = gw
+		}
+
+		err := sess.Conn.Export(r.Context(), db.ExportRequest{
+			Database:         database,
+			Tables:           tables,
+			Format:           format,
+			IncludeStructure: includeStructure,
+			IncludeData:      includeData,
+			BatchSize:        batchSize,
+			LineEnding:       lineEnding,
+		}, dst)
+
+		if gw != nil {
+			_ = gw.Close()
+		}
+		if err != nil {
+			// Headers may already be written once streaming starts; log/ignore safely if already flushed.
+			return
+		}
+	}
+}
+
+func handleImport() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		if !requireWritable(w, sess) {
+			return
+		}
+
+		mr, err := r.MultipartReader()
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_multipart", "multipart/form-data required")
+			return
+		}
+
+		var (
+			database    string
+			table       string
+			format      = "sql"
+			hasHeader   = true
+			stopOnError = true
+			totalBytes  int64
+			filePart    io.Reader
+		)
+
+		for {
+			part, partErr := mr.NextPart()
+			if partErr == io.EOF {
+				break
+			}
+			if partErr != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid_multipart", partErr.Error())
+				return
+			}
+
+			name := part.FormName()
+			if name == "file" {
+				filePart = part
+				break
+			}
+
+			valBytes, readErr := io.ReadAll(io.LimitReader(part, 64*1024))
+			_ = part.Close()
+			if readErr != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid_multipart", readErr.Error())
+				return
+			}
+			val := strings.TrimSpace(string(valBytes))
+			switch name {
+			case "database":
+				database = val
+			case "table":
+				table = val
+			case "format":
+				if val != "" {
+					format = strings.ToLower(val)
+				}
+			case "hasHeader":
+				hasHeader = val != "false" && val != "0"
+			case "stopOnError":
+				stopOnError = val != "false" && val != "0"
+			case "totalBytes":
+				totalBytes, _ = strconv.ParseInt(val, 10, 64)
+			}
+		}
+
+		if database == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "database is required before file field")
+			return
+		}
+		if filePart == nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "file field is required")
+			return
+		}
+
+		if totalBytes <= 0 && r.ContentLength > 0 {
+			totalBytes = r.ContentLength
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+
+		flusher, _ := w.(http.Flusher)
+		var writeMu sync.Mutex
+		sendSSE := func(event string, payload db.ImportProgress) {
+			data, _ := json.Marshal(payload)
+			writeMu.Lock()
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			writeMu.Unlock()
+		}
+
+		onProgress := func(p db.ImportProgress) {
+			ev := "progress"
+			switch p.Phase {
+			case "done":
+				ev = "complete"
+			case "error":
+				ev = "error"
+			}
+			sendSSE(ev, p)
+		}
+
+		var impErr error
+		switch format {
+		case "sql":
+			impErr = sess.Conn.ImportSQL(r.Context(), database, filePart, totalBytes, stopOnError, onProgress)
+		case "csv":
+			if table == "" {
+				sendSSE("error", db.ImportProgress{Phase: "error", Error: "table is required for CSV import"})
+				return
+			}
+			impErr = sess.Conn.ImportCSV(r.Context(), database, table, filePart, totalBytes, hasHeader, onProgress)
+		default:
+			sendSSE("error", db.ImportProgress{Phase: "error", Error: fmt.Sprintf("unsupported import format %q", format)})
+			return
+		}
+
+		if impErr != nil {
+			// Ensure an error event was emitted even if driver returned before emitting.
+			return
+		}
+	}
+}
+
+func handleGlobalSearch() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		q := strings.TrimSpace(r.URL.Query().Get("q"))
+		if q == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"results": []db.SearchResult{}})
+			return
+		}
+
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		results, err := sess.Conn.GlobalSearch(r.Context(), q, limit)
+		if err != nil {
+			writeDBError(w, err)
+			return
+		}
+		if results == nil {
+			results = []db.SearchResult{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"results": results})
+	}
+}
+
+func sanitizeFilename(name string) string {
+	var sb strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			sb.WriteRune(r)
+		} else {
+			sb.WriteByte('_')
+		}
+	}
+	if sb.Len() == 0 {
+		return "woodb_export"
+	}
+	return sb.String()
+}

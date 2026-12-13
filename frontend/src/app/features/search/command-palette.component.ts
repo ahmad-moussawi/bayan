@@ -1,0 +1,250 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  HostListener,
+  computed,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { ProgrammableKind, SearchResult } from '../../core/models/database.model';
+import { DbApiService } from '../../core/services/db-api.service';
+import { SchemaStoreService } from '../../core/services/schema-store.service';
+import { ThemeService } from '../../core/services/theme.service';
+import { WorkspaceService } from '../../core/services/workspace.service';
+
+interface PaletteItem {
+  id: string;
+  badge: string;
+  title: string;
+  subtitle: string;
+  action: () => void;
+}
+
+@Component({
+  selector: 'app-command-palette',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [FormsModule],
+  template: `
+    <dialog
+      #paletteDialog
+      aria-labelledby="palette-title"
+      closedby="any"
+      (close)="onClosed()"
+      class="mx-auto mt-20 w-full max-w-xl rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 text-[var(--text-primary)] shadow-2xl"
+    >
+      <div class="border-b border-[var(--border-subtle)] p-3">
+        <h1 id="palette-title" class="sr-only">Quick Search &amp; Commands</h1>
+        <input
+          #searchInput
+          [ngModel]="query()"
+          (ngModelChange)="onQueryChange($event)"
+          (keydown)="onInputKeydown($event)"
+          name="paletteQuery"
+          type="search"
+          autofocus
+          placeholder="Search tables, columns, routines, or commands..."
+          class="w-full bg-transparent text-sm outline-none placeholder:text-[var(--text-muted)]"
+        />
+      </div>
+
+      <div class="max-h-80 overflow-y-auto p-1.5 text-xs">
+        @if (searching()) {
+          <div class="px-3 py-2 text-[var(--text-muted)]">Searching...</div>
+        }
+
+        @for (item of items(); track item.id; let i = $index) {
+          <button
+            type="button"
+            (click)="selectItem(item)"
+            [class.bg-[var(--bg-elevated)]]="selectedIndex() === i"
+            class="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left hover:bg-[var(--bg-elevated)]"
+          >
+            <div class="flex min-w-0 items-center gap-2.5">
+              <span class="inline-flex h-5 min-w-9 shrink-0 items-center justify-center rounded bg-[var(--bg-elevated)] px-1.5 text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                {{ item.badge }}
+              </span>
+              <span class="truncate font-medium">{{ item.title }}</span>
+            </div>
+            <span class="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+              {{ item.subtitle }}
+            </span>
+          </button>
+        } @empty {
+          @if (!searching()) {
+            <div class="px-3 py-4 text-center text-[var(--text-muted)]">
+              No matching objects or commands.
+            </div>
+          }
+        }
+      </div>
+    </dialog>
+  `,
+})
+export class CommandPaletteComponent {
+  private readonly api = inject(DbApiService);
+  private readonly schemaStore = inject(SchemaStoreService);
+  private readonly workspace = inject(WorkspaceService);
+  private readonly themeService = inject(ThemeService);
+
+  private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('paletteDialog');
+  private readonly inputRef = viewChild<ElementRef<HTMLInputElement>>('searchInput');
+
+  readonly query = signal('');
+  readonly remoteResults = signal<SearchResult[]>([]);
+  readonly searching = signal(false);
+  readonly selectedIndex = signal(0);
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  readonly items = computed<PaletteItem[]>(() => {
+    const q = this.query().trim().toLowerCase();
+    const commands: PaletteItem[] = [
+      {
+        id: 'cmd:sql',
+        badge: 'CMD',
+        title: 'New SQL Query Tab',
+        subtitle: this.schemaStore.activeDatabase() || 'Workspace',
+        action: () =>
+          this.workspace.addSqlTab(this.schemaStore.activeDatabase() || undefined),
+      },
+      {
+        id: 'cmd:transfer',
+        badge: 'CMD',
+        title: 'Open Import / Export Wizard',
+        subtitle: 'SQL / CSV / JSON',
+        action: () =>
+          this.workspace.openTransferTab(this.schemaStore.activeDatabase() || undefined),
+      },
+      {
+        id: 'cmd:theme',
+        badge: 'CMD',
+        title: 'Toggle Light / Dark Theme',
+        subtitle: this.themeService.isDark() ? 'Currently Dark' : 'Currently Light',
+        action: () => this.themeService.toggle(),
+      },
+    ];
+
+    const filteredCmds = q
+      ? commands.filter(
+          (c) =>
+            c.title.toLowerCase().includes(q) ||
+            c.subtitle.toLowerCase().includes(q)
+        )
+      : commands;
+
+    const dbItems: PaletteItem[] = this.remoteResults().map((r, idx) => ({
+      id: `res:${r.kind}:${r.database}:${r.table ?? ''}:${r.name}:${idx}`,
+      badge: r.kind.slice(0, 4).toUpperCase(),
+      title: r.table && r.kind === 'column' ? `${r.table}.${r.name}` : r.name,
+      subtitle: r.detail ? `${r.database} • ${r.detail}` : r.database,
+      action: () => this.activateSearchResult(r),
+    }));
+
+    return [...dbItems, ...filteredCmds];
+  });
+
+  @HostListener('window:keydown', ['$event'])
+  onWindowKeydown(event: KeyboardEvent): void {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      this.open();
+    }
+  }
+
+  open(): void {
+    this.query.set('');
+    this.remoteResults.set([]);
+    this.selectedIndex.set(0);
+    const dlg = this.dialogRef()?.nativeElement;
+    if (dlg && !dlg.open) {
+      dlg.showModal();
+      queueMicrotask(() => this.inputRef()?.nativeElement.focus());
+    }
+  }
+
+  close(): void {
+    this.dialogRef()?.nativeElement.close();
+  }
+
+  onClosed(): void {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+  }
+
+  onQueryChange(val: string): void {
+    this.query.set(val);
+    this.selectedIndex.set(0);
+
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+    }
+    const trimmed = val.trim();
+    if (!trimmed) {
+      this.remoteResults.set([]);
+      this.searching.set(false);
+      return;
+    }
+
+    this.searching.set(true);
+    this.debounceTimer = setTimeout(() => {
+      void this.fetchSearch(trimmed);
+    }, 180);
+  }
+
+  private async fetchSearch(q: string): Promise<void> {
+    try {
+      const results = await this.api.globalSearch(q);
+      if (this.query().trim() === q) {
+        this.remoteResults.set(results);
+      }
+    } catch {
+      this.remoteResults.set([]);
+    } finally {
+      this.searching.set(false);
+    }
+  }
+
+  onInputKeydown(event: KeyboardEvent): void {
+    const list = this.items();
+    if (list.length === 0) {
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.selectedIndex.update((i) => (i + 1) % list.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.selectedIndex.update((i) => (i - 1 + list.length) % list.length);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const target = list[this.selectedIndex()];
+      if (target) {
+        this.selectItem(target);
+      }
+    }
+  }
+
+  selectItem(item: PaletteItem): void {
+    this.close();
+    item.action();
+  }
+
+  private activateSearchResult(r: SearchResult): void {
+    this.schemaStore.activeDatabase.set(r.database);
+    if (r.kind === 'table' || r.kind === 'view') {
+      this.workspace.openTableTab(r.database, r.table || r.name);
+    } else if (r.kind === 'column' && r.table) {
+      this.workspace.openTableTab(r.database, r.table);
+    } else if (r.kind === 'routine') {
+      const progKind = (r.detail?.toLowerCase() === 'function' ? 'function' : 'procedure') as ProgrammableKind;
+      this.workspace.openProgrammableTab(r.database, progKind, r.name);
+    } else {
+      void this.schemaStore.loadObjects(r.database);
+      this.workspace.addSqlTab(r.database);
+    }
+  }
+}
