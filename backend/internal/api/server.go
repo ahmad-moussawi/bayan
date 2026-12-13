@@ -1,0 +1,105 @@
+package api
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"woodb/internal/config"
+	"woodb/internal/db"
+	"woodb/internal/session"
+	"woodb/internal/version"
+	"woodb/internal/web"
+)
+
+type healthResponse struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+}
+
+type configResponse struct {
+	Mode             string                `json:"mode"`
+	ReadOnly         bool                  `json:"readOnly"`
+	Version          string                `json:"version"`
+	SupportedEngines []string              `json:"supportedEngines"`
+	Servers          []config.ServerPreset `json:"servers"`
+}
+
+// NewHandler constructs the root HTTP handler for WooDB API + embedded SPA.
+func NewHandler(cfg *config.Config, sessions *session.Manager, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	loginLimiter := newIPRateLimiter(20, time.Minute)
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, healthResponse{
+			Status:  "ok",
+			Version: version.Version,
+		})
+	})
+
+	mux.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, _ *http.Request) {
+		servers := cfg.Servers
+		if servers == nil {
+			servers = []config.ServerPreset{}
+		}
+		writeJSON(w, http.StatusOK, configResponse{
+			Mode:             cfg.Mode,
+			ReadOnly:         cfg.ReadOnly,
+			Version:          version.Version,
+			SupportedEngines: db.SupportedEngines(),
+			Servers:          servers,
+		})
+	})
+
+	// Auth & Session
+	mux.HandleFunc("POST /api/v1/auth/login", handleLogin(cfg, sessions, loginLimiter))
+	mux.HandleFunc("POST /api/v1/auth/logout", requireSession(sessions, handleLogout(sessions)))
+	mux.HandleFunc("GET /api/v1/auth/me", handleMe(sessions))
+
+	// Schema & Objects
+	mux.HandleFunc("GET /api/v1/databases", requireSession(sessions, handleListDatabases()))
+	mux.HandleFunc("GET /api/v1/databases/{db}/objects", requireSession(sessions, handleListObjects()))
+	mux.HandleFunc("GET /api/v1/databases/{db}/tables/{table}/schema", requireSession(sessions, handleGetTableSchema()))
+
+	// Table Data CRUD
+	mux.HandleFunc("GET /api/v1/databases/{db}/tables/{table}/rows", requireSession(sessions, handleQueryRows()))
+	mux.HandleFunc("POST /api/v1/databases/{db}/tables/{table}/rows", requireSession(sessions, handleInsertRow()))
+	mux.HandleFunc("PATCH /api/v1/databases/{db}/tables/{table}/rows", requireSession(sessions, handleUpdateRow()))
+	mux.HandleFunc("DELETE /api/v1/databases/{db}/tables/{table}/rows", requireSession(sessions, handleDeleteRows()))
+
+	// Query Execution & Cancellation
+	mux.HandleFunc("POST /api/v1/query/execute", requireSession(sessions, handleExecuteQuery(sessions)))
+	mux.HandleFunc("POST /api/v1/query/{queryId}/cancel", requireSession(sessions, handleCancelQuery(sessions)))
+
+	// Return structured JSON 404 for unknown API paths instead of falling back to index.html.
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONError(w, http.StatusNotFound, "not_found", "endpoint not found")
+	})
+
+	mux.Handle("/", web.SPAHandler())
+
+	var handler http.Handler = mux
+	handler = localHostGuard(cfg, handler)
+	handler = securityHeadersMiddleware(handler)
+	handler = loggingMiddleware(logger, handler)
+	handler = recoverMiddleware(logger, handler)
+	return handler
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]string{
+		"error":   code,
+		"message": message,
+	})
+}

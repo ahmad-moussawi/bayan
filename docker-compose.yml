@@ -1,0 +1,28 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: woodb-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: woodb
+      MYSQL_DATABASE: woodb_dev
+    ports:
+      - "127.0.0.1:3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-pwoodb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mariadb:
+    image: mariadb:11.4
+    container_name: woodb-mariadb
+    environment:
+      MARIADB_ROOT_PASSWORD: woodb
+      MARIADB_DATABASE: woodb_dev
+    ports:
+      - "127.0.0.1:3307:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 10

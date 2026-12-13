@@ -1,0 +1,41 @@
+# WooDB Configuration Example
+# Mode: "local" (binds 127.0.0.1 by default) or "server" (binds 0.0.0.0 by default)
+mode: local
+addr: 127.0.0.1:8080
+
+# Restrict all sessions to read-only operations
+read_only: false
+
+# Open default browser automatically on startup (local mode only)
+open_browser: false
+
+# Optional host allowlist for server mode (prevents SSRF when users enter custom hosts).
+# Leave empty to allow any reachable host.
+allowed_hosts: []
+  # - 127.0.0.1
+  # - db.internal.example
+
+# Session & connection pool settings
+session_ttl: 30m
+max_open_conns: 10
+max_idle_conns: 2
+
+# Pre-configured server presets (credentials are entered at login, never stored here)
+servers:
+  - id: local-mysql
+    name: Local MySQL 8
+    engine: mysql
+    host: 127.0.0.1
+    port: 3306
+    database: woodb_dev
+    tls: preferred
+    read_only: false
+
+  - id: local-mariadb
+    name: Local MariaDB 11
+    engine: mariadb
+    host: 127.0.0.1
+    port: 3307
+    database: woodb_dev
+    tls: preferred
+    read_only: false

@@ -1,0 +1,260 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	ModeLocal  = "local"
+	ModeServer = "server"
+
+	defaultLocalAddr  = "127.0.0.1:8080"
+	defaultServerAddr = "0.0.0.0:8080"
+)
+
+var validServerEngines = []string{"mysql", "mariadb"}
+
+// ServerPreset describes a pre-configured database target exposed to the UI.
+// Credentials are never stored in or serialized from ServerPreset.
+type ServerPreset struct {
+	ID       string `yaml:"id" json:"id"`
+	Name     string `yaml:"name" json:"name"`
+	Engine   string `yaml:"engine" json:"engine"`
+	Host     string `yaml:"host,omitempty" json:"host,omitempty"`
+	Port     int    `yaml:"port,omitempty" json:"port,omitempty"`
+	Socket   string `yaml:"socket,omitempty" json:"socket,omitempty"`
+	Database string `yaml:"database,omitempty" json:"database,omitempty"`
+	TLS      string `yaml:"tls,omitempty" json:"tls,omitempty"`
+	ReadOnly bool   `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
+}
+
+// Config holds runtime configuration for WooDB.
+type Config struct {
+	Mode         string         `yaml:"mode"`
+	Addr         string         `yaml:"addr"`
+	ReadOnly     bool           `yaml:"read_only"`
+	OpenBrowser  bool           `yaml:"open_browser"`
+	AllowedHosts []string       `yaml:"allowed_hosts"`
+	SessionTTL   time.Duration  `yaml:"session_ttl"`
+	MaxOpenConns int            `yaml:"max_open_conns"`
+	MaxIdleConns int            `yaml:"max_idle_conns"`
+	Servers      []ServerPreset `yaml:"servers"`
+}
+
+// Overrides carries explicit CLI flag values (nil means flag was not set).
+type Overrides struct {
+	Mode        *string
+	Addr        *string
+	ReadOnly    *bool
+	OpenBrowser *bool
+}
+
+// DefaultConfig returns baseline configuration values.
+func DefaultConfig() Config {
+	return Config{
+		Mode:         ModeLocal,
+		Addr:         "",
+		ReadOnly:     false,
+		OpenBrowser:  false,
+		SessionTTL:   30 * time.Minute,
+		MaxOpenConns: 10,
+		MaxIdleConns: 2,
+	}
+}
+
+// DefaultConfigDir returns the OS-appropriate user configuration directory for WooDB.
+func DefaultConfigDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		return filepath.Join(".", ".woodb")
+	}
+	return filepath.Join(base, "woodb")
+}
+
+// Load reads configuration with precedence:
+// defaults -> YAML file -> environment variables -> CLI overrides.
+func Load(configPath string, overrides Overrides) (*Config, error) {
+	cfg := DefaultConfig()
+
+	resolvedPath, explicit, err := resolveConfigPath(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if resolvedPath != "" {
+		if err := loadYAML(resolvedPath, &cfg, explicit); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := applyEnv(&cfg); err != nil {
+		return nil, err
+	}
+
+	applyOverrides(&cfg, overrides)
+
+	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if cfg.Addr == "" {
+		if cfg.Mode == ModeServer {
+			cfg.Addr = defaultServerAddr
+		} else {
+			cfg.Addr = defaultLocalAddr
+		}
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// Validate checks configuration values and normalizes server preset fields.
+func (c *Config) Validate() error {
+	if c.Mode != ModeLocal && c.Mode != ModeServer {
+		return fmt.Errorf("invalid mode %q: must be %q or %q", c.Mode, ModeLocal, ModeServer)
+	}
+	if strings.TrimSpace(c.Addr) == "" {
+		return errors.New("addr must not be empty")
+	}
+	if c.SessionTTL <= 0 {
+		return errors.New("session_ttl must be positive")
+	}
+	if c.MaxOpenConns <= 0 {
+		return errors.New("max_open_conns must be positive")
+	}
+	if c.MaxIdleConns < 0 || c.MaxIdleConns > c.MaxOpenConns {
+		return errors.New("max_idle_conns must be between 0 and max_open_conns")
+	}
+
+	seenIDs := make(map[string]struct{}, len(c.Servers))
+	for i := range c.Servers {
+		srv := &c.Servers[i]
+		srv.ID = strings.TrimSpace(srv.ID)
+		srv.Name = strings.TrimSpace(srv.Name)
+		srv.Engine = strings.ToLower(strings.TrimSpace(srv.Engine))
+		if srv.Engine == "" {
+			srv.Engine = "mysql"
+		}
+		if srv.ID == "" {
+			return fmt.Errorf("servers[%d].id is required", i)
+		}
+		if _, dup := seenIDs[srv.ID]; dup {
+			return fmt.Errorf("duplicate server id %q", srv.ID)
+		}
+		seenIDs[srv.ID] = struct{}{}
+		if srv.Name == "" {
+			srv.Name = srv.ID
+		}
+		if !slices.Contains(validServerEngines, srv.Engine) {
+			return fmt.Errorf("servers[%d] (%s): unsupported engine %q", i, srv.ID, srv.Engine)
+		}
+		if srv.Host == "" && srv.Socket == "" {
+			return fmt.Errorf("servers[%d] (%s): host or socket is required", i, srv.ID)
+		}
+	}
+	return nil
+}
+
+func resolveConfigPath(flagPath string) (path string, explicit bool, err error) {
+	if p := strings.TrimSpace(flagPath); p != "" {
+		return p, true, nil
+	}
+	if envPath := strings.TrimSpace(os.Getenv("WOODB_CONFIG")); envPath != "" {
+		return envPath, true, nil
+	}
+
+	candidates := []string{
+		"woodb.yaml",
+		"woodb.yml",
+		filepath.Join(DefaultConfigDir(), "woodb.yaml"),
+	}
+	for _, candidate := range candidates {
+		info, statErr := os.Stat(candidate)
+		if statErr == nil && !info.IsDir() {
+			return candidate, false, nil
+		}
+	}
+	return "", false, nil
+}
+
+func loadYAML(path string, cfg *Config, explicit bool) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !explicit && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read config %q: %w", path, err)
+	}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return nil
+	}
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return fmt.Errorf("parse config %q: %w", path, err)
+	}
+	return nil
+}
+
+func applyEnv(cfg *Config) error {
+	if v := strings.TrimSpace(os.Getenv("WOODB_MODE")); v != "" {
+		cfg.Mode = v
+	}
+	if v := strings.TrimSpace(os.Getenv("WOODB_ADDR")); v != "" {
+		cfg.Addr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("WOODB_READ_ONLY")); v != "" {
+		parsed, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid WOODB_READ_ONLY %q: %w", v, err)
+		}
+		cfg.ReadOnly = parsed
+	}
+	if v := strings.TrimSpace(os.Getenv("WOODB_OPEN_BROWSER")); v != "" {
+		parsed, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid WOODB_OPEN_BROWSER %q: %w", v, err)
+		}
+		cfg.OpenBrowser = parsed
+	}
+	if v, ok := os.LookupEnv("WOODB_ALLOWED_HOSTS"); ok {
+		cfg.AllowedHosts = splitCommaList(v)
+	}
+	return nil
+}
+
+func applyOverrides(cfg *Config, o Overrides) {
+	if o.Mode != nil {
+		cfg.Mode = *o.Mode
+	}
+	if o.Addr != nil {
+		cfg.Addr = *o.Addr
+	}
+	if o.ReadOnly != nil {
+		cfg.ReadOnly = *o.ReadOnly
+	}
+	if o.OpenBrowser != nil {
+		cfg.OpenBrowser = *o.OpenBrowser
+	}
+}
+
+func splitCommaList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}

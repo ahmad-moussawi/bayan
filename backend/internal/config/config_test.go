@@ -1,0 +1,99 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoadDefaults(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+	t.Setenv("WOODB_CONFIG", "")
+	t.Setenv("WOODB_MODE", "")
+	t.Setenv("WOODB_ADDR", "")
+	t.Setenv("WOODB_READ_ONLY", "")
+
+	cfg, err := Load("", Overrides{})
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.Mode != ModeLocal {
+		t.Errorf("Mode = %q, want %q", cfg.Mode, ModeLocal)
+	}
+	if cfg.Addr != defaultLocalAddr {
+		t.Errorf("Addr = %q, want %q", cfg.Addr, defaultLocalAddr)
+	}
+	if cfg.ReadOnly {
+		t.Error("ReadOnly = true, want false")
+	}
+}
+
+func TestLoadYAMLAndPrecedence(t *testing.T) {
+	tmp := t.TempDir()
+	cfgFile := filepath.Join(tmp, "woodb.yaml")
+	content := `
+mode: server
+addr: 0.0.0.0:9090
+read_only: false
+allowed_hosts:
+  - db1.internal
+servers:
+  - id: primary
+    name: Primary MySQL
+    engine: mysql
+    host: 127.0.0.1
+    port: 3306
+`
+	if err := os.WriteFile(cfgFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("WOODB_ADDR", "127.0.0.1:9191")
+	t.Setenv("WOODB_READ_ONLY", "true")
+
+	flagAddr := "127.0.0.1:9292"
+	cfg, err := Load(cfgFile, Overrides{Addr: &flagAddr})
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+
+	if cfg.Mode != ModeServer {
+		t.Errorf("Mode = %q, want %q", cfg.Mode, ModeServer)
+	}
+	if cfg.Addr != flagAddr {
+		t.Errorf("Addr = %q, want CLI flag override %q", cfg.Addr, flagAddr)
+	}
+	if !cfg.ReadOnly {
+		t.Error("ReadOnly = false, want true from env")
+	}
+	if len(cfg.Servers) != 1 || cfg.Servers[0].ID != "primary" {
+		t.Fatalf("Servers = %+v, want 1 preset 'primary'", cfg.Servers)
+	}
+}
+
+func TestLoadValidationErrors(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+
+	badMode := "cluster"
+	if _, err := Load("", Overrides{Mode: &badMode}); err == nil {
+		t.Fatal("expected error for invalid mode, got nil")
+	}
+
+	badYAML := filepath.Join(tmp, "bad.yaml")
+	if err := os.WriteFile(badYAML, []byte("servers:\n  - id: pg\n    engine: oracle\n    host: localhost\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(badYAML, Overrides{}); err == nil {
+		t.Fatal("expected error for unsupported engine, got nil")
+	}
+}
+
+func TestDefaultConfigDir(t *testing.T) {
+	dir := DefaultConfigDir()
+	if !strings.HasSuffix(dir, "woodb") {
+		t.Errorf("DefaultConfigDir() = %q, expected suffix 'woodb'", dir)
+	}
+}

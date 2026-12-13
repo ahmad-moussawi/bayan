@@ -1,0 +1,155 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"woodb/internal/config"
+	_ "woodb/internal/db/mysql"
+	"woodb/internal/session"
+)
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestAPIHealthAndConfig(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeLocal
+	cfg.Servers = []config.ServerPreset{
+		{
+			ID:     "dev-mysql",
+			Name:   "Dev MySQL",
+			Engine: "mysql",
+			Host:   "127.0.0.1",
+			Port:   3306,
+		},
+	}
+
+	sessions := session.NewManager(time.Minute, time.Minute)
+	defer sessions.CloseAll()
+
+	h := NewHandler(&cfg, sessions, testLogger())
+
+	t.Run("GET /api/v1/health", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+		req.Host = "127.0.0.1:8080"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("missing X-Content-Type-Options header")
+		}
+
+		var body healthResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Status != "ok" {
+			t.Errorf("status = %q, want ok", body.Status)
+		}
+	})
+
+	t.Run("GET /api/v1/config", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+		req.Host = "localhost:8080"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var body configResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Mode != config.ModeLocal {
+			t.Errorf("mode = %q, want local", body.Mode)
+		}
+		if !slices.Contains(body.SupportedEngines, "mysql") || !slices.Contains(body.SupportedEngines, "mariadb") {
+			t.Errorf("supportedEngines = %v, expected mysql and mariadb", body.SupportedEngines)
+		}
+		if len(body.Servers) != 1 || body.Servers[0].ID != "dev-mysql" {
+			t.Errorf("servers = %+v, want dev-mysql preset", body.Servers)
+		}
+	})
+
+	t.Run("unknown /api/v1 route returns JSON 404", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/unknown", nil)
+		req.Host = "127.0.0.1:8080"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", rec.Code)
+		}
+		if !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+			t.Errorf("Content-Type = %q, want application/json", rec.Header().Get("Content-Type"))
+		}
+	})
+
+	t.Run("SPA root returns HTML", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Host = "127.0.0.1:8080"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "<html") {
+			t.Errorf("expected HTML response on /")
+		}
+	})
+}
+
+func TestLocalHostGuard(t *testing.T) {
+	localCfg := config.DefaultConfig()
+	localCfg.Mode = config.ModeLocal
+	sessions := session.NewManager(time.Minute, time.Minute)
+	defer sessions.CloseAll()
+
+	localHandler := NewHandler(&localCfg, sessions, testLogger())
+
+	for _, badHost := range []string{"evil.example", "192.168.1.50:8080", ""} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+		req.Host = badHost
+		rec := httptest.NewRecorder()
+		localHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("local mode host %q: status = %d, want 403", badHost, rec.Code)
+		}
+	}
+
+	for _, okHost := range []string{"localhost:8080", "127.0.0.1:8080", "[::1]:8080", "localhost"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+		req.Host = okHost
+		rec := httptest.NewRecorder()
+		localHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("local mode host %q: status = %d, want 200", okHost, rec.Code)
+		}
+	}
+
+	serverCfg := config.DefaultConfig()
+	serverCfg.Mode = config.ModeServer
+	serverHandler := NewHandler(&serverCfg, sessions, testLogger())
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+	req.Host = "dbadmin.example.com"
+	rec := httptest.NewRecorder()
+	serverHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("server mode custom host: status = %d, want 200", rec.Code)
+	}
+}

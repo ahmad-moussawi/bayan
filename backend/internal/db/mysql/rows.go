@@ -1,0 +1,419 @@
+package mysql
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"woodb/internal/db"
+)
+
+const (
+	defaultPageSize = 50
+	maxPageSize     = 500
+)
+
+var allowedOperators = map[string]bool{
+	"=":           true,
+	"!=":          true,
+	">":           true,
+	">=":          true,
+	"<":           true,
+	"<=":          true,
+	"LIKE":        true,
+	"IS NULL":     true,
+	"IS NOT NULL": true,
+}
+
+func schemaColumnSet(schema *db.TableSchema) map[string]bool {
+	cols := make(map[string]bool, len(schema.Columns))
+	for _, c := range schema.Columns {
+		cols[c.Name] = true
+	}
+	return cols
+}
+
+func primaryKeyColumns(schema *db.TableSchema) []string {
+	for _, idx := range schema.Indexes {
+		if idx.Primary && len(idx.Columns) > 0 {
+			out := make([]string, len(idx.Columns))
+			copy(out, idx.Columns)
+			return out
+		}
+	}
+	var pk []string
+	for _, c := range schema.Columns {
+		if strings.EqualFold(c.Key, "PRI") {
+			pk = append(pk, c.Name)
+		}
+	}
+	return pk
+}
+
+func qualifiedTable(database, table string) string {
+	return QuoteIdentifier(database) + "." + QuoteIdentifier(table)
+}
+
+func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter) (string, []any, error) {
+	if len(filters) == 0 {
+		return "", nil, nil
+	}
+	validCols := schemaColumnSet(schema)
+	parts := make([]string, 0, len(filters))
+	args := make([]any, 0, len(filters))
+
+	for _, f := range filters {
+		if !validCols[f.Column] {
+			return "", nil, fmt.Errorf("%w: unknown column %q", db.ErrInvalidInput, f.Column)
+		}
+		op := strings.ToUpper(strings.TrimSpace(f.Operator))
+		if !allowedOperators[op] {
+			return "", nil, fmt.Errorf("%w: unsupported operator %q", db.ErrInvalidInput, f.Operator)
+		}
+		quotedCol := QuoteIdentifier(f.Column)
+		if op == "IS NULL" || op == "IS NOT NULL" {
+			parts = append(parts, quotedCol+" "+op)
+		} else {
+			parts = append(parts, quotedCol+" "+op+" ?")
+			args = append(args, f.Value)
+		}
+	}
+	return " WHERE " + strings.Join(parts, " AND "), args, nil
+}
+
+func normalizePagination(page, pageSize int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = defaultPageSize
+	}
+	if pageSize > maxPageSize {
+		pageSize = maxPageSize
+	}
+	return page, pageSize
+}
+
+func buildSelectRowsSQL(schema *db.TableSchema, req db.RowQueryRequest) (countSQL string, dataSQL string, args []any, page int, pageSize int, err error) {
+	page, pageSize = normalizePagination(req.Page, req.PageSize)
+
+	whereSQL, whereArgs, err := buildWhereClause(schema, req.Filters)
+	if err != nil {
+		return "", "", nil, 0, 0, err
+	}
+
+	tbl := qualifiedTable(schema.Database, schema.Name)
+	countSQL = "SELECT COUNT(*) FROM " + tbl + whereSQL
+
+	orderSQL := ""
+	if sortCol := strings.TrimSpace(req.SortColumn); sortCol != "" {
+		validCols := schemaColumnSet(schema)
+		if !validCols[sortCol] {
+			return "", "", nil, 0, 0, fmt.Errorf("%w: unknown sort column %q", db.ErrInvalidInput, sortCol)
+		}
+		dir := "ASC"
+		if strings.EqualFold(strings.TrimSpace(req.SortDir), "desc") {
+			dir = "DESC"
+		}
+		orderSQL = " ORDER BY " + QuoteIdentifier(sortCol) + " " + dir
+	}
+
+	offset := (page - 1) * pageSize
+	dataSQL = fmt.Sprintf("SELECT * FROM %s%s%s LIMIT %d OFFSET %d", tbl, whereSQL, orderSQL, pageSize, offset)
+	return countSQL, dataSQL, whereArgs, page, pageSize, nil
+}
+
+func buildInsertSQL(schema *db.TableSchema, values map[string]any) (string, []any, error) {
+	if len(values) == 0 {
+		return "", nil, fmt.Errorf("%w: values must not be empty", db.ErrInvalidInput)
+	}
+	validCols := schemaColumnSet(schema)
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		if !validCols[k] {
+			return "", nil, fmt.Errorf("%w: unknown column %q", db.ErrInvalidInput, k)
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	quotedCols := make([]string, len(keys))
+	placeholders := make([]string, len(keys))
+	args := make([]any, len(keys))
+	for i, k := range keys {
+		quotedCols[i] = QuoteIdentifier(k)
+		placeholders[i] = "?"
+		args[i] = values[k]
+	}
+
+	sqlStr := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)",
+		qualifiedTable(schema.Database, schema.Name),
+		strings.Join(quotedCols, ", "),
+		strings.Join(placeholders, ", "),
+	)
+	return sqlStr, args, nil
+}
+
+func buildKeyPredicate(schema *db.TableSchema, key map[string]any) (string, []any, bool, error) {
+	if len(key) == 0 {
+		return "", nil, false, fmt.Errorf("%w: row key must not be empty", db.ErrInvalidInput)
+	}
+	validCols := schemaColumnSet(schema)
+	keys := make([]string, 0, len(key))
+	for k := range key {
+		if !validCols[k] {
+			return "", nil, false, fmt.Errorf("%w: unknown key column %q", db.ErrInvalidInput, k)
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	parts := make([]string, 0, len(keys))
+	args := make([]any, 0, len(keys))
+	for _, k := range keys {
+		val := key[k]
+		if val == nil {
+			parts = append(parts, QuoteIdentifier(k)+" IS NULL")
+		} else {
+			parts = append(parts, QuoteIdentifier(k)+" = ?")
+			args = append(args, val)
+		}
+	}
+
+	hasPK := len(primaryKeyColumns(schema)) > 0
+	return strings.Join(parts, " AND "), args, !hasPK, nil
+}
+
+func buildUpdateSQL(schema *db.TableSchema, key map[string]any, changes map[string]any) (string, []any, error) {
+	if len(changes) == 0 {
+		return "", nil, fmt.Errorf("%w: changes must not be empty", db.ErrInvalidInput)
+	}
+	validCols := schemaColumnSet(schema)
+	changeCols := make([]string, 0, len(changes))
+	for k := range changes {
+		if !validCols[k] {
+			return "", nil, fmt.Errorf("%w: unknown column %q", db.ErrInvalidInput, k)
+		}
+		changeCols = append(changeCols, k)
+	}
+	sort.Strings(changeCols)
+
+	setParts := make([]string, len(changeCols))
+	args := make([]any, 0, len(changeCols)+len(key))
+	for i, k := range changeCols {
+		setParts[i] = QuoteIdentifier(k) + " = ?"
+		args = append(args, changes[k])
+	}
+
+	whereSQL, whereArgs, needsLimit, err := buildKeyPredicate(schema, key)
+	if err != nil {
+		return "", nil, err
+	}
+	args = append(args, whereArgs...)
+
+	limitSQL := ""
+	if needsLimit {
+		limitSQL = " LIMIT 1"
+	}
+
+	sqlStr := fmt.Sprintf("UPDATE %s SET %s WHERE %s%s",
+		qualifiedTable(schema.Database, schema.Name),
+		strings.Join(setParts, ", "),
+		whereSQL,
+		limitSQL,
+	)
+	return sqlStr, args, nil
+}
+
+func buildDeleteSQL(schema *db.TableSchema, key map[string]any) (string, []any, error) {
+	whereSQL, whereArgs, needsLimit, err := buildKeyPredicate(schema, key)
+	if err != nil {
+		return "", nil, err
+	}
+	limitSQL := ""
+	if needsLimit {
+		limitSQL = " LIMIT 1"
+	}
+	sqlStr := fmt.Sprintf("DELETE FROM %s WHERE %s%s",
+		qualifiedTable(schema.Database, schema.Name),
+		whereSQL,
+		limitSQL,
+	)
+	return sqlStr, whereArgs, nil
+}
+
+func isBinaryDBType(dbTypeName string) bool {
+	upper := strings.ToUpper(dbTypeName)
+	return strings.Contains(upper, "BLOB") ||
+		strings.Contains(upper, "BINARY") ||
+		upper == "BIT" ||
+		upper == "GEOMETRY"
+}
+
+func buildResultColumns(colTypes []*sql.ColumnType) []db.ResultColumn {
+	cols := make([]db.ResultColumn, len(colTypes))
+	for i, ct := range colTypes {
+		dbType := ct.DatabaseTypeName()
+		cols[i] = db.ResultColumn{
+			Name:     ct.Name(),
+			Type:     dbType,
+			IsBinary: isBinaryDBType(dbType),
+		}
+	}
+	return cols
+}
+
+func scanRowValues(rows *sql.Rows, cols []db.ResultColumn) ([]any, error) {
+	dest := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range dest {
+		ptrs[i] = &dest[i]
+	}
+	if err := rows.Scan(ptrs...); err != nil {
+		return nil, err
+	}
+
+	out := make([]any, len(cols))
+	for i, raw := range dest {
+		if raw == nil {
+			out[i] = nil
+			continue
+		}
+		switch v := raw.(type) {
+		case []byte:
+			if cols[i].IsBinary || !utf8.Valid(v) {
+				out[i] = fmt.Sprintf("[BLOB %d bytes]", len(v))
+			} else {
+				out[i] = string(v)
+			}
+		case time.Time:
+			out[i] = v.Format("2006-01-02 15:04:05")
+		default:
+			out[i] = v
+		}
+	}
+	return out, nil
+}
+
+func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPage, error) {
+	schema, err := c.GetTableSchema(ctx, req.Database, req.Table)
+	if err != nil {
+		return nil, err
+	}
+
+	countSQL, dataSQL, args, page, pageSize, err := buildSelectRowsSQL(schema, req)
+	if err != nil {
+		return nil, err
+	}
+
+	var totalRows int64
+	if err := c.db.QueryRowContext(ctx, countSQL, args...).Scan(&totalRows); err != nil {
+		return nil, fmt.Errorf("mysql: count rows: %w", err)
+	}
+
+	rows, err := c.db.QueryContext(ctx, dataSQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("mysql: query rows: %w", err)
+	}
+	defer rows.Close()
+
+	colTypes, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, fmt.Errorf("mysql: column types: %w", err)
+	}
+	cols := buildResultColumns(colTypes)
+
+	data := make([][]any, 0)
+	for rows.Next() {
+		rowVals, scanErr := scanRowValues(rows, cols)
+		if scanErr != nil {
+			return nil, fmt.Errorf("mysql: scan row: %w", scanErr)
+		}
+		data = append(data, rowVals)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("mysql: iterate rows: %w", err)
+	}
+
+	return &db.RowPage{
+		Columns:    cols,
+		Rows:       data,
+		TotalRows:  totalRows,
+		Page:       page,
+		PageSize:   pageSize,
+		PrimaryKey: primaryKeyColumns(schema),
+	}, nil
+}
+
+func (c *Conn) InsertRow(ctx context.Context, database, table string, values map[string]any) (int64, error) {
+	schema, err := c.GetTableSchema(ctx, database, table)
+	if err != nil {
+		return 0, err
+	}
+	sqlStr, args, err := buildInsertSQL(schema, values)
+	if err != nil {
+		return 0, err
+	}
+	res, err := c.db.ExecContext(ctx, sqlStr, args...)
+	if err != nil {
+		return 0, fmt.Errorf("mysql: insert row: %w", err)
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}
+
+func (c *Conn) UpdateRow(ctx context.Context, database, table string, key map[string]any, changes map[string]any) (int64, error) {
+	schema, err := c.GetTableSchema(ctx, database, table)
+	if err != nil {
+		return 0, err
+	}
+	sqlStr, args, err := buildUpdateSQL(schema, key, changes)
+	if err != nil {
+		return 0, err
+	}
+	res, err := c.db.ExecContext(ctx, sqlStr, args...)
+	if err != nil {
+		return 0, fmt.Errorf("mysql: update row: %w", err)
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}
+
+func (c *Conn) DeleteRows(ctx context.Context, database, table string, keys []map[string]any) (int64, error) {
+	if len(keys) == 0 {
+		return 0, fmt.Errorf("%w: keys must not be empty", db.ErrInvalidInput)
+	}
+	schema, err := c.GetTableSchema(ctx, database, table)
+	if err != nil {
+		return 0, err
+	}
+
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("mysql: begin delete tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var total int64
+	for _, key := range keys {
+		sqlStr, args, err := buildDeleteSQL(schema, key)
+		if err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, sqlStr, args...)
+		if err != nil {
+			return 0, fmt.Errorf("mysql: delete row: %w", err)
+		}
+		affected, _ := res.RowsAffected()
+		total += affected
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("mysql: commit delete tx: %w", err)
+	}
+	return total, nil
+}
