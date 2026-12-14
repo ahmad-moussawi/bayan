@@ -1,0 +1,1093 @@
+import {
+  CdkConnectedOverlay,
+  CdkOverlayOrigin,
+  ConnectedPosition,
+} from '@angular/cdk/overlay';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  computed,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import {
+  LucideArrowLeft,
+  LucideCheck,
+  LucideChevronDown,
+  LucideListFilter,
+  LucidePlus,
+  LucideSearch,
+  LucideX,
+} from '@lucide/angular';
+import {
+  ColumnInfo,
+  ResultColumn,
+  RowFilter,
+} from '../../core/models/database.model';
+
+interface FilterOperatorDef {
+  op: string;
+  singleLabel: string;
+  multiOrLabel: string;
+  multiAndLabel: string;
+  unary?: boolean;
+  defaultCombiner: 'OR' | 'AND';
+}
+
+const FILTER_OPERATORS: FilterOperatorDef[] = [
+  {
+    op: '=',
+    singleLabel: 'is',
+    multiOrLabel: 'is any of',
+    multiAndLabel: 'is all of',
+    defaultCombiner: 'OR',
+  },
+  {
+    op: '!=',
+    singleLabel: 'is not',
+    multiOrLabel: 'is not any of',
+    multiAndLabel: 'is none of',
+    defaultCombiner: 'AND',
+  },
+  {
+    op: 'CONTAINS',
+    singleLabel: 'contains',
+    multiOrLabel: 'contains any',
+    multiAndLabel: 'contains all',
+    defaultCombiner: 'OR',
+  },
+  {
+    op: 'NOT CONTAINS',
+    singleLabel: 'does not contain',
+    multiOrLabel: 'excludes any',
+    multiAndLabel: 'excludes all',
+    defaultCombiner: 'AND',
+  },
+  {
+    op: 'LIKE',
+    singleLabel: 'matches LIKE',
+    multiOrLabel: 'LIKE any',
+    multiAndLabel: 'LIKE all',
+    defaultCombiner: 'OR',
+  },
+  {
+    op: 'NOT LIKE',
+    singleLabel: 'not LIKE',
+    multiOrLabel: 'not LIKE any',
+    multiAndLabel: 'not LIKE all',
+    defaultCombiner: 'AND',
+  },
+  {
+    op: '>',
+    singleLabel: '>',
+    multiOrLabel: '> any',
+    multiAndLabel: '> all',
+    defaultCombiner: 'OR',
+  },
+  {
+    op: '>=',
+    singleLabel: '>=',
+    multiOrLabel: '>= any',
+    multiAndLabel: '>= all',
+    defaultCombiner: 'OR',
+  },
+  {
+    op: '<',
+    singleLabel: '<',
+    multiOrLabel: '< any',
+    multiAndLabel: '< all',
+    defaultCombiner: 'OR',
+  },
+  {
+    op: '<=',
+    singleLabel: '<=',
+    multiOrLabel: '<= any',
+    multiAndLabel: '<= all',
+    defaultCombiner: 'OR',
+  },
+  {
+    op: 'IS NULL',
+    singleLabel: 'is NULL',
+    multiOrLabel: 'is NULL',
+    multiAndLabel: 'is NULL',
+    unary: true,
+    defaultCombiner: 'OR',
+  },
+  {
+    op: 'IS NOT NULL',
+    singleLabel: 'is not NULL',
+    multiOrLabel: 'is not NULL',
+    multiAndLabel: 'is not NULL',
+    unary: true,
+    defaultCombiner: 'OR',
+  },
+];
+
+const DROPDOWN_POSITIONS: ConnectedPosition[] = [
+  { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 4 },
+  { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 4 },
+  { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -4 },
+  { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
+];
+
+@Component({
+  selector: 'app-table-filter-bar',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    FormsModule,
+    CdkOverlayOrigin,
+    CdkConnectedOverlay,
+    LucideListFilter,
+    LucidePlus,
+    LucideX,
+    LucideCheck,
+    LucideSearch,
+    LucideArrowLeft,
+    LucideChevronDown,
+  ],
+  template: `
+    <div class="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-xs">
+      <!-- Active Linear-style Segmented Filter Chips -->
+      @for (filter of filters(); track $index; let chipIdx = $index) {
+        @let vals = getValues(filter);
+        @let comb = getCombiner(filter);
+        @let unary = isUnary(filter.operator);
+        <div
+          class="inline-flex h-7 max-w-full items-stretch overflow-hidden rounded-md border border-[var(--accent)]/40 bg-[var(--bg-panel)] text-xs shadow-xs"
+        >
+          <!-- Column Segment -->
+          <span
+            class="flex items-center border-r border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 px-2 font-mono text-[11px] font-medium"
+          >
+            {{ filter.column }}
+          </span>
+
+          <!-- Operator Segment -->
+          <button
+            type="button"
+            cdkOverlayOrigin
+            #chipOpOrigin="cdkOverlayOrigin"
+            (click)="toggleChipOperator(chipIdx)"
+            [attr.aria-expanded]="editingChipOpIdx() === chipIdx"
+            class="inline-flex items-center gap-1 border-r border-[var(--border-subtle)] px-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          >
+            <span>{{ operatorChipLabel(filter) }}</span>
+            <svg lucideChevronDown [size]="11" class="opacity-60"></svg>
+          </button>
+
+          <ng-template
+            cdkConnectedOverlay
+            [cdkConnectedOverlayOrigin]="chipOpOrigin"
+            [cdkConnectedOverlayOpen]="editingChipOpIdx() === chipIdx"
+            [cdkConnectedOverlayHasBackdrop]="true"
+            cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+            [cdkConnectedOverlayPositions]="positions"
+            (backdropClick)="closeAllPopovers()"
+            (detach)="onChipOpDetach(chipIdx)"
+          >
+            <div class="w-44 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-1 text-xs text-[var(--text-primary)] shadow-xl">
+              @for (opDef of operatorCatalog; track opDef.op) {
+                <button
+                  type="button"
+                  (click)="changeChipOperator(chipIdx, opDef.op)"
+                  class="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+                >
+                  <span>{{ opDef.singleLabel }}</span>
+                  @if (filter.operator === opDef.op) {
+                    <svg lucideCheck [size]="12" class="text-[var(--accent)]"></svg>
+                  }
+                </button>
+              }
+            </div>
+          </ng-template>
+
+          <!-- Value(s) & OR/AND Segment -->
+          @if (!unary || editingChipValIdx() === chipIdx) {
+            <div
+              cdkOverlayOrigin
+              #chipValOrigin="cdkOverlayOrigin"
+              class="flex min-w-0 items-center border-r border-[var(--border-subtle)]"
+            >
+              <button
+                type="button"
+                (click)="openChipValues(chipIdx)"
+                [title]="vals.join(' ' + comb + ' ')"
+                [attr.aria-expanded]="editingChipValIdx() === chipIdx"
+                class="flex min-w-0 items-center gap-1 px-2 py-0.5 font-mono text-[11px] hover:bg-[var(--bg-elevated)]"
+              >
+                @if (vals.length === 0) {
+                  <span class="italic text-[var(--text-muted)]">(empty)</span>
+                } @else if (vals.length === 1) {
+                  <span class="max-w-36 truncate">{{ formatDisplayVal(vals[0]) }}</span>
+                } @else if (vals.length <= 3) {
+                  @for (v of vals; track $index; let vi = $index) {
+                    @if (vi > 0) {
+                      <span class="font-sans text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                        {{ comb }}
+                      </span>
+                    }
+                    <span class="max-w-24 truncate">{{ formatDisplayVal(v) }}</span>
+                  }
+                } @else {
+                  <span>{{ vals.length }} values</span>
+                }
+              </button>
+
+              @if (vals.length > 1) {
+                <button
+                  type="button"
+                  (click)="toggleChipCombiner($event, chipIdx)"
+                  title="Click to switch between OR (any) and AND (all)"
+                  class="mr-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0 text-[9px] font-bold uppercase tracking-wide text-[var(--accent)] hover:opacity-80"
+                >
+                  {{ comb }}
+                </button>
+              }
+            </div>
+
+            <ng-template
+              cdkConnectedOverlay
+              [cdkConnectedOverlayOrigin]="chipValOrigin"
+              [cdkConnectedOverlayOpen]="editingChipValIdx() === chipIdx"
+              [cdkConnectedOverlayHasBackdrop]="true"
+              cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+              [cdkConnectedOverlayPositions]="positions"
+              (backdropClick)="closeAllPopovers()"
+              (detach)="onChipValDetach(chipIdx)"
+            >
+              <div class="w-72 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5 text-xs text-[var(--text-primary)] shadow-xl">
+                <div class="mb-2 flex items-center justify-between gap-2">
+                  <span class="truncate font-mono text-[11px] font-semibold">
+                    {{ filter.column }}
+                    <span class="font-sans font-normal text-[var(--text-muted)]">
+                      ({{ activeChipOpLabel(filter) }})
+                    </span>
+                  </span>
+                  <div class="inline-flex shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      (click)="setChipCombiner(chipIdx, 'OR')"
+                      [class.bg-[var(--bg-panel)]]="comb === 'OR'"
+                      [class.font-semibold]="comb === 'OR'"
+                      [class.text-[var(--accent)]]="comb === 'OR'"
+                      class="rounded px-1.5 py-0.5"
+                    >
+                      OR
+                    </button>
+                    <button
+                      type="button"
+                      (click)="setChipCombiner(chipIdx, 'AND')"
+                      [class.bg-[var(--bg-panel)]]="comb === 'AND'"
+                      [class.font-semibold]="comb === 'AND'"
+                      [class.text-[var(--accent)]]="comb === 'AND'"
+                      class="rounded px-1.5 py-0.5"
+                    >
+                      AND
+                    </button>
+                  </div>
+                </div>
+
+                @if (vals.length > 0) {
+                  <div class="mb-2 flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+                    @for (v of vals; track $index; let vi = $index) {
+                      <span class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[11px]">
+                        <span class="max-w-44 truncate">{{ formatDisplayVal(v) }}</span>
+                        <button
+                          type="button"
+                          (click)="removeChipValue(chipIdx, vi)"
+                          aria-label="Remove value"
+                          class="text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400"
+                        >
+                          <svg lucideX [size]="11"></svg>
+                        </button>
+                      </span>
+                    }
+                  </div>
+                }
+
+                <div class="flex gap-1.5">
+                  <input
+                    #chipValueInput
+                    [ngModel]="chipInputText()"
+                    (ngModelChange)="chipInputText.set($event)"
+                    (keydown)="onChipInputKeydown($event, chipIdx)"
+                    name="chipInputText"
+                    type="text"
+                    placeholder="Add value (Enter)..."
+                    aria-label="Add filter value"
+                    class="h-7 min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 font-mono text-[11px] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    (click)="appendChipValue(chipIdx)"
+                    class="inline-flex h-7 items-center gap-1 rounded bg-[var(--accent)] px-2 text-[11px] font-semibold text-white hover:opacity-90 dark:text-slate-950"
+                  >
+                    <svg lucidePlus [size]="12"></svg>
+                    <span>Add</span>
+                  </button>
+                </div>
+
+                @let suggestions = distinctValuesForColumn(filter.column);
+                @if (suggestions.length > 0) {
+                  <div class="mt-2 border-t border-[var(--border-subtle)] pt-1.5">
+                    <div class="mb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                      Values on page
+                    </div>
+                    <div class="max-h-36 space-y-0.5 overflow-y-auto">
+                      @for (s of suggestions; track s) {
+                        @let checked = vals.includes(s);
+                        <button
+                          type="button"
+                          (click)="toggleChipSuggestedValue(chipIdx, s)"
+                          class="flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left font-mono text-[11px] hover:bg-[var(--bg-elevated)]"
+                        >
+                          <span class="truncate">{{ formatDisplayVal(s) }}</span>
+                          @if (checked) {
+                            <svg lucideCheck [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                          }
+                        </button>
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+            </ng-template>
+          }
+
+          <!-- Remove Chip -->
+          <button
+            type="button"
+            (click)="removeFilter(chipIdx)"
+            title="Remove filter"
+            aria-label="Remove filter"
+            class="inline-flex items-center px-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+          >
+            <svg lucideX [size]="12"></svg>
+          </button>
+        </div>
+      }
+
+      <!-- Linear "+ Filter" Trigger Button -->
+      <button
+        type="button"
+        cdkOverlayOrigin
+        #addOrigin="cdkOverlayOrigin"
+        (click)="toggleAddPopover()"
+        [attr.aria-expanded]="addPopoverOpen()"
+        class="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+      >
+        <svg lucideListFilter [size]="13"></svg>
+        <span>{{ filters().length === 0 ? 'Filter' : 'Add filter' }}</span>
+      </button>
+
+      @if (filters().length > 0) {
+        <button
+          type="button"
+          (click)="clearAll()"
+          class="ml-0.5 rounded px-1.5 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+        >
+          Clear
+        </button>
+      }
+
+      <!-- Linear 2-Step Add Filter Popover -->
+      <ng-template
+        cdkConnectedOverlay
+        [cdkConnectedOverlayOrigin]="addOrigin"
+        [cdkConnectedOverlayOpen]="addPopoverOpen()"
+        [cdkConnectedOverlayHasBackdrop]="true"
+        cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+        [cdkConnectedOverlayPositions]="positions"
+        (backdropClick)="closeAddPopover()"
+        (detach)="addPopoverOpen.set(false)"
+      >
+        <div class="w-76 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs text-[var(--text-primary)] shadow-xl">
+          @if (addStep() === 'column') {
+            <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
+              <svg lucideSearch [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <input
+                #colSearchInput
+                [ngModel]="columnQuery()"
+                (ngModelChange)="onColumnQueryChange($event)"
+                (keydown)="onColumnSearchKeydown($event)"
+                name="filterColumnQuery"
+                type="search"
+                placeholder="Filter by column..."
+                aria-label="Search column to filter"
+                class="w-full bg-transparent text-xs outline-none placeholder:text-[var(--text-muted)]"
+              />
+            </div>
+
+            <div class="max-h-60 overflow-y-auto p-1">
+              @for (col of filteredColumns(); track col.name; let i = $index) {
+                <button
+                  type="button"
+                  (click)="selectColumnForAdd(col.name)"
+                  [class.bg-[var(--bg-elevated)]]="highlightedColIdx() === i"
+                  class="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+                >
+                  <span class="truncate font-mono font-medium">{{ col.name }}</span>
+                  <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                    {{ col.type }}
+                  </span>
+                </button>
+              } @empty {
+                <div class="px-2.5 py-3 text-center text-[var(--text-muted)]">
+                  No matching columns.
+                </div>
+              }
+            </div>
+          } @else {
+            <!-- Step 2: Operator, Combiner (OR/AND), Multi-Values -->
+            <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  (click)="backToColumns()"
+                  title="Choose another column"
+                  aria-label="Back to column list"
+                  class="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                >
+                  <svg lucideArrowLeft [size]="13"></svg>
+                </button>
+                <span class="truncate font-mono font-semibold">{{ draftColumn() }}</span>
+              </div>
+              <button
+                type="button"
+                (click)="closeAddPopover()"
+                aria-label="Close filter popover"
+                class="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              >
+                <svg lucideX [size]="13"></svg>
+              </button>
+            </div>
+
+            <div class="space-y-2.5 p-2.5">
+              <div class="flex items-center gap-2">
+                <select
+                  [ngModel]="draftOp()"
+                  (ngModelChange)="onDraftOpChange($event)"
+                  name="draftFilterOp"
+                  aria-label="Filter operator"
+                  class="h-7 min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-xs"
+                >
+                  @for (opDef of operatorCatalog; track opDef.op) {
+                    <option [value]="opDef.op">{{ opDef.singleLabel }}</option>
+                  }
+                </select>
+
+                @if (!isUnary(draftOp())) {
+                  <div
+                    role="group"
+                    aria-label="Multi-value match mode"
+                    class="inline-flex shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-[10px]"
+                  >
+                    <button
+                      type="button"
+                      (click)="setDraftCombiner('OR')"
+                      [class.bg-[var(--bg-panel)]]="draftCombiner() === 'OR'"
+                      [class.font-semibold]="draftCombiner() === 'OR'"
+                      [class.text-[var(--accent)]]="draftCombiner() === 'OR'"
+                      title="Match ANY of the values (OR)"
+                      class="rounded px-2 py-0.5"
+                    >
+                      OR
+                    </button>
+                    <button
+                      type="button"
+                      (click)="setDraftCombiner('AND')"
+                      [class.bg-[var(--bg-panel)]]="draftCombiner() === 'AND'"
+                      [class.font-semibold]="draftCombiner() === 'AND'"
+                      [class.text-[var(--accent)]]="draftCombiner() === 'AND'"
+                      title="Match ALL of the values (AND)"
+                      class="rounded px-2 py-0.5"
+                    >
+                      AND
+                    </button>
+                  </div>
+                }
+              </div>
+
+              @if (!isUnary(draftOp())) {
+                @if (draftValues().length > 0) {
+                  <div class="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+                    @for (v of draftValues(); track $index; let vi = $index) {
+                      <span class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[11px]">
+                        <span class="max-w-44 truncate">{{ formatDisplayVal(v) }}</span>
+                        <button
+                          type="button"
+                          (click)="removeDraftValue(vi)"
+                          aria-label="Remove draft value"
+                          class="text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400"
+                        >
+                          <svg lucideX [size]="11"></svg>
+                        </button>
+                      </span>
+                    }
+                  </div>
+                }
+
+                <div class="flex gap-1.5">
+                  <input
+                    #addValueInput
+                    [ngModel]="draftInputText()"
+                    (ngModelChange)="draftInputText.set($event)"
+                    (keydown)="onDraftInputKeydown($event)"
+                    name="draftFilterInput"
+                    type="text"
+                    placeholder="Type value, Enter to add..."
+                    aria-label="Filter value"
+                    class="h-7 min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 font-mono text-[11px] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    (click)="addDraftValue()"
+                    title="Add value to list"
+                    class="inline-flex h-7 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-medium hover:opacity-85"
+                  >
+                    <svg lucidePlus [size]="12"></svg>
+                    <span>Add</span>
+                  </button>
+                </div>
+
+                @let colSuggestions = distinctValuesForColumn(draftColumn());
+                @if (colSuggestions.length > 0) {
+                  <div class="border-t border-[var(--border-subtle)] pt-1.5">
+                    <div class="mb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                      Quick pick from page
+                    </div>
+                    <div class="max-h-36 space-y-0.5 overflow-y-auto">
+                      @for (s of colSuggestions; track s) {
+                        @let checked = draftValues().includes(s);
+                        <button
+                          type="button"
+                          (click)="toggleDraftSuggestedValue(s)"
+                          class="flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left font-mono text-[11px] hover:bg-[var(--bg-elevated)]"
+                        >
+                          <span class="truncate">{{ formatDisplayVal(s) }}</span>
+                          @if (checked) {
+                            <svg lucideCheck [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                          }
+                        </button>
+                      }
+                    </div>
+                  </div>
+                }
+
+                <div class="flex justify-end gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+                  <button
+                    type="button"
+                    (click)="closeAddPopover()"
+                    class="h-7 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    (click)="applyDraftFilter()"
+                    [disabled]="draftValues().length === 0 && draftInputText() === ''"
+                    class="h-7 rounded bg-[var(--accent)] px-3 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40 dark:text-slate-950"
+                  >
+                    Apply Filter
+                  </button>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      </ng-template>
+    </div>
+  `,
+})
+export class TableFilterBarComponent {
+  readonly columns = input.required<ColumnInfo[]>();
+  readonly filters = input.required<RowFilter[]>();
+  readonly pageColumns = input<ResultColumn[]>([]);
+  readonly pageRows = input<unknown[][]>([]);
+
+  readonly filtersChange = output<RowFilter[]>();
+
+  private readonly colSearchInputRef = viewChild<ElementRef<HTMLInputElement>>('colSearchInput');
+  private readonly addValueInputRef = viewChild<ElementRef<HTMLInputElement>>('addValueInput');
+  private readonly chipValueInputRef = viewChild<ElementRef<HTMLInputElement>>('chipValueInput');
+
+  readonly operatorCatalog = FILTER_OPERATORS;
+  readonly positions = DROPDOWN_POSITIONS;
+
+  // Add-filter popover state
+  readonly addPopoverOpen = signal(false);
+  readonly addStep = signal<'column' | 'value'>('column');
+  readonly columnQuery = signal('');
+  readonly highlightedColIdx = signal(0);
+  readonly draftColumn = signal('');
+  readonly draftOp = signal('=');
+  readonly draftCombiner = signal<'OR' | 'AND'>('OR');
+  readonly draftValues = signal<string[]>([]);
+  private combinerManuallyChosen = false;
+  readonly draftInputText = signal('');
+
+  // Chip inline edit popovers
+  readonly editingChipOpIdx = signal<number | null>(null);
+  readonly editingChipValIdx = signal<number | null>(null);
+  private pendingOperatorOverride: string | null = null;
+  readonly chipInputText = signal('');
+
+  readonly filteredColumns = computed(() => {
+    const q = this.columnQuery().trim().toLowerCase();
+    const cols = this.columns();
+    if (!q) {
+      return cols;
+    }
+    return cols.filter((c) => c.name.toLowerCase().includes(q));
+  });
+
+  private getOperatorDef(op: string): FilterOperatorDef {
+    const upper = op.trim().toUpperCase();
+    return (
+      FILTER_OPERATORS.find((o) => o.op === upper) ?? {
+        op: upper || '=',
+        singleLabel: upper || 'is',
+        multiOrLabel: upper || 'is any of',
+        multiAndLabel: upper || 'is all of',
+        defaultCombiner: 'OR',
+      }
+    );
+  }
+
+  isUnary(op: string): boolean {
+    return !!this.getOperatorDef(op).unary;
+  }
+
+  getValues(filter: RowFilter): string[] {
+    if (filter.values && filter.values.length > 0) {
+      return filter.values;
+    }
+    if (filter.value !== undefined) {
+      return [filter.value];
+    }
+    return [];
+  }
+
+  getCombiner(filter: RowFilter): 'OR' | 'AND' {
+    if (filter.combiner === 'AND' || filter.combiner === 'OR') {
+      return filter.combiner;
+    }
+    return this.getOperatorDef(filter.operator).defaultCombiner;
+  }
+
+  operatorChipLabel(filter: RowFilter): string {
+    const def = this.getOperatorDef(filter.operator);
+    if (def.unary) {
+      return def.singleLabel;
+    }
+    const vals = this.getValues(filter);
+    if (vals.length <= 1) {
+      return def.singleLabel;
+    }
+    return this.getCombiner(filter) === 'AND' ? def.multiAndLabel : def.multiOrLabel;
+  }
+
+  activeChipOpLabel(filter: RowFilter): string {
+    return this.getOperatorDef(this.pendingOperatorOverride ?? filter.operator).singleLabel;
+  }
+
+  formatDisplayVal(val: string): string {
+    return val === '' ? '""' : val;
+  }
+
+  distinctValuesForColumn(colName: string): string[] {
+    const cols = this.pageColumns();
+    const colIdx = cols.findIndex((c) => c.name === colName);
+    if (colIdx === -1) {
+      return [];
+    }
+    const col = cols[colIdx];
+    if (col.isBinary) {
+      return [];
+    }
+    const rows = this.pageRows();
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const raw = row[colIdx];
+      if (raw === null || raw === undefined) {
+        continue;
+      }
+      const str =
+        typeof raw === 'string'
+          ? raw
+          : typeof raw === 'number' || typeof raw === 'boolean'
+            ? String(raw)
+            : JSON.stringify(raw);
+      seen.add(str);
+      if (seen.size >= 20) {
+        break;
+      }
+    }
+    return Array.from(seen);
+  }
+
+  // ---- Add Filter Popover ----
+
+  toggleAddPopover(): void {
+    if (this.addPopoverOpen()) {
+      this.closeAddPopover();
+      return;
+    }
+    this.closeAllPopovers();
+    this.addStep.set('column');
+    this.columnQuery.set('');
+    this.highlightedColIdx.set(0);
+    this.addPopoverOpen.set(true);
+    setTimeout(() => this.colSearchInputRef()?.nativeElement.focus(), 0);
+  }
+
+  closeAddPopover(): void {
+    this.addPopoverOpen.set(false);
+  }
+
+  onColumnQueryChange(val: string): void {
+    this.columnQuery.set(val);
+    this.highlightedColIdx.set(0);
+  }
+
+  onColumnSearchKeydown(event: KeyboardEvent): void {
+    const list = this.filteredColumns();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.closeAddPopover();
+      return;
+    }
+    if (list.length === 0) {
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.highlightedColIdx.update((i) => (i + 1) % list.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.highlightedColIdx.update((i) => (i - 1 + list.length) % list.length);
+    } else if (event.key === 'Enter') {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+      const target = list[this.highlightedColIdx()];
+      if (target) {
+        this.selectColumnForAdd(target.name);
+      }
+    }
+  }
+
+  selectColumnForAdd(colName: string): void {
+    this.draftColumn.set(colName);
+    this.draftOp.set('=');
+    this.draftCombiner.set('OR');
+    this.combinerManuallyChosen = false;
+    this.draftValues.set([]);
+    this.draftInputText.set('');
+    this.addStep.set('value');
+    setTimeout(() => this.addValueInputRef()?.nativeElement.focus(), 0);
+  }
+
+  backToColumns(): void {
+    this.addStep.set('column');
+    setTimeout(() => this.colSearchInputRef()?.nativeElement.focus(), 0);
+  }
+
+  onDraftOpChange(nextOp: string): void {
+    this.draftOp.set(nextOp);
+    const def = this.getOperatorDef(nextOp);
+    if (def.unary) {
+      this.emitNewFilter({
+        column: this.draftColumn(),
+        operator: def.op,
+      });
+      this.closeAddPopover();
+      return;
+    }
+    if (!this.combinerManuallyChosen) {
+      this.draftCombiner.set(def.defaultCombiner);
+    }
+    setTimeout(() => this.addValueInputRef()?.nativeElement.focus(), 0);
+  }
+
+  setDraftCombiner(comb: 'OR' | 'AND'): void {
+    this.combinerManuallyChosen = true;
+    this.draftCombiner.set(comb);
+  }
+
+  addDraftValue(): void {
+    const val = this.draftInputText();
+    if (val === '' && this.draftValues().length > 0) {
+      return;
+    }
+    this.draftValues.update((curr) => (curr.includes(val) ? curr : [...curr, val]));
+    this.draftInputText.set('');
+    queueMicrotask(() => this.addValueInputRef()?.nativeElement.focus());
+  }
+
+  removeDraftValue(index: number): void {
+    this.draftValues.update((curr) => curr.filter((_, i) => i !== index));
+  }
+
+  toggleDraftSuggestedValue(val: string): void {
+    this.draftValues.update((curr) =>
+      curr.includes(val) ? curr.filter((v) => v !== val) : [...curr, val]
+    );
+  }
+
+  onDraftInputKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.closeAddPopover();
+      return;
+    }
+    if (event.key === 'Enter') {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+      const inputVal = this.draftInputText();
+      if ((event.metaKey || event.ctrlKey) && (inputVal !== '' || this.draftValues().length > 0)) {
+        this.applyDraftFilter();
+        return;
+      }
+      if (inputVal !== '') {
+        this.addDraftValue();
+      } else if (this.draftValues().length > 0) {
+        this.applyDraftFilter();
+      }
+    }
+  }
+
+  applyDraftFilter(): void {
+    const vals = [...this.draftValues()];
+    const inputVal = this.draftInputText();
+    if (inputVal !== '' && !vals.includes(inputVal)) {
+      vals.push(inputVal);
+    }
+    if (vals.length === 0) {
+      return;
+    }
+    this.emitNewFilter({
+      column: this.draftColumn(),
+      operator: this.draftOp(),
+      value: vals[0],
+      values: vals,
+      combiner: this.draftCombiner(),
+    });
+    this.closeAddPopover();
+  }
+
+  private emitNewFilter(newFilter: RowFilter): void {
+    this.filtersChange.emit([...this.filters(), newFilter]);
+  }
+
+  // ---- Existing Chip Actions ----
+
+  closeAllPopovers(): void {
+    this.addPopoverOpen.set(false);
+    this.editingChipOpIdx.set(null);
+    this.editingChipValIdx.set(null);
+    this.pendingOperatorOverride = null;
+  }
+
+  onChipOpDetach(chipIdx: number): void {
+    if (this.editingChipOpIdx() === chipIdx) {
+      this.editingChipOpIdx.set(null);
+    }
+  }
+
+  onChipValDetach(chipIdx: number): void {
+    if (this.editingChipValIdx() === chipIdx) {
+      this.editingChipValIdx.set(null);
+      this.pendingOperatorOverride = null;
+    }
+  }
+
+  toggleChipOperator(chipIdx: number): void {
+    if (this.editingChipOpIdx() === chipIdx) {
+      this.editingChipOpIdx.set(null);
+      return;
+    }
+    this.closeAllPopovers();
+    this.editingChipOpIdx.set(chipIdx);
+  }
+
+  changeChipOperator(chipIdx: number, nextOp: string): void {
+    this.editingChipOpIdx.set(null);
+    const list = this.filters();
+    const curr = list[chipIdx];
+    if (!curr) {
+      return;
+    }
+    const def = this.getOperatorDef(nextOp);
+    if (def.unary) {
+      this.pendingOperatorOverride = null;
+      this.updateFilterAt(chipIdx, {
+        column: curr.column,
+        operator: def.op,
+      });
+      return;
+    }
+
+    const vals = this.getValues(curr);
+    if (vals.length === 0) {
+      // Transitioning from unary NULL check to value operator: ask for value first.
+      this.pendingOperatorOverride = def.op;
+      this.chipInputText.set('');
+      this.editingChipValIdx.set(chipIdx);
+      setTimeout(() => this.chipValueInputRef()?.nativeElement.focus(), 0);
+      return;
+    }
+
+    this.updateFilterAt(chipIdx, {
+      ...curr,
+      operator: def.op,
+      value: vals[0],
+      values: vals,
+      combiner: curr.combiner ?? def.defaultCombiner,
+    });
+  }
+
+  openChipValues(chipIdx: number): void {
+    if (this.editingChipValIdx() === chipIdx) {
+      this.editingChipValIdx.set(null);
+      this.pendingOperatorOverride = null;
+      return;
+    }
+    this.closeAllPopovers();
+    this.chipInputText.set('');
+    this.editingChipValIdx.set(chipIdx);
+    setTimeout(() => this.chipValueInputRef()?.nativeElement.focus(), 0);
+  }
+
+  toggleChipCombiner(event: MouseEvent, chipIdx: number): void {
+    event.stopPropagation();
+    const curr = this.filters()[chipIdx];
+    if (!curr) {
+      return;
+    }
+    const nextComb = this.getCombiner(curr) === 'OR' ? 'AND' : 'OR';
+    this.setChipCombiner(chipIdx, nextComb);
+  }
+
+  setChipCombiner(chipIdx: number, comb: 'OR' | 'AND'): void {
+    const curr = this.filters()[chipIdx];
+    if (!curr) {
+      return;
+    }
+    const vals = this.getValues(curr);
+    this.updateFilterAt(chipIdx, {
+      ...curr,
+      value: vals[0] ?? '',
+      values: vals,
+      combiner: comb,
+    });
+  }
+
+  appendChipValue(chipIdx: number): void {
+    const curr = this.filters()[chipIdx];
+    if (!curr) {
+      return;
+    }
+    const nextVal = this.chipInputText();
+    const vals = this.getValues(curr);
+    if (nextVal === '' && vals.length > 0) {
+      return;
+    }
+    if (vals.includes(nextVal)) {
+      this.chipInputText.set('');
+      return;
+    }
+    const nextVals = [...vals, nextVal];
+    const op = this.pendingOperatorOverride ?? curr.operator;
+    this.pendingOperatorOverride = null;
+    this.chipInputText.set('');
+    this.updateFilterAt(chipIdx, {
+      column: curr.column,
+      operator: op,
+      value: nextVals[0],
+      values: nextVals,
+      combiner: curr.combiner ?? this.getOperatorDef(op).defaultCombiner,
+    });
+    queueMicrotask(() => this.chipValueInputRef()?.nativeElement.focus());
+  }
+
+  removeChipValue(chipIdx: number, valIdx: number): void {
+    const curr = this.filters()[chipIdx];
+    if (!curr) {
+      return;
+    }
+    const nextVals = this.getValues(curr).filter((_, i) => i !== valIdx);
+    if (nextVals.length === 0) {
+      this.closeAllPopovers();
+      this.removeFilter(chipIdx);
+      return;
+    }
+    this.updateFilterAt(chipIdx, {
+      ...curr,
+      value: nextVals[0],
+      values: nextVals,
+      combiner: this.getCombiner(curr),
+    });
+  }
+
+  toggleChipSuggestedValue(chipIdx: number, val: string): void {
+    const curr = this.filters()[chipIdx];
+    if (!curr) {
+      return;
+    }
+    const vals = this.getValues(curr);
+    const exists = vals.includes(val);
+    const nextVals = exists ? vals.filter((v) => v !== val) : [...vals, val];
+    if (nextVals.length === 0) {
+      this.closeAllPopovers();
+      this.removeFilter(chipIdx);
+      return;
+    }
+    const op = this.pendingOperatorOverride ?? curr.operator;
+    this.pendingOperatorOverride = null;
+    this.updateFilterAt(chipIdx, {
+      column: curr.column,
+      operator: op,
+      value: nextVals[0],
+      values: nextVals,
+      combiner: curr.combiner ?? this.getOperatorDef(op).defaultCombiner,
+    });
+  }
+
+  onChipInputKeydown(event: KeyboardEvent, chipIdx: number): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.closeAllPopovers();
+      return;
+    }
+    if (event.key === 'Enter') {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+      this.appendChipValue(chipIdx);
+    }
+  }
+
+  removeFilter(chipIdx: number): void {
+    this.closeAllPopovers();
+    this.filtersChange.emit(this.filters().filter((_, i) => i !== chipIdx));
+  }
+
+  clearAll(): void {
+    this.closeAllPopovers();
+    this.filtersChange.emit([]);
+  }
+
+  private updateFilterAt(index: number, updated: RowFilter): void {
+    const next = this.filters().map((f, i) => (i === index ? updated : f));
+    this.filtersChange.emit(next);
+  }
+}

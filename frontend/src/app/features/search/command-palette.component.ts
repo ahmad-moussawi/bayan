@@ -9,6 +9,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { LucideSearch } from '@lucide/angular';
 import { ProgrammableKind, SearchResult } from '../../core/models/database.model';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
@@ -26,7 +27,7 @@ interface PaletteItem {
 @Component({
   selector: 'app-command-palette',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FormsModule],
+  imports: [FormsModule, LucideSearch],
   template: `
     <dialog
       #paletteDialog
@@ -35,7 +36,8 @@ interface PaletteItem {
       (close)="onClosed()"
       class="mx-auto mt-20 w-full max-w-xl rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 text-[var(--text-primary)] shadow-2xl"
     >
-      <div class="border-b border-[var(--border-subtle)] p-3">
+      <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] p-3">
+        <svg lucideSearch [size]="15" class="shrink-0 text-[var(--text-muted)]"></svg>
         <h1 id="palette-title" class="sr-only">Quick Search &amp; Commands</h1>
         <input
           #searchInput
@@ -101,6 +103,13 @@ export class CommandPaletteComponent {
   readonly items = computed<PaletteItem[]>(() => {
     const q = this.query().trim().toLowerCase();
     const commands: PaletteItem[] = [
+      {
+        id: 'cmd:open-db',
+        badge: 'CMD',
+        title: 'Open Database...',
+        subtitle: `${this.schemaStore.openedDatabases().length} opened`,
+        action: () => this.schemaStore.requestOpenDbDialog(),
+      },
       {
         id: 'cmd:sql',
         badge: 'CMD',

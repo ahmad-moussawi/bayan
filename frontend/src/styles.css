@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@angular/cdk/overlay-prebuilt.css";
 
 @custom-variant dark (&:where(.dark, .dark *, :root:has(> head > meta[name="color-scheme"][content="dark"]) *));
 

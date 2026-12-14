@@ -173,7 +173,9 @@ export interface ResultColumn {
 export interface RowFilter {
   column: string;
   operator: string;
-  value: string;
+  value?: string;
+  values?: string[];
+  combiner?: 'OR' | 'AND';
 }
 
 export interface RowPage {

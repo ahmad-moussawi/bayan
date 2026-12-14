@@ -18,16 +18,21 @@ const (
 )
 
 var allowedOperators = map[string]bool{
-	"=":           true,
-	"!=":          true,
-	">":           true,
-	">=":          true,
-	"<":           true,
-	"<=":          true,
-	"LIKE":        true,
-	"IS NULL":     true,
-	"IS NOT NULL": true,
+	"=":            true,
+	"!=":           true,
+	">":            true,
+	">=":           true,
+	"<":            true,
+	"<=":           true,
+	"LIKE":         true,
+	"NOT LIKE":     true,
+	"CONTAINS":     true,
+	"NOT CONTAINS": true,
+	"IS NULL":      true,
+	"IS NOT NULL":  true,
 }
+
+var likeLiteralReplacer = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 
 func schemaColumnSet(schema *db.TableSchema) map[string]bool {
 	cols := make(map[string]bool, len(schema.Columns))
@@ -58,6 +63,17 @@ func qualifiedTable(database, table string) string {
 	return QuoteIdentifier(database) + "." + QuoteIdentifier(table)
 }
 
+func buildSinglePredicate(quotedCol, op, value string) (string, any) {
+	switch op {
+	case "CONTAINS":
+		return quotedCol + " LIKE ? ESCAPE '!'", "%" + likeLiteralReplacer.Replace(value) + "%"
+	case "NOT CONTAINS":
+		return quotedCol + " NOT LIKE ? ESCAPE '!'", "%" + likeLiteralReplacer.Replace(value) + "%"
+	default:
+		return quotedCol + " " + op + " ?", value
+	}
+}
+
 func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter) (string, []any, error) {
 	if len(filters) == 0 {
 		return "", nil, nil
@@ -77,10 +93,56 @@ func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter) (string, [
 		quotedCol := QuoteIdentifier(f.Column)
 		if op == "IS NULL" || op == "IS NOT NULL" {
 			parts = append(parts, quotedCol+" "+op)
-		} else {
-			parts = append(parts, quotedCol+" "+op+" ?")
-			args = append(args, f.Value)
+			continue
 		}
+
+		vals := f.Values
+		if len(vals) == 0 {
+			vals = []string{f.Value}
+		}
+
+		combiner := strings.ToUpper(strings.TrimSpace(f.Combiner))
+		if combiner == "" {
+			combiner = "OR"
+		}
+		if combiner != "OR" && combiner != "AND" {
+			return "", nil, fmt.Errorf("%w: unsupported combiner %q", db.ErrInvalidInput, f.Combiner)
+		}
+
+		if len(vals) == 1 {
+			predSQL, arg := buildSinglePredicate(quotedCol, op, vals[0])
+			parts = append(parts, predSQL)
+			args = append(args, arg)
+			continue
+		}
+
+		if op == "=" && combiner == "OR" {
+			placeholders := make([]string, len(vals))
+			for i, v := range vals {
+				placeholders[i] = "?"
+				args = append(args, v)
+			}
+			parts = append(parts, quotedCol+" IN ("+strings.Join(placeholders, ", ")+")")
+			continue
+		}
+
+		if op == "!=" && combiner == "AND" {
+			placeholders := make([]string, len(vals))
+			for i, v := range vals {
+				placeholders[i] = "?"
+				args = append(args, v)
+			}
+			parts = append(parts, quotedCol+" NOT IN ("+strings.Join(placeholders, ", ")+")")
+			continue
+		}
+
+		subParts := make([]string, 0, len(vals))
+		for _, v := range vals {
+			predSQL, arg := buildSinglePredicate(quotedCol, op, v)
+			subParts = append(subParts, predSQL)
+			args = append(args, arg)
+		}
+		parts = append(parts, "("+strings.Join(subParts, " "+combiner+" ")+")")
 	}
 	return " WHERE " + strings.Join(parts, " AND "), args, nil
 }

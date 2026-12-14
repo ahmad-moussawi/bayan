@@ -119,3 +119,102 @@ func TestBuildInsertUpdateDeleteSQL(t *testing.T) {
 		t.Fatalf("expected unknown column error, got %v", err)
 	}
 }
+
+func TestBuildWhereClauseMultiValue(t *testing.T) {
+	schema := sampleSchema(true)
+
+	tests := []struct {
+		name     string
+		filters  []db.RowFilter
+		wantSQL  string
+		wantArgs []any
+		wantErr  bool
+	}{
+		{
+			name: "equals OR uses IN",
+			filters: []db.RowFilter{
+				{Column: "email", Operator: "=", Values: []string{"a@x.com", "b@x.com"}, Combiner: "OR"},
+			},
+			wantSQL:  " WHERE `email` IN (?, ?)",
+			wantArgs: []any{"a@x.com", "b@x.com"},
+		},
+		{
+			name: "equals AND parenthesizes",
+			filters: []db.RowFilter{
+				{Column: "email", Operator: "=", Values: []string{"a@x.com", "b@x.com"}, Combiner: "AND"},
+			},
+			wantSQL:  " WHERE (`email` = ? AND `email` = ?)",
+			wantArgs: []any{"a@x.com", "b@x.com"},
+		},
+		{
+			name: "not equals AND uses NOT IN",
+			filters: []db.RowFilter{
+				{Column: "email", Operator: "!=", Values: []string{"a@x.com", "b@x.com"}, Combiner: "AND"},
+			},
+			wantSQL:  " WHERE `email` NOT IN (?, ?)",
+			wantArgs: []any{"a@x.com", "b@x.com"},
+		},
+		{
+			name: "not equals OR parenthesizes",
+			filters: []db.RowFilter{
+				{Column: "email", Operator: "!=", Values: []string{"a@x.com", "b@x.com"}, Combiner: "OR"},
+			},
+			wantSQL:  " WHERE (`email` != ? OR `email` != ?)",
+			wantArgs: []any{"a@x.com", "b@x.com"},
+		},
+		{
+			name: "CONTAINS OR escapes wildcards",
+			filters: []db.RowFilter{
+				{Column: "bio", Operator: "CONTAINS", Values: []string{"100%_!done", "admin"}, Combiner: "OR"},
+			},
+			wantSQL:  " WHERE (`bio` LIKE ? ESCAPE '!' OR `bio` LIKE ? ESCAPE '!')",
+			wantArgs: []any{"%100!%!_!!done%", "%admin%"},
+		},
+		{
+			name: "CONTAINS AND",
+			filters: []db.RowFilter{
+				{Column: "bio", Operator: "CONTAINS", Values: []string{"go", "sql"}, Combiner: "AND"},
+			},
+			wantSQL:  " WHERE (`bio` LIKE ? ESCAPE '!' AND `bio` LIKE ? ESCAPE '!')",
+			wantArgs: []any{"%go%", "%sql%"},
+		},
+		{
+			name: "NOT CONTAINS AND with outer filter",
+			filters: []db.RowFilter{
+				{Column: "bio", Operator: "NOT CONTAINS", Values: []string{"spam", "bot"}, Combiner: "AND"},
+				{Column: "email", Operator: "LIKE", Values: []string{"%@a.com", "%@b.com"}, Combiner: "OR"},
+				{Column: "id", Operator: "NOT LIKE", Values: []string{"0%", "9%"}, Combiner: "AND"},
+			},
+			wantSQL:  " WHERE (`bio` NOT LIKE ? ESCAPE '!' AND `bio` NOT LIKE ? ESCAPE '!') AND (`email` LIKE ? OR `email` LIKE ?) AND (`id` NOT LIKE ? AND `id` NOT LIKE ?)",
+			wantArgs: []any{"%spam%", "%bot%", "%@a.com", "%@b.com", "0%", "9%"},
+		},
+		{
+			name: "invalid combiner rejected",
+			filters: []db.RowFilter{
+				{Column: "email", Operator: "=", Values: []string{"a", "b"}, Combiner: "OR 1=1"},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotSQL, gotArgs, err := buildWhereClause(schema, tc.filters)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if gotSQL != tc.wantSQL {
+				t.Errorf("SQL = %q, want %q", gotSQL, tc.wantSQL)
+			}
+			if !reflect.DeepEqual(gotArgs, tc.wantArgs) {
+				t.Errorf("args = %#v, want %#v", gotArgs, tc.wantArgs)
+			}
+		})
+	}
+}

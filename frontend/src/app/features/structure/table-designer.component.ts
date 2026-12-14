@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { LucideX } from '@lucide/angular';
 import {
   ColumnSpec,
   CreateTableRequest,
@@ -63,7 +64,7 @@ const COMMON_TYPES = [
 @Component({
   selector: 'app-table-designer',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CdkScrollable, FormsModule],
+  imports: [CdkScrollable, FormsModule, LucideX],
   template: `
     <div class="flex h-full flex-col overflow-hidden">
       <!-- Header -->
@@ -238,9 +239,10 @@ const COMMON_TYPES = [
                         type="button"
                         (click)="removeColumn(i)"
                         [disabled]="columns().length <= 1"
-                        class="rounded px-2 py-1 text-red-600 hover:bg-red-500/10 disabled:opacity-30 dark:text-red-400"
+                        aria-label="Remove column"
+                        class="inline-flex h-6 w-6 items-center justify-center rounded text-red-600 hover:bg-red-500/10 disabled:opacity-30 dark:text-red-400"
                       >
-                        ×
+                        <svg lucideX [size]="13"></svg>
                       </button>
                     </td>
                   </tr>
@@ -301,9 +303,10 @@ const COMMON_TYPES = [
                   <button
                     type="button"
                     (click)="removeIndex(i)"
-                    class="col-span-1 text-right text-red-600 dark:text-red-400"
+                    aria-label="Remove index"
+                    class="col-span-1 inline-flex h-6 w-6 items-center justify-center justify-self-end rounded text-red-600 hover:bg-red-500/10 dark:text-red-400"
                   >
-                    ×
+                    <svg lucideX [size]="13"></svg>
                   </button>
                 </div>
               }
@@ -378,9 +381,10 @@ const COMMON_TYPES = [
                   <button
                     type="button"
                     (click)="removeFK(i)"
-                    class="col-span-1 text-right text-red-600 dark:text-red-400"
+                    aria-label="Remove foreign key"
+                    class="col-span-1 inline-flex h-6 w-6 items-center justify-center justify-self-end rounded text-red-600 hover:bg-red-500/10 dark:text-red-400"
                   >
-                    ×
+                    <svg lucideX [size]="13"></svg>
                   </button>
                 </div>
               }

@@ -322,11 +322,13 @@ type ServerVariable struct {
 	Value string `json:"value"`
 }
 
-// RowFilter defines a single WHERE condition on a column.
+// RowFilter defines one or more WHERE conditions on a column combined with OR or AND.
 type RowFilter struct {
-	Column   string `json:"column"`
-	Operator string `json:"operator"`
-	Value    string `json:"value"`
+	Column   string   `json:"column"`
+	Operator string   `json:"operator"`
+	Value    string   `json:"value,omitempty"`
+	Values   []string `json:"values,omitempty"`
+	Combiner string   `json:"combiner,omitempty"` // "OR" | "AND"
 }
 
 // RowQueryRequest specifies pagination, sorting, and filters for browsing rows.

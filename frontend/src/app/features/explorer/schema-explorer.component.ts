@@ -3,20 +3,30 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   ChangeDetectionStrategy,
   Component,
-  ElementRef,
   computed,
+  effect,
   inject,
   signal,
-  viewChild,
+  untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  LucideChevronDown,
+  LucideChevronRight,
+  LucideDatabase,
+  LucideEye,
+  LucideFolderOpen,
+  LucideRefreshCw,
+  LucideTable,
+  LucideX,
+} from '@lucide/angular';
+import {
+  DatabaseInfo,
   ObjectSummary,
   ProgrammableKind,
   ProgrammableSummary,
 } from '../../core/models/database.model';
-import { AuthService, extractApiError } from '../../core/services/auth.service';
-import { DbApiService } from '../../core/services/db-api.service';
+import { AuthService } from '../../core/services/auth.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
 
@@ -30,43 +40,68 @@ const SYSTEM_DATABASES = new Set([
 @Component({
   selector: 'app-schema-explorer',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Tree, TreeItem, TreeItemGroup, CdkScrollable, FormsModule],
+  imports: [
+    Tree,
+    TreeItem,
+    TreeItemGroup,
+    CdkScrollable,
+    FormsModule,
+    LucideChevronDown,
+    LucideChevronRight,
+    LucideDatabase,
+    LucideEye,
+    LucideFolderOpen,
+    LucideRefreshCw,
+    LucideTable,
+    LucideX,
+  ],
   template: `
     <div class="flex h-full flex-col">
       <div class="space-y-2 border-b border-[var(--border-subtle)] p-2.5">
         <div class="flex items-center justify-between gap-2">
-          <h2 class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            Databases
-          </h2>
-          <div class="flex items-center gap-2">
-            @if (!isReadOnly()) {
-              <button
-                type="button"
-                (click)="openCreateDbDialog()"
-                class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium hover:opacity-85"
-              >
-                + DB
-              </button>
+          <div class="flex items-center gap-1.5">
+            <h2 class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Databases
+            </h2>
+            @if (schemaStore.openedDatabases().length > 0) {
+              <span class="rounded bg-[var(--bg-elevated)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--text-muted)]">
+                {{ schemaStore.openedDatabases().length }}
+              </span>
             }
+          </div>
+          <div class="flex items-center gap-1.5">
             <button
               type="button"
-              (click)="refreshAll()"
-              [disabled]="schemaStore.loadingDatabases()"
-              class="text-[11px] font-medium text-[var(--accent)] hover:underline disabled:opacity-50"
+              (click)="schemaStore.requestOpenDbDialog()"
+              title="Open database..."
+              class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-medium hover:opacity-85"
             >
-              {{ schemaStore.loadingDatabases() ? 'Loading...' : 'Refresh' }}
+              <svg lucideFolderOpen [size]="12"></svg>
+              <span>Open</span>
+            </button>
+            <button
+              type="button"
+              (click)="refreshOpened()"
+              [disabled]="schemaStore.loadingDatabases()"
+              title="Refresh opened databases"
+              aria-label="Refresh opened databases"
+              class="inline-flex h-6 w-6 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)] hover:opacity-85 disabled:opacity-50"
+            >
+              <svg lucideRefreshCw [size]="12" [class.animate-spin]="schemaStore.loadingDatabases()"></svg>
             </button>
           </div>
         </div>
 
-        <input
-          [(ngModel)]="filterText"
-          name="schemaFilter"
-          type="search"
-          placeholder="Filter databases or objects..."
-          aria-label="Filter databases or objects"
-          class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1 text-xs focus:outline-1 focus:outline-[var(--accent)]"
-        />
+        @if (schemaStore.openedDatabases().length > 0) {
+          <input
+            [(ngModel)]="filterText"
+            name="schemaFilter"
+            type="search"
+            placeholder="Filter opened objects..."
+            aria-label="Filter opened databases or objects"
+            class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1 text-xs focus:outline-1 focus:outline-[var(--accent)]"
+          />
+        }
       </div>
 
       @if (schemaStore.error(); as err) {
@@ -76,8 +111,26 @@ const SYSTEM_DATABASES = new Set([
       }
 
       <div cdkScrollable class="min-h-0 flex-1 overflow-y-auto p-1.5">
-        @if (filteredDatabases().length === 0 && !schemaStore.loadingDatabases()) {
-          <p class="p-2 text-xs text-[var(--text-muted)]">No matching databases.</p>
+        @if (schemaStore.openedDatabases().length === 0) {
+          <div class="flex flex-col items-center px-4 py-8 text-center">
+            <div class="mb-2.5 flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+              <svg lucideDatabase [size]="16"></svg>
+            </div>
+            <p class="text-xs font-medium">No databases opened</p>
+            <p class="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+              Select a database from the server to explore its tables, views, and routines.
+            </p>
+            <button
+              type="button"
+              (click)="schemaStore.requestOpenDbDialog()"
+              class="mt-3 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 dark:text-slate-950"
+            >
+              <svg lucideFolderOpen [size]="13"></svg>
+              <span>Open Database...</span>
+            </button>
+          </div>
+        } @else if (filteredOpenedDatabases().length === 0) {
+          <p class="p-2 text-xs text-[var(--text-muted)]">No matching opened databases.</p>
         } @else {
           <ul
             ngTree
@@ -87,7 +140,7 @@ const SYSTEM_DATABASES = new Set([
             selectionMode="explicit"
             class="space-y-0.5 text-xs"
           >
-            @for (db of filteredDatabases(); track db.name) {
+            @for (db of filteredOpenedDatabases(); track db.name) {
               <li
                 ngTreeItem
                 #dbItem="ngTreeItem"
@@ -104,9 +157,14 @@ const SYSTEM_DATABASES = new Set([
                     (click)="toggleDatabase(db.name)"
                     class="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium"
                   >
-                    <span class="w-3 shrink-0 text-[10px] text-[var(--text-muted)]">
-                      {{ isExpanded(db.name) ? '▾' : '▸' }}
+                    <span class="inline-flex w-3.5 shrink-0 items-center justify-center text-[var(--text-muted)]">
+                      @if (isExpanded(db.name)) {
+                        <svg lucideChevronDown [size]="13"></svg>
+                      } @else {
+                        <svg lucideChevronRight [size]="13"></svg>
+                      }
                     </span>
+                    <svg lucideDatabase [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
                     <span class="truncate">{{ db.name }}</span>
                   </button>
                   <div class="flex shrink-0 items-center gap-1 opacity-0 group-hover:opacity-100">
@@ -128,16 +186,15 @@ const SYSTEM_DATABASES = new Set([
                     >
                       +SQL
                     </button>
-                    @if (!isReadOnly() && !isSystemDb(db.name)) {
-                      <button
-                        type="button"
-                        (click)="openDropDbDialog($event, db.name)"
-                        title="Drop database"
-                        class="rounded px-1 py-0.5 text-[10px] font-medium text-red-600 hover:bg-red-500/15 dark:text-red-400"
-                      >
-                        ×
-                      </button>
-                    }
+                    <button
+                      type="button"
+                      (click)="closeOpenedDb($event, db.name)"
+                      title="Close from explorer"
+                      aria-label="Close database from explorer"
+                      class="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                    >
+                      <svg lucideX [size]="12"></svg>
+                    </button>
                   </div>
                 </div>
 
@@ -158,17 +215,11 @@ const SYSTEM_DATABASES = new Set([
                           class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] aria-selected:bg-[var(--bg-elevated)] aria-selected:font-semibold"
                         >
                           <span class="flex min-w-0 items-center gap-1.5">
-                            <span
-                              class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[9px] font-bold uppercase"
-                              [class.bg-emerald-500/15]="obj.type === 'table'"
-                              [class.text-emerald-700]="obj.type === 'table'"
-                              [class.dark:text-emerald-300]="obj.type === 'table'"
-                              [class.bg-purple-500/15]="obj.type === 'view'"
-                              [class.text-purple-700]="obj.type === 'view'"
-                              [class.dark:text-purple-300]="obj.type === 'view'"
-                            >
-                              {{ obj.type === 'view' ? 'V' : 'T' }}
-                            </span>
+                            @if (obj.type === 'view') {
+                              <svg lucideEye [size]="13" class="shrink-0 text-purple-600 dark:text-purple-400"></svg>
+                            } @else {
+                              <svg lucideTable [size]="13" class="shrink-0 text-emerald-600 dark:text-emerald-400"></svg>
+                            }
                             <span class="truncate">{{ obj.name }}</span>
                           </span>
                           @if (obj.rows !== undefined && obj.type === 'table') {
@@ -204,150 +255,6 @@ const SYSTEM_DATABASES = new Set([
           </ul>
         }
       </div>
-
-      <!-- Create Database Dialog -->
-      <dialog
-        #createDbDialog
-        aria-labelledby="create-db-title"
-        class="m-auto w-full max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
-      >
-        <form (ngSubmit)="submitCreateDb(false)" class="space-y-4 text-xs">
-          <h1 id="create-db-title" class="text-sm font-semibold">Create Database</h1>
-
-          <label class="block">
-            <span class="mb-1 block font-medium text-[var(--text-muted)]">Database Name</span>
-            <input
-              [(ngModel)]="newDbName"
-              name="newDbName"
-              type="text"
-              required
-              autofocus
-              placeholder="my_database"
-              class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono text-xs"
-            />
-          </label>
-
-          <div class="grid grid-cols-2 gap-3">
-            <label class="block">
-              <span class="mb-1 block font-medium text-[var(--text-muted)]">Charset</span>
-              <select
-                [(ngModel)]="newDbCharset"
-                (ngModelChange)="onCharsetChange($event)"
-                name="newDbCharset"
-                class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 text-xs"
-              >
-                <option value="">Server default</option>
-                @for (cs of schemaStore.charsets(); track cs.charset) {
-                  <option [value]="cs.charset">{{ cs.charset }}</option>
-                }
-              </select>
-            </label>
-
-            <label class="block">
-              <span class="mb-1 block font-medium text-[var(--text-muted)]">Collation</span>
-              <select
-                [(ngModel)]="newDbCollation"
-                name="newDbCollation"
-                class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 text-xs"
-              >
-                <option value="">Charset default</option>
-                @for (col of availableCollations(); track col) {
-                  <option [value]="col">{{ col }}</option>
-                }
-              </select>
-            </label>
-          </div>
-
-          @if (dbDialogPreviewSQL(); as sql) {
-            <pre class="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
-          }
-
-          @if (dbDialogError(); as err) {
-            <div class="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-red-700 dark:text-red-300">
-              {{ err }}
-            </div>
-          }
-
-          <div class="flex justify-end gap-2">
-            <button
-              type="button"
-              (click)="closeCreateDbDialog()"
-              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              (click)="submitCreateDb(true)"
-              [disabled]="!newDbName.trim() || dbDialogBusy()"
-              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium disabled:opacity-40"
-            >
-              Preview SQL
-            </button>
-            <button
-              type="submit"
-              [disabled]="!newDbName.trim() || dbDialogBusy()"
-              class="rounded-md bg-[var(--accent)] px-3 py-1.5 font-semibold text-white disabled:opacity-40 dark:text-slate-950"
-            >
-              Create
-            </button>
-          </div>
-        </form>
-      </dialog>
-
-      <!-- Drop Database Confirmation Dialog -->
-      <dialog
-        #dropDbDialog
-        aria-labelledby="drop-db-title"
-        class="m-auto w-full max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
-      >
-        <div class="space-y-4 text-xs">
-          <h1 id="drop-db-title" class="text-sm font-semibold text-red-600 dark:text-red-400">
-            Drop Database <span class="font-mono">{{ dropDbTarget() }}</span>?
-          </h1>
-          <p class="text-[var(--text-muted)]">
-            This permanently deletes all tables and data in <code class="font-mono">{{ dropDbTarget() }}</code>.
-            Type the database name to confirm.
-          </p>
-
-          @if (dropDbPreviewSQL(); as sql) {
-            <pre class="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
-          }
-
-          <input
-            [(ngModel)]="dropDbConfirmName"
-            name="dropDbConfirmName"
-            type="text"
-            [placeholder]="dropDbTarget()"
-            class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono text-xs"
-          />
-
-          @if (dbDialogError(); as err) {
-            <div class="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-red-700 dark:text-red-300">
-              {{ err }}
-            </div>
-          }
-
-          <div class="flex justify-end gap-2">
-            <button
-              type="button"
-              autofocus
-              (click)="closeDropDbDialog()"
-              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              (click)="confirmDropDb()"
-              [disabled]="dropDbConfirmName !== dropDbTarget() || dbDialogBusy()"
-              class="rounded-md bg-red-600 px-3 py-1.5 font-semibold text-white hover:bg-red-700 disabled:opacity-40"
-            >
-              Drop Database
-            </button>
-          </div>
-        </div>
-      </dialog>
     </div>
   `,
 })
@@ -355,47 +262,64 @@ export class SchemaExplorerComponent {
   readonly schemaStore = inject(SchemaStoreService);
   private readonly workspace = inject(WorkspaceService);
   private readonly auth = inject(AuthService);
-  private readonly api = inject(DbApiService);
-
-  private readonly createDbDialogRef = viewChild<ElementRef<HTMLDialogElement>>('createDbDialog');
-  private readonly dropDbDialogRef = viewChild<ElementRef<HTMLDialogElement>>('dropDbDialog');
 
   readonly filterText = signal('');
   readonly expandedDbs = signal<Record<string, boolean>>({});
   readonly selectedValues = signal<string[]>([]);
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
 
-  newDbName = '';
-  newDbCharset = 'utf8mb4';
-  newDbCollation = 'utf8mb4_unicode_ci';
-  readonly dbDialogPreviewSQL = signal<string | null>(null);
-  readonly dbDialogError = signal<string | null>(null);
-  readonly dbDialogBusy = signal(false);
-
-  readonly dropDbTarget = signal('');
-  readonly dropDbPreviewSQL = signal<string | null>(null);
-  dropDbConfirmName = '';
-
-  readonly availableCollations = computed(() => {
-    const cs = this.schemaStore.charsets().find((c) => c.charset === this.newDbCharset);
-    return cs?.collations ?? [];
+  readonly openedDatabaseItems = computed<DatabaseInfo[]>(() => {
+    const allByName = new Map(
+      this.schemaStore.databases().map((db) => [db.name, db] as const)
+    );
+    return this.schemaStore
+      .openedDatabases()
+      .map((name) => allByName.get(name) ?? { name });
   });
 
-  readonly filteredDatabases = computed(() => {
+  readonly filteredOpenedDatabases = computed(() => {
     const q = this.filterText().trim().toLowerCase();
-    const dbs = this.schemaStore.databases();
+    const dbs = this.openedDatabaseItems();
     if (!q) {
       return dbs;
     }
     const objectsMap = this.schemaStore.objectsByDb();
+    const progsMap = this.schemaStore.programmablesByDb();
     return dbs.filter((db) => {
       if (db.name.toLowerCase().includes(q)) {
         return true;
       }
       const objs = objectsMap[db.name]?.objects ?? [];
-      return objs.some((o) => o.name.toLowerCase().includes(q));
+      if (objs.some((o) => o.name.toLowerCase().includes(q))) {
+        return true;
+      }
+      const p = progsMap[db.name];
+      if (p) {
+        const allProgs = [...p.triggers, ...p.routines, ...p.events];
+        return allProgs.some((item) => item.name.toLowerCase().includes(q));
+      }
+      return false;
     });
   });
+
+  constructor() {
+    effect(() => {
+      const opened = this.schemaStore.openedDatabases();
+      untracked(() => {
+        this.expandedDbs.update((curr) => {
+          let changed = false;
+          const next = { ...curr };
+          for (const name of opened) {
+            if (next[name] === undefined) {
+              next[name] = true;
+              changed = true;
+            }
+          }
+          return changed ? next : curr;
+        });
+      });
+    });
+  }
 
   isSystemDb(name: string): boolean {
     return SYSTEM_DATABASES.has(name.toLowerCase());
@@ -484,97 +408,14 @@ export class SchemaExplorerComponent {
     this.workspace.addSqlTab(dbName);
   }
 
-  async openCreateDbDialog(): Promise<void> {
-    this.newDbName = '';
-    this.dbDialogPreviewSQL.set(null);
-    this.dbDialogError.set(null);
-    await this.schemaStore.loadCharsets();
-    const utf8mb4 = this.schemaStore.charsets().find((c) => c.charset === 'utf8mb4');
-    if (utf8mb4) {
-      this.newDbCharset = utf8mb4.charset;
-      this.newDbCollation = utf8mb4.defaultCollation;
-    }
-    this.createDbDialogRef()?.nativeElement.showModal();
-  }
-
-  closeCreateDbDialog(): void {
-    this.createDbDialogRef()?.nativeElement.close();
-  }
-
-  onCharsetChange(charset: string): void {
-    const cs = this.schemaStore.charsets().find((c) => c.charset === charset);
-    this.newDbCollation = cs?.defaultCollation ?? '';
-  }
-
-  async submitCreateDb(preview: boolean): Promise<void> {
-    if (!this.newDbName.trim()) {
-      return;
-    }
-    this.dbDialogBusy.set(true);
-    this.dbDialogError.set(null);
-    try {
-      const res = await this.api.createDatabase({
-        name: this.newDbName.trim(),
-        charset: this.newDbCharset || undefined,
-        collation: this.newDbCollation || undefined,
-        preview,
-      });
-      if (preview) {
-        this.dbDialogPreviewSQL.set(res.sql);
-      } else {
-        this.closeCreateDbDialog();
-        await this.schemaStore.loadDatabases(this.newDbName.trim());
-      }
-    } catch (err: unknown) {
-      this.dbDialogError.set(extractApiError(err, 'Failed to create database'));
-    } finally {
-      this.dbDialogBusy.set(false);
-    }
-  }
-
-  async openDropDbDialog(event: MouseEvent, dbName: string): Promise<void> {
+  closeOpenedDb(event: MouseEvent, dbName: string): void {
     event.stopPropagation();
-    this.dropDbTarget.set(dbName);
-    this.dropDbConfirmName = '';
-    this.dbDialogError.set(null);
-    this.dropDbPreviewSQL.set(null);
-    try {
-      const prev = await this.api.dropDatabase(dbName, true);
-      this.dropDbPreviewSQL.set(prev.sql);
-    } catch {
-      this.dropDbPreviewSQL.set(`DROP DATABASE \`${dbName}\``);
-    }
-    this.dropDbDialogRef()?.nativeElement.showModal();
+    this.schemaStore.closeDatabase(dbName);
   }
 
-  closeDropDbDialog(): void {
-    this.dropDbDialogRef()?.nativeElement.close();
-  }
-
-  async confirmDropDb(): Promise<void> {
-    const dbName = this.dropDbTarget();
-    if (!dbName || this.dropDbConfirmName !== dbName) {
-      return;
-    }
-    this.dbDialogBusy.set(true);
-    this.dbDialogError.set(null);
-    try {
-      await this.api.dropDatabase(dbName, false);
-      this.closeDropDbDialog();
-      this.workspace.closeTabsForDatabase(dbName);
-      await this.schemaStore.loadDatabases();
-    } catch (err: unknown) {
-      this.dbDialogError.set(extractApiError(err, 'Failed to drop database'));
-    } finally {
-      this.dbDialogBusy.set(false);
-    }
-  }
-
-  async refreshAll(): Promise<void> {
+  async refreshOpened(): Promise<void> {
     await this.schemaStore.loadDatabases();
-    const expanded = Object.entries(this.expandedDbs())
-      .filter(([, isOpen]) => isOpen)
-      .map(([name]) => name);
-    await Promise.all(expanded.map((db) => this.schemaStore.refreshDatabase(db)));
+    const opened = this.schemaStore.openedDatabases();
+    await Promise.all(opened.map((db) => this.schemaStore.refreshDatabase(db)));
   }
 }

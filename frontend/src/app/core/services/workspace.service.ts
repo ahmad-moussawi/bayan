@@ -40,6 +40,16 @@ export class WorkspaceService {
   ]);
 
   readonly activeTabId = signal<string | undefined>('overview');
+  readonly leftPanelOpen = signal(true);
+  readonly rightPanelOpen = signal(false);
+
+  toggleLeftPanel(): void {
+    this.leftPanelOpen.update((open) => !open);
+  }
+
+  toggleRightPanel(): void {
+    this.rightPanelOpen.update((open) => !open);
+  }
 
   openTableTab(database: string, table: string): void {
     const id = `table:${database}.${table}`;
@@ -221,5 +231,6 @@ export class WorkspaceService {
       list.filter((t) => t.kind === 'overview' || t.kind === 'sql')
     );
     this.activeTabId.set('overview');
+    this.rightPanelOpen.set(false);
   }
 }

@@ -11,6 +11,12 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  LucideHistory,
+  LucidePlay,
+  LucideSquare,
+  LucideX,
+} from '@lucide/angular';
+import {
   ExecuteQueryResponse,
   ExplainResult,
   StatementResult,
@@ -25,7 +31,15 @@ import { SqlEditorComponent } from './sql-editor.component';
 @Component({
   selector: 'app-sql-tab',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [SqlEditorComponent, CdkScrollable, FormsModule],
+  imports: [
+    SqlEditorComponent,
+    CdkScrollable,
+    FormsModule,
+    LucidePlay,
+    LucideSquare,
+    LucideHistory,
+    LucideX,
+  ],
   template: `
     <div class="flex h-full flex-col gap-3 overflow-hidden p-3">
       <!-- Toolbar -->
@@ -48,9 +62,10 @@ import { SqlEditorComponent } from './sql-editor.component';
             type="button"
             (click)="run(sql())"
             [disabled]="running()"
-            class="rounded bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+            class="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
           >
-            {{ running() ? 'Running...' : 'Run Query' }}
+            <svg lucidePlay [size]="12"></svg>
+            <span>{{ running() ? 'Running...' : 'Run Query' }}</span>
           </button>
 
           <button
@@ -66,9 +81,10 @@ import { SqlEditorComponent } from './sql-editor.component';
             <button
               type="button"
               (click)="cancel()"
-              class="rounded bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700"
+              class="inline-flex items-center gap-1 rounded bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700"
             >
-              Cancel
+              <svg lucideSquare [size]="11"></svg>
+              <span>Cancel</span>
             </button>
           }
 
@@ -88,9 +104,10 @@ import { SqlEditorComponent } from './sql-editor.component';
             (click)="libraryOpen.set(!libraryOpen())"
             [class.ring-1]="libraryOpen()"
             [class.ring-[var(--accent)]]="libraryOpen()"
-            class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85"
+            class="inline-flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85"
           >
-            History &amp; Snippets
+            <svg lucideHistory [size]="13"></svg>
+            <span>History &amp; Snippets</span>
           </button>
           <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px] uppercase text-[var(--text-muted)]">
             {{ dialect() }}
@@ -205,9 +222,9 @@ import { SqlEditorComponent } from './sql-editor.component';
                       type="button"
                       (click)="queryLibrary.deleteSnippet(snip.id)"
                       aria-label="Delete snippet"
-                      class="shrink-0 text-red-600 hover:underline dark:text-red-400"
+                      class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-red-600 hover:bg-red-500/10 dark:text-red-400"
                     >
-                      ×
+                      <svg lucideX [size]="13"></svg>
                     </button>
                   </div>
                 } @empty {

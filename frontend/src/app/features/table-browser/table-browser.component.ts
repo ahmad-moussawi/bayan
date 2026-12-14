@@ -1,4 +1,3 @@
-import { Clipboard } from '@angular/cdk/clipboard';
 import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   ChangeDetectionStrategy,
@@ -9,9 +8,19 @@ import {
   inject,
   input,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import {
+  LucideArrowDown,
+  LucideArrowUp,
+  LucideChevronLeft,
+  LucideChevronRight,
+  LucidePlus,
+  LucideRefreshCw,
+  LucideTrash2,
+} from '@lucide/angular';
 import {
   AlterTableRequest,
   ColumnInfo,
@@ -23,15 +32,14 @@ import {
 import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
+import { WorkspaceService } from '../../core/services/workspace.service';
+import { RowInspectorComponent } from './row-inspector.component';
+import { TableFilterBarComponent } from './table-filter-bar.component';
 import { TableOperationsComponent } from './table-operations.component';
 
-interface InspectedCell {
+interface EditingCell {
   rowIndex: number;
-  column: ResultColumn;
-  rowKey: Record<string, unknown>;
-  rawValue: unknown;
-  displayText: string;
-  isNull: boolean;
+  colIndex: number;
 }
 
 interface InsertFieldState {
@@ -43,16 +51,25 @@ interface InsertFieldState {
 @Component({
   selector: 'app-table-browser',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CdkScrollable, FormsModule, TableOperationsComponent],
+  imports: [
+    CdkScrollable,
+    FormsModule,
+    RowInspectorComponent,
+    TableFilterBarComponent,
+    TableOperationsComponent,
+    LucideRefreshCw,
+    LucidePlus,
+    LucideTrash2,
+    LucideArrowUp,
+    LucideArrowDown,
+    LucideChevronLeft,
+    LucideChevronRight,
+  ],
   template: `
     <div class="flex h-full flex-col overflow-hidden">
       <!-- Top Action Bar -->
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2">
-        <div class="flex items-center gap-3">
-          <div class="font-mono text-xs font-semibold">
-            <span class="text-[var(--text-muted)]">{{ database() }}.</span><span>{{ table() }}</span>
-          </div>
-
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2 sm:grid sm:grid-cols-[1fr_auto_1fr]">
+        <div class="justify-self-start">
           <div class="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
             <button
               type="button"
@@ -84,32 +101,39 @@ interface InsertFieldState {
           </div>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="min-w-0 max-w-full justify-self-center truncate font-mono text-xs font-semibold">
+          <span class="text-[var(--text-muted)]">{{ database() }}.</span><span>{{ table() }}</span>
+        </div>
+
+        <div class="flex items-center gap-2 justify-self-end">
           <button
             type="button"
             (click)="refresh()"
             [disabled]="loading()"
-            class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85 disabled:opacity-50"
+            class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85 disabled:opacity-50"
           >
-            Refresh
+            <svg lucideRefreshCw [size]="13"></svg>
+            <span>Refresh</span>
           </button>
 
           @if (subView() === 'data' && !isReadOnly()) {
             <button
               type="button"
               (click)="openInsertDialog()"
-              class="rounded-md bg-[var(--accent)] px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90 dark:text-slate-950"
+              class="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90 dark:text-slate-950"
             >
-              + Insert Row
+              <svg lucidePlus [size]="13"></svg>
+              <span>Insert Row</span>
             </button>
 
             @if (selectedCount() > 0) {
               <button
                 type="button"
                 (click)="openDeleteDialog()"
-                class="rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                class="inline-flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
               >
-                Delete ({{ selectedCount() }})
+                <svg lucideTrash2 [size]="13"></svg>
+                <span>Delete ({{ selectedCount() }})</span>
               </button>
             }
           }
@@ -122,199 +146,189 @@ interface InsertFieldState {
         </div>
       }
 
-      @if (subView() === 'data') {
-        <!-- Filter Bar -->
-        <form
-          (ngSubmit)="applyFilter()"
-          class="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs"
-        >
-          <select
-            [(ngModel)]="filterCol"
-            name="filterCol"
-            aria-label="Filter column"
-            class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
-          >
-            <option value="">Column...</option>
-            @for (col of schema()?.columns ?? []; track col.name) {
-              <option [value]="col.name">{{ col.name }}</option>
-            }
-          </select>
-
-          <select
-            [(ngModel)]="filterOp"
-            name="filterOp"
-            aria-label="Filter operator"
-            class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
-          >
-            <option value="=">=</option>
-            <option value="!=">!=</option>
-            <option value="LIKE">LIKE</option>
-            <option value=">">&gt;</option>
-            <option value=">=">&gt;=</option>
-            <option value="<">&lt;</option>
-            <option value="<=">&lt;=</option>
-            <option value="IS NULL">IS NULL</option>
-            <option value="IS NOT NULL">IS NOT NULL</option>
-          </select>
-
-          @if (filterOp !== 'IS NULL' && filterOp !== 'IS NOT NULL') {
-            <input
-              [(ngModel)]="filterVal"
-              name="filterVal"
-              type="text"
-              placeholder="Value..."
-              aria-label="Filter value"
-              class="min-w-40 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
+      <div class="flex min-h-0 flex-1 overflow-hidden">
+        <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+          @if (subView() === 'data') {
+            <!-- Linear-style Filter Bar -->
+            <app-table-filter-bar
+              [columns]="schema()?.columns ?? []"
+              [filters]="activeFilters()"
+              [pageColumns]="pageColumns()"
+              [pageRows]="rowPage()?.rows ?? []"
+              (filtersChange)="onFiltersChange($event)"
             />
-          }
 
-          <button
-            type="submit"
-            [disabled]="!filterCol"
-            class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 font-medium hover:opacity-85 disabled:opacity-40"
-          >
-            Filter
-          </button>
-
-          @if (activeFilters().length > 0) {
-            <button
-              type="button"
-              (click)="clearFilter()"
-              class="text-[var(--accent)] hover:underline"
-            >
-              Clear
-            </button>
-          }
-        </form>
-
-        <!-- Data Grid -->
-        <div cdkScrollable class="min-h-0 flex-1 overflow-auto bg-[var(--bg-app)]">
-          @if (loading() && !rowPage()) {
-            <div class="p-6 text-xs text-[var(--text-muted)]">Loading rows...</div>
-          } @else if (rowPage(); as pageData) {
-            <table class="w-full border-collapse text-left text-xs">
-              <thead class="sticky top-0 z-10 bg-[var(--bg-panel)] shadow-[0_1px_0_var(--border-subtle)]">
-                <tr>
-                  @if (!isReadOnly()) {
-                    <th class="w-9 border-r border-[var(--border-subtle)] px-2.5 py-2 text-center">
-                      <input
-                        type="checkbox"
-                        [checked]="allSelected()"
-                        (change)="toggleSelectAll($any($event.target).checked)"
-                        aria-label="Select all rows on page"
-                      />
-                    </th>
-                  }
-                  @for (col of pageData.columns; track col.name) {
-                    <th class="border-r border-[var(--border-subtle)] px-3 py-2 font-semibold whitespace-nowrap">
-                      <button
-                        type="button"
-                        (click)="toggleSort(col.name)"
-                        class="flex items-center gap-1.5 hover:text-[var(--accent)]"
-                      >
-                        <span>{{ col.name }}</span>
-                        <span class="text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
-                        @if (sortColumn() === col.name) {
-                          <span class="text-[var(--accent)]">
-                            {{ sortDir() === 'asc' ? '▲' : '▼' }}
-                          </span>
-                        }
-                      </button>
-                    </th>
-                  }
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-[var(--border-subtle)]">
-                @if (pageData.rows.length === 0) {
-                  <tr>
-                    <td
-                      [attr.colspan]="pageData.columns.length + (isReadOnly() ? 0 : 1)"
-                      class="p-6 text-center text-[var(--text-muted)]"
-                    >
-                      No rows found.
-                    </td>
-                  </tr>
-                } @else {
-                  @for (row of pageData.rows; track $index; let rowIdx = $index) {
-                    <tr class="hover:bg-[var(--bg-elevated)]/60">
+            <!-- Excel-like Fixed Column Data Grid -->
+            <div cdkScrollable class="min-h-0 flex-1 overflow-auto bg-[var(--bg-app)]">
+              @if (loading() && !rowPage()) {
+                <div class="p-6 text-xs text-[var(--text-muted)]">Loading rows...</div>
+              } @else if (rowPage(); as pageData) {
+                <table class="w-max min-w-full table-fixed border-collapse text-left text-xs">
+                  <colgroup>
+                    @if (!isReadOnly()) {
+                      <col style="width: 36px" />
+                    }
+                    @for (col of pageData.columns; track col.name) {
+                      <col [style.width.px]="getColumnWidth(col)" />
+                    }
+                  </colgroup>
+                  <thead class="sticky top-0 z-10 bg-[var(--bg-panel)] shadow-[0_1px_0_var(--border-subtle)]">
+                    <tr>
                       @if (!isReadOnly()) {
-                        <td class="border-r border-[var(--border-subtle)] px-2.5 py-1.5 text-center">
+                        <th class="border-r border-[var(--border-subtle)] px-2 py-2 text-center">
                           <input
                             type="checkbox"
-                            [checked]="isRowSelected(rowIdx)"
-                            (change)="toggleRowSelect(rowIdx, $any($event.target).checked)"
-                            [attr.aria-label]="'Select row ' + (rowIdx + 1)"
+                            [checked]="allSelected()"
+                            (change)="toggleSelectAll($any($event.target).checked)"
+                            aria-label="Select all rows on page"
                           />
-                        </td>
+                        </th>
                       }
-                      @for (cell of row; track $index; let colIdx = $index) {
-                        <td
-                          (click)="openCellInspector(rowIdx, colIdx)"
-                          title="Click to inspect or edit cell"
-                          class="max-w-72 cursor-pointer truncate border-r border-[var(--border-subtle)] px-3 py-1.5 font-mono"
-                        >
-                          @if (cell === null || cell === undefined) {
-                            <span class="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] italic text-[var(--text-muted)]">
-                              NULL
-                            </span>
-                          } @else {
-                            {{ formatCell(cell) }}
-                          }
-                        </td>
+                      @for (col of pageData.columns; track col.name) {
+                        <th class="overflow-hidden border-r border-[var(--border-subtle)] px-2 py-2 font-semibold">
+                          <button
+                            type="button"
+                            (click)="toggleSort(col.name)"
+                            class="flex w-full min-w-0 items-center gap-1 text-left hover:text-[var(--accent)]"
+                          >
+                            <span class="truncate">{{ col.name }}</span>
+                            <span class="shrink-0 text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
+                            @if (sortColumn() === col.name) {
+                              @if (sortDir() === 'asc') {
+                                <svg lucideArrowUp [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                              } @else {
+                                <svg lucideArrowDown [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                              }
+                            }
+                          </button>
+                        </th>
                       }
                     </tr>
-                  }
-                }
-              </tbody>
-            </table>
-          }
-        </div>
-
-        <!-- Pagination Footer -->
-        @if (rowPage(); as pageData) {
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2 text-xs text-[var(--text-muted)]">
-            <div>
-              Showing <strong class="text-[var(--text-primary)]">{{ rangeStart() }}–{{ rangeEnd() }}</strong>
-              of <strong class="text-[var(--text-primary)]">{{ pageData.totalRows }}</strong> rows
+                  </thead>
+                  <tbody class="divide-y divide-[var(--border-subtle)]">
+                    @if (pageData.rows.length === 0) {
+                      <tr>
+                        <td
+                          [attr.colspan]="pageData.columns.length + (isReadOnly() ? 0 : 1)"
+                          class="p-6 text-center text-[var(--text-muted)]"
+                        >
+                          No rows found.
+                        </td>
+                      </tr>
+                    } @else {
+                      @for (row of pageData.rows; track $index; let rowIdx = $index) {
+                        <tr
+                          [class.bg-[var(--accent)]/8]="inspectedRowIndex() === rowIdx"
+                          class="h-7 cursor-pointer hover:bg-[var(--bg-elevated)]/60"
+                        >
+                          @if (!isReadOnly()) {
+                            <td
+                              (click)="$event.stopPropagation()"
+                              class="h-7 border-r border-[var(--border-subtle)] px-2 py-0 text-center align-middle"
+                            >
+                              <input
+                                type="checkbox"
+                                [checked]="isRowSelected(rowIdx)"
+                                (change)="toggleRowSelect(rowIdx, $any($event.target).checked)"
+                                [attr.aria-label]="'Select row ' + (rowIdx + 1)"
+                              />
+                            </td>
+                          }
+                          @for (cell of row; track $index; let colIdx = $index) {
+                            @if (isEditingCell(rowIdx, colIdx)) {
+                              <td
+                                (click)="$event.stopPropagation()"
+                                (dblclick)="$event.stopPropagation()"
+                                class="relative h-7 border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 align-middle ring-2 ring-inset ring-[var(--accent)]"
+                              >
+                                <input
+                                  #inlineInput
+                                  [ngModel]="inlineValue()"
+                                  (ngModelChange)="onInlineValueChange($event)"
+                                  (keydown)="onInlineKeydown($event)"
+                                  (blur)="onInlineBlur()"
+                                  [disabled]="saving()"
+                                  [placeholder]="inlineNull() ? 'NULL' : ''"
+                                  type="text"
+                                  aria-label="Edit cell value"
+                                  class="block h-full w-full border-0 bg-transparent px-2 py-0 font-mono text-xs text-[var(--text-primary)] outline-none placeholder:italic placeholder:text-[var(--text-muted)]"
+                                />
+                              </td>
+                            } @else {
+                              <td
+                                (click)="selectCell(rowIdx, colIdx)"
+                                (dblclick)="startInlineEdit(rowIdx, colIdx, $event)"
+                                (keydown)="onCellKeydown($event, rowIdx, colIdx)"
+                                [tabindex]="isActiveCell(rowIdx, colIdx) ? 0 : -1"
+                                [class.ring-1]="isActiveCell(rowIdx, colIdx)"
+                                [class.ring-inset]="isActiveCell(rowIdx, colIdx)"
+                                [class.ring-[var(--accent)]/70]="isActiveCell(rowIdx, colIdx)"
+                                [title]="!isReadOnly() && !pageData.columns[colIdx].isBinary ? 'Click to inspect row, double-click or press F2/Enter to edit inline' : 'Click to inspect row'"
+                                class="h-7 overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-2 py-0 align-middle font-mono outline-none"
+                              >
+                                @if (cell === null || cell === undefined) {
+                                  <span class="text-[10px] italic text-[var(--text-muted)]">NULL</span>
+                                } @else {
+                                  {{ formatCell(cell) }}
+                                }
+                              </td>
+                            }
+                          }
+                        </tr>
+                      }
+                    }
+                  </tbody>
+                </table>
+              }
             </div>
 
-            <div class="flex items-center gap-2">
-              <label class="flex items-center gap-1">
-                <span>Rows:</span>
-                <select
-                  [ngModel]="pageSize()"
-                  (ngModelChange)="changePageSize($event)"
-                  name="pageSize"
-                  class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[var(--text-primary)]"
-                >
-                  <option [ngValue]="25">25</option>
-                  <option [ngValue]="50">50</option>
-                  <option [ngValue]="100">100</option>
-                  <option [ngValue]="250">250</option>
-                </select>
-              </label>
+            <!-- Pagination Footer -->
+            @if (rowPage(); as pageData) {
+              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2 text-xs text-[var(--text-muted)]">
+                <div>
+                  Showing <strong class="text-[var(--text-primary)]">{{ rangeStart() }}–{{ rangeEnd() }}</strong>
+                  of <strong class="text-[var(--text-primary)]">{{ pageData.totalRows }}</strong> rows
+                </div>
 
-              <button
-                type="button"
-                (click)="goToPage(page() - 1)"
-                [disabled]="page() <= 1 || loading()"
-                class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 font-medium text-[var(--text-primary)] disabled:opacity-40"
-              >
-                Prev
-              </button>
-              <span>Page {{ page() }} / {{ totalPages() }}</span>
-              <button
-                type="button"
-                (click)="goToPage(page() + 1)"
-                [disabled]="page() >= totalPages() || loading()"
-                class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 font-medium text-[var(--text-primary)] disabled:opacity-40"
-              >
-                Next
-              </button>
-            </div>
-          </div>
-        }
-      } @else if (subView() === 'structure') {
+                <div class="flex items-center gap-2">
+                  <label class="flex items-center gap-1">
+                    <span>Rows:</span>
+                    <select
+                      [ngModel]="pageSize()"
+                      (ngModelChange)="changePageSize($event)"
+                      name="pageSize"
+                      class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[var(--text-primary)]"
+                    >
+                      <option [ngValue]="25">25</option>
+                      <option [ngValue]="50">50</option>
+                      <option [ngValue]="100">100</option>
+                      <option [ngValue]="250">250</option>
+                    </select>
+                  </label>
+
+                  <button
+                    type="button"
+                    (click)="goToPage(page() - 1)"
+                    [disabled]="page() <= 1 || loading()"
+                    class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 font-medium text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    <svg lucideChevronLeft [size]="13"></svg>
+                    <span>Prev</span>
+                  </button>
+                  <span>Page {{ page() }} / {{ totalPages() }}</span>
+                  <button
+                    type="button"
+                    (click)="goToPage(page() + 1)"
+                    [disabled]="page() >= totalPages() || loading()"
+                    class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 font-medium text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    <span>Next</span>
+                    <svg lucideChevronRight [size]="13"></svg>
+                  </button>
+                </div>
+              </div>
+            }
+          } @else if (subView() === 'structure') {
         <!-- Editable Structure Sub-view -->
         <div cdkScrollable class="min-h-0 flex-1 space-y-6 overflow-y-auto p-4 text-xs">
           @if (schema(); as s) {
@@ -523,70 +537,23 @@ interface InsertFieldState {
           [table]="table()"
         />
       }
+        </div>
 
-      <!-- Cell Inspector / Inline Edit Dialog -->
-      <dialog
-        #cellDialog
-        aria-labelledby="cell-dialog-title"
-        (close)="onCellDialogClosed()"
-        class="m-auto w-full max-w-xl rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
-      >
-        @if (inspectedCell(); as cell) {
-          <div class="space-y-4">
-            <div class="flex items-center justify-between">
-              <h1 id="cell-dialog-title" class="font-mono text-sm font-semibold">
-                {{ cell.column.name }}
-                <span class="ml-1.5 text-xs font-normal text-[var(--text-muted)]">({{ cell.column.type }})</span>
-              </h1>
-              <button
-                type="button"
-                (click)="copyCell()"
-                class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85"
-              >
-                {{ copied() ? 'Copied' : 'Copy' }}
-              </button>
-            </div>
-
-            @if (!isReadOnly() && !cell.column.isBinary) {
-              <label class="flex items-center gap-2 text-xs text-[var(--text-muted)]">
-                <input [(ngModel)]="editNull" name="editNull" type="checkbox" />
-                <span>Set value to SQL NULL</span>
-              </label>
-
-              <textarea
-                [(ngModel)]="editValue"
-                [disabled]="editNull"
-                name="editValue"
-                rows="8"
-                autofocus
-                class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-xs disabled:opacity-50"
-              ></textarea>
-            } @else {
-              <pre class="max-h-72 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 font-mono text-xs">{{ cell.isNull ? 'NULL' : cell.displayText }}</pre>
-            }
-
-            <div class="flex justify-end gap-2">
-              <button
-                type="button"
-                (click)="closeCellDialog()"
-                class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium"
-              >
-                Close
-              </button>
-              @if (!isReadOnly() && !cell.column.isBinary) {
-                <button
-                  type="button"
-                  (click)="saveCellEdit()"
-                  [disabled]="saving()"
-                  class="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 dark:text-slate-950"
-                >
-                  {{ saving() ? 'Saving...' : 'Save Change' }}
-                </button>
-              }
-            </div>
-          </div>
+        @if (workspace.rightPanelOpen()) {
+          <app-row-inspector
+            [columns]="pageColumns()"
+            [row]="inspectedRow()?.row ?? null"
+            [rowNumber]="inspectedRow() ? inspectedRow()!.rowIndex + 1 : 0"
+            [totalPageRows]="rowPage()?.rows?.length ?? 0"
+            [primaryKey]="rowPage()?.primaryKey ?? []"
+            [readOnly]="isReadOnly()"
+            [saving]="saving()"
+            (closePanel)="workspace.rightPanelOpen.set(false)"
+            (navigateRow)="stepInspectedRow($event)"
+            (saveChanges)="saveInspectorChanges($event)"
+          />
         }
-      </dialog>
+      </div>
 
       <!-- Insert Row Dialog -->
       <dialog
@@ -1004,13 +971,13 @@ interface InsertFieldState {
 export class TableBrowserComponent {
   private readonly api = inject(DbApiService);
   private readonly auth = inject(AuthService);
-  private readonly clipboard = inject(Clipboard);
   private readonly schemaStore = inject(SchemaStoreService);
+  readonly workspace = inject(WorkspaceService);
 
   readonly database = input.required<string>();
   readonly table = input.required<string>();
 
-  private readonly cellDialogRef = viewChild<ElementRef<HTMLDialogElement>>('cellDialog');
+  private readonly inlineInputRef = viewChild<ElementRef<HTMLInputElement>>('inlineInput');
   private readonly insertDialogRef = viewChild<ElementRef<HTMLDialogElement>>('insertDialog');
   private readonly deleteDialogRef = viewChild<ElementRef<HTMLDialogElement>>('deleteDialog');
   private readonly columnDialogRef = viewChild<ElementRef<HTMLDialogElement>>('columnDialog');
@@ -1032,16 +999,16 @@ export class TableBrowserComponent {
   readonly activeFilters = signal<RowFilter[]>([]);
   readonly selectedRowIndices = signal<Set<number>>(new Set());
 
-  readonly inspectedCell = signal<InspectedCell | null>(null);
-  readonly insertFields = signal<InsertFieldState[]>([]);
-  readonly copied = signal(false);
-  readonly alterPreviewSQL = signal<string | null>(null);
+  readonly inspectedRowIndex = signal<number | null>(null);
+  readonly activeCell = signal<EditingCell | null>(null);
+  readonly editingCell = signal<EditingCell | null>(null);
+  readonly inlineValue = signal('');
+  readonly inlineNull = signal(false);
+  private cancellingInline = false;
+  private committingInline = false;
 
-  filterCol = '';
-  filterOp = '=';
-  filterVal = '';
-  editValue = '';
-  editNull = false;
+  readonly insertFields = signal<InsertFieldState[]>([]);
+  readonly alterPreviewSQL = signal<string | null>(null);
 
   colEditingOrigName: string | null = null;
   colForm = {
@@ -1066,6 +1033,15 @@ export class TableBrowserComponent {
 
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
   readonly selectedCount = computed(() => this.selectedRowIndices().size);
+  readonly pageColumns = computed(() => this.rowPage()?.columns ?? []);
+  readonly inspectedRow = computed(() => {
+    const idx = this.inspectedRowIndex();
+    const rows = this.rowPage()?.rows ?? [];
+    if (idx === null || idx < 0 || idx >= rows.length) {
+      return null;
+    }
+    return { rowIndex: idx, row: rows[idx] };
+  });
 
   readonly allSelected = computed(() => {
     const rows = this.rowPage()?.rows ?? [];
@@ -1100,13 +1076,50 @@ export class TableBrowserComponent {
     effect(() => {
       const db = this.database();
       const tbl = this.table();
-      this.page.set(1);
-      this.sortColumn.set('');
-      this.sortDir.set('');
-      this.activeFilters.set([]);
-      this.selectedRowIndices.set(new Set());
-      void this.loadAll(db, tbl);
+      untracked(() => {
+        this.page.set(1);
+        this.sortColumn.set('');
+        this.sortDir.set('');
+        this.activeFilters.set([]);
+        this.selectedRowIndices.set(new Set());
+        this.inspectedRowIndex.set(null);
+        this.activeCell.set(null);
+        this.editingCell.set(null);
+        void this.loadAll(db, tbl);
+      });
     });
+
+    effect(() => {
+      const open = this.workspace.rightPanelOpen();
+      const rows = this.rowPage()?.rows ?? [];
+      untracked(() => {
+        if (open && this.inspectedRowIndex() === null && rows.length > 0) {
+          this.inspectedRowIndex.set(0);
+        }
+      });
+    });
+  }
+
+  getColumnWidth(col: ResultColumn): number {
+    const t = col.type.toLowerCase();
+    let baseWidth = 168;
+    if (t.startsWith('tinyint(1)') || t === 'bool' || t === 'boolean') {
+      baseWidth = 96;
+    } else if (/^(tinyint|smallint|mediumint|int|bigint|year|float|double|decimal|numeric)/.test(t)) {
+      baseWidth = 116;
+    } else if (t === 'date') {
+      baseWidth = 120;
+    } else if (t === 'time') {
+      baseWidth = 112;
+    } else if (/^(datetime|timestamp)/.test(t)) {
+      baseWidth = 172;
+    } else if (/text|json|blob/.test(t)) {
+      baseWidth = 240;
+    } else if (/^(varchar|char|enum|set)/.test(t)) {
+      baseWidth = 180;
+    }
+    const headerMin = col.name.length * 8 + 56;
+    return Math.min(280, Math.max(96, baseWidth, headerMin));
   }
 
   async refresh(): Promise<void> {
@@ -1130,6 +1143,13 @@ export class TableBrowserComponent {
       this.schema.set(schemaRes);
       this.rowPage.set(rowsRes);
       this.selectedRowIndices.set(new Set());
+      this.editingCell.set(null);
+      if (
+        this.inspectedRowIndex() !== null &&
+        this.inspectedRowIndex()! >= rowsRes.rows.length
+      ) {
+        this.inspectedRowIndex.set(rowsRes.rows.length > 0 ? 0 : null);
+      }
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Failed to load table data'));
     } finally {
@@ -1150,6 +1170,13 @@ export class TableBrowserComponent {
       });
       this.rowPage.set(rowsRes);
       this.selectedRowIndices.set(new Set());
+      this.editingCell.set(null);
+      if (
+        this.inspectedRowIndex() !== null &&
+        this.inspectedRowIndex()! >= rowsRes.rows.length
+      ) {
+        this.inspectedRowIndex.set(rowsRes.rows.length > 0 ? 0 : null);
+      }
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Failed to load rows'));
     } finally {
@@ -1171,26 +1198,8 @@ export class TableBrowserComponent {
     void this.loadRowsOnly();
   }
 
-  applyFilter(): void {
-    if (!this.filterCol) {
-      return;
-    }
-    this.activeFilters.set([
-      {
-        column: this.filterCol,
-        operator: this.filterOp,
-        value: this.filterVal,
-      },
-    ]);
-    this.page.set(1);
-    void this.loadRowsOnly();
-  }
-
-  clearFilter(): void {
-    this.filterCol = '';
-    this.filterOp = '=';
-    this.filterVal = '';
-    this.activeFilters.set([]);
+  onFiltersChange(filters: RowFilter[]): void {
+    this.activeFilters.set(filters);
     this.page.set(1);
     void this.loadRowsOnly();
   }
@@ -1271,70 +1280,186 @@ export class TableBrowserComponent {
     return key;
   }
 
-  openCellInspector(rowIdx: number, colIdx: number): void {
-    const pageData = this.rowPage();
-    if (!pageData) {
+  isActiveCell(rowIdx: number, colIdx: number): boolean {
+    const ac = this.activeCell();
+    return ac !== null && ac.rowIndex === rowIdx && ac.colIndex === colIdx;
+  }
+
+  selectCell(rowIdx: number, colIdx: number): void {
+    this.activeCell.set({ rowIndex: rowIdx, colIndex: colIdx });
+    this.inspectedRowIndex.set(rowIdx);
+    this.workspace.rightPanelOpen.set(true);
+  }
+
+  onCellKeydown(event: KeyboardEvent, rowIdx: number, colIdx: number): void {
+    if (event.key === 'F2' || event.key === 'Enter') {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+      this.startInlineEdit(rowIdx, colIdx);
+    }
+  }
+
+  stepInspectedRow(delta: -1 | 1): void {
+    const idx = this.inspectedRowIndex();
+    const total = this.rowPage()?.rows.length ?? 0;
+    if (idx === null || total === 0) {
       return;
     }
-    const col = pageData.columns[colIdx];
+    const next = idx + delta;
+    if (next >= 0 && next < total) {
+      this.inspectedRowIndex.set(next);
+    }
+  }
+
+  isEditingCell(rowIdx: number, colIdx: number): boolean {
+    const ed = this.editingCell();
+    return ed !== null && ed.rowIndex === rowIdx && ed.colIndex === colIdx;
+  }
+
+  startInlineEdit(rowIdx: number, colIdx: number, event?: Event): void {
+    event?.stopPropagation();
+    this.activeCell.set({ rowIndex: rowIdx, colIndex: colIdx });
+    this.inspectedRowIndex.set(rowIdx);
+    this.workspace.rightPanelOpen.set(true);
+    const pageData = this.rowPage();
+    if (!pageData || this.isReadOnly() || pageData.columns[colIdx]?.isBinary) {
+      return;
+    }
     const raw = pageData.rows[rowIdx][colIdx];
     const isNull = raw === null || raw === undefined;
-    let displayText = isNull ? '' : this.formatCell(raw);
-
-    if (!isNull && typeof raw === 'string' && (raw.startsWith('{') || raw.startsWith('['))) {
-      try {
-        displayText = JSON.stringify(JSON.parse(raw), null, 2);
-      } catch {
-        // Keep raw string if not valid JSON
+    this.editingCell.set({ rowIndex: rowIdx, colIndex: colIdx });
+    this.inlineNull.set(isNull);
+    this.inlineValue.set(isNull ? '' : this.formatCell(raw));
+    queueMicrotask(() => {
+      const el = this.inlineInputRef()?.nativeElement;
+      if (el) {
+        el.focus();
+        el.select();
       }
-    }
-
-    this.inspectedCell.set({
-      rowIndex: rowIdx,
-      column: col,
-      rowKey: this.buildRowKey(rowIdx),
-      rawValue: raw,
-      displayText,
-      isNull,
     });
-    this.editNull = isNull;
-    this.editValue = isNull ? '' : this.formatCell(raw);
-    this.copied.set(false);
-    this.cellDialogRef()?.nativeElement.showModal();
   }
 
-  closeCellDialog(): void {
-    this.cellDialogRef()?.nativeElement.close();
+  onInlineValueChange(val: string): void {
+    this.inlineValue.set(val);
+    this.inlineNull.set(false);
   }
 
-  onCellDialogClosed(): void {
-    this.inspectedCell.set(null);
+  cancelInlineEdit(): void {
+    this.cancellingInline = true;
+    this.editingCell.set(null);
+    queueMicrotask(() => {
+      this.cancellingInline = false;
+    });
   }
 
-  copyCell(): void {
-    const cell = this.inspectedCell();
-    if (!cell) {
+  onInlineBlur(): void {
+    if (this.cancellingInline || this.committingInline || !this.editingCell() || this.saving()) {
       return;
     }
-    this.clipboard.copy(cell.isNull ? 'NULL' : cell.displayText);
-    this.copied.set(true);
+    void this.saveInlineEdit();
   }
 
-  async saveCellEdit(): Promise<void> {
-    const cell = this.inspectedCell();
-    if (!cell) {
+  onInlineKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter') {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+      void this.saveInlineEdit();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      this.cancelInlineEdit();
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      void this.saveAndMoveInline(event.shiftKey ? -1 : 1);
+    } else if (
+      (event.altKey && event.key === '0') ||
+      ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key === 'Backspace')
+    ) {
+      event.preventDefault();
+      this.inlineNull.set(true);
+      this.inlineValue.set('');
+      void this.saveInlineEdit();
+    }
+  }
+
+  async saveInlineEdit(): Promise<boolean> {
+    if (this.committingInline) {
+      return false;
+    }
+    const ed = this.editingCell();
+    const pageData = this.rowPage();
+    if (!ed || !pageData) {
+      return false;
+    }
+    const col = pageData.columns[ed.colIndex];
+    const origRaw = pageData.rows[ed.rowIndex][ed.colIndex];
+    const origIsNull = origRaw === null || origRaw === undefined;
+    const origText = origIsNull ? '' : this.formatCell(origRaw);
+    const nextIsNull = this.inlineNull();
+    const nextValue = nextIsNull ? null : this.inlineValue();
+
+    if (origIsNull === nextIsNull && (origIsNull || origText === nextValue)) {
+      this.editingCell.set(null);
+      return true;
+    }
+
+    this.committingInline = true;
+    this.saving.set(true);
+    this.error.set(null);
+    try {
+      await this.api.updateRow(
+        this.database(),
+        this.table(),
+        this.buildRowKey(ed.rowIndex),
+        { [col.name]: nextValue }
+      );
+      this.editingCell.set(null);
+      await this.loadRowsOnly();
+      return true;
+    } catch (err: unknown) {
+      this.error.set(extractApiError(err, 'Failed to update cell'));
+      return false;
+    } finally {
+      this.saving.set(false);
+      this.committingInline = false;
+    }
+  }
+
+  private async saveAndMoveInline(direction: -1 | 1): Promise<void> {
+    const ed = this.editingCell();
+    const pageData = this.rowPage();
+    if (!ed || !pageData) {
+      return;
+    }
+    const ok = await this.saveInlineEdit();
+    if (!ok) {
+      return;
+    }
+    const cols = pageData.columns;
+    let nextCol = ed.colIndex + direction;
+    while (nextCol >= 0 && nextCol < cols.length && cols[nextCol].isBinary) {
+      nextCol += direction;
+    }
+    if (nextCol >= 0 && nextCol < cols.length) {
+      this.startInlineEdit(ed.rowIndex, nextCol);
+    }
+  }
+
+  async saveInspectorChanges(changes: Record<string, string | null>): Promise<void> {
+    const idx = this.inspectedRowIndex();
+    if (idx === null || Object.keys(changes).length === 0) {
       return;
     }
     this.saving.set(true);
     this.error.set(null);
     try {
-      await this.api.updateRow(this.database(), this.table(), cell.rowKey, {
-        [cell.column.name]: this.editNull ? null : this.editValue,
-      });
-      this.closeCellDialog();
+      await this.api.updateRow(this.database(), this.table(), this.buildRowKey(idx), changes);
       await this.loadRowsOnly();
     } catch (err: unknown) {
-      this.error.set(extractApiError(err, 'Failed to update cell'));
+      this.error.set(extractApiError(err, 'Failed to update row'));
     } finally {
       this.saving.set(false);
     }
