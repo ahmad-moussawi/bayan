@@ -2,7 +2,9 @@ package mysql
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -14,6 +16,7 @@ import (
 	mysqldrv "github.com/go-sql-driver/mysql"
 
 	"woodb/internal/db"
+	sshtunnel "woodb/internal/db/ssh"
 )
 
 const defaultPort = 3306
@@ -34,6 +37,10 @@ func (d *Driver) Engine() string {
 
 // BuildDSN converts a ConnectionConfig into a go-sql-driver/mysql DSN string.
 func BuildDSN(cfg db.ConnectionConfig) (string, error) {
+	return buildDSN(cfg, "")
+}
+
+func buildDSN(cfg db.ConnectionConfig, overrideNet string) (string, error) {
 	mc := mysqldrv.NewConfig()
 	mc.User = cfg.Username
 	mc.Passwd = cfg.Password
@@ -44,7 +51,18 @@ func BuildDSN(cfg db.ConnectionConfig) (string, error) {
 	mc.WriteTimeout = 30 * time.Second
 	mc.AllowNativePasswords = true
 
-	if strings.TrimSpace(cfg.Socket) != "" {
+	if overrideNet != "" {
+		host := strings.TrimSpace(cfg.Host)
+		if host == "" {
+			return "", errors.New("mysql: host is required when using SSH tunnel")
+		}
+		port := cfg.Port
+		if port <= 0 {
+			port = defaultPort
+		}
+		mc.Net = overrideNet
+		mc.Addr = net.JoinHostPort(host, strconv.Itoa(port))
+	} else if strings.TrimSpace(cfg.Socket) != "" {
 		mc.Net = "unix"
 		mc.Addr = strings.TrimSpace(cfg.Socket)
 	} else {
@@ -76,36 +94,72 @@ func BuildDSN(cfg db.ConnectionConfig) (string, error) {
 	return mc.FormatDSN(), nil
 }
 
-// Open dials and verifies a MySQL/MariaDB database pool.
+// Open dials and verifies a MySQL/MariaDB database pool, opening an SSH tunnel if configured.
 func (d *Driver) Open(ctx context.Context, cfg db.ConnectionConfig) (db.Conn, error) {
-	dsn, err := BuildDSN(cfg)
+	var (
+		tunnel  *sshtunnel.Tunnel
+		dialNet string
+	)
+
+	if cfg.SSH != nil && cfg.SSH.Enabled {
+		var err error
+		tunnel, err = sshtunnel.Open(ctx, *cfg.SSH)
+		if err != nil {
+			return nil, err
+		}
+		dialNet = uniqueSSHNetName()
+		mysqldrv.RegisterDialContext(dialNet, tunnel.DialContext)
+	}
+
+	cleanupTunnel := func() {
+		if dialNet != "" {
+			mysqldrv.DeregisterDialContext(dialNet)
+		}
+		if tunnel != nil {
+			_ = tunnel.Close()
+		}
+	}
+
+	dsn, err := buildDSN(cfg, dialNet)
 	if err != nil {
+		cleanupTunnel()
 		return nil, err
 	}
 
 	sqlDB, err := sql.Open("mysql", dsn)
 	if err != nil {
+		cleanupTunnel()
 		return nil, fmt.Errorf("mysql: open: %w", err)
 	}
 
 	if err := sqlDB.PingContext(ctx); err != nil {
 		_ = sqlDB.Close()
+		cleanupTunnel()
 		return nil, fmt.Errorf("mysql: ping: %w", err)
 	}
 
 	var versionStr string
 	if err := sqlDB.QueryRowContext(ctx, "SELECT VERSION()").Scan(&versionStr); err != nil {
 		_ = sqlDB.Close()
+		cleanupTunnel()
 		return nil, fmt.Errorf("mysql: detect version: %w", err)
 	}
 
 	conn := &Conn{
 		db:      sqlDB,
+		tunnel:  tunnel,
+		dialNet: dialNet,
 		version: versionStr,
 		caps:    CapabilitiesFromVersion(versionStr),
 	}
 	conn.SetPoolLimits(10, 2)
 	return conn, nil
+}
+
+func uniqueSSHNetName() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "ssh-" + hex.EncodeToString(b[:])
 }
 
 // QuoteIdentifier wraps an identifier in MySQL backticks, escaping embedded backticks.
@@ -132,6 +186,8 @@ func CapabilitiesFromVersion(version string) db.Capabilities {
 // Conn wraps a *sql.DB connection pool for MySQL/MariaDB.
 type Conn struct {
 	db      *sql.DB
+	tunnel  *sshtunnel.Tunnel
+	dialNet string
 	mu      sync.RWMutex
 	version string
 	caps    db.Capabilities
@@ -142,7 +198,16 @@ func (c *Conn) Ping(ctx context.Context) error {
 }
 
 func (c *Conn) Close() error {
-	return c.db.Close()
+	err := c.db.Close()
+	if c.dialNet != "" {
+		mysqldrv.DeregisterDialContext(c.dialNet)
+	}
+	if c.tunnel != nil {
+		if tErr := c.tunnel.Close(); err == nil {
+			err = tErr
+		}
+	}
+	return err
 }
 
 func (c *Conn) SetPoolLimits(maxOpen, maxIdle int) {

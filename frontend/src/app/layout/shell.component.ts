@@ -15,6 +15,7 @@ import { SchemaStoreService } from '../core/services/schema-store.service';
 import { ThemeService } from '../core/services/theme.service';
 import { WorkspaceService } from '../core/services/workspace.service';
 import { SchemaExplorerComponent } from '../features/explorer/schema-explorer.component';
+import { AdminTabComponent } from '../features/admin/admin-tab.component';
 import { LoginComponent } from '../features/login/login.component';
 import { CommandPaletteComponent } from '../features/search/command-palette.component';
 import { SqlTabComponent } from '../features/sql-editor/sql-tab.component';
@@ -41,6 +42,7 @@ import { TransferTabComponent } from '../features/transfer/transfer-tab.componen
     TableDesignerComponent,
     ProgrammableViewerComponent,
     TransferTabComponent,
+    AdminTabComponent,
     CommandPaletteComponent,
     SqlTabComponent,
   ],
@@ -104,6 +106,15 @@ import { TransferTabComponent } from '../features/transfer/transfer-tab.componen
               class="hidden h-8 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium hover:opacity-85 sm:inline-flex"
             >
               Import / Export
+            </button>
+
+            <button
+              type="button"
+              ngToolbarWidget
+              (click)="workspace.openAdminTab()"
+              class="hidden h-8 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium hover:opacity-85 sm:inline-flex"
+            >
+              Admin
             </button>
 
             <span class="hidden items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-primary)] lg:inline-flex">
@@ -184,6 +195,8 @@ import { TransferTabComponent } from '../features/transfer/transfer-tab.componen
                         <span class="rounded bg-amber-500/15 px-1 text-[10px] font-bold text-amber-700 dark:text-amber-300">DDL</span>
                       } @else if (tab.kind === 'transfer') {
                         <span class="rounded bg-purple-500/15 px-1 text-[10px] font-bold text-purple-700 dark:text-purple-300">XFR</span>
+                      } @else if (tab.kind === 'admin') {
+                        <span class="rounded bg-rose-500/15 px-1 text-[10px] font-bold text-rose-700 dark:text-rose-300">ADM</span>
                       } @else if (tab.kind === 'sql') {
                         <span class="rounded bg-blue-500/15 px-1 text-[10px] font-bold text-blue-700 dark:text-sky-300">SQL</span>
                       }
@@ -342,6 +355,8 @@ import { TransferTabComponent } from '../features/transfer/transfer-tab.componen
                           [initialDatabase]="tab.database"
                           [initialTable]="tab.table"
                         />
+                      } @else if (tab.kind === 'admin') {
+                        <app-admin-tab />
                       } @else {
                         <app-sql-tab
                           [sql]="tab.sql ?? ''"

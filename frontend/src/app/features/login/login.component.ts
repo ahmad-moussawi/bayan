@@ -63,9 +63,9 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
                     <div class="mt-1 truncate font-mono text-xs text-[var(--text-muted)]">
                       {{ srv.socket ? srv.socket : (srv.host + ':' + (srv.port || 3306)) }}
                     </div>
-                    @if (srv.database) {
-                      <div class="mt-1 text-[11px] text-[var(--text-muted)]">
-                        DB: <span class="font-mono">{{ srv.database }}</span>
+                    @if (srv.ssh) {
+                      <div class="mt-1 text-[11px] text-[var(--accent)]">
+                        SSH Bastion: {{ srv.ssh.host }}:{{ srv.ssh.port || 22 }}
                       </div>
                     }
                   </button>
@@ -207,6 +207,107 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
               }
             </div>
 
+            <!-- SSH Tunnel -->
+            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 text-xs">
+              <label class="flex items-center gap-2 font-medium">
+                <input [(ngModel)]="sshEnabled" name="sshEnabled" type="checkbox" />
+                <span>Connect via SSH Tunnel (Bastion)</span>
+              </label>
+
+              @if (sshEnabled) {
+                <div class="mt-3 space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
+                  <div class="grid grid-cols-3 gap-2">
+                    <label class="col-span-2 block">
+                      <span class="mb-1 block text-[var(--text-muted)]">SSH Host</span>
+                      <input
+                        [(ngModel)]="sshHost"
+                        name="sshHost"
+                        type="text"
+                        placeholder="bastion.example.com"
+                        class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 font-mono"
+                      />
+                    </label>
+                    <label class="block">
+                      <span class="mb-1 block text-[var(--text-muted)]">SSH Port</span>
+                      <input
+                        [(ngModel)]="sshPort"
+                        name="sshPort"
+                        type="number"
+                        class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 font-mono"
+                      />
+                    </label>
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="block">
+                      <span class="mb-1 block text-[var(--text-muted)]">SSH User</span>
+                      <input
+                        [(ngModel)]="sshUser"
+                        name="sshUser"
+                        type="text"
+                        placeholder="ubuntu"
+                        class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 font-mono"
+                      />
+                    </label>
+                    <label class="block">
+                      <span class="mb-1 block text-[var(--text-muted)]">Auth Method</span>
+                      <select
+                        [(ngModel)]="sshAuthMethod"
+                        name="sshAuthMethod"
+                        class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
+                      >
+                        <option value="key">Private Key (PEM)</option>
+                        <option value="password">Password</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  @if (sshAuthMethod === 'password') {
+                    <label class="block">
+                      <span class="mb-1 block text-[var(--text-muted)]">SSH Password</span>
+                      <input
+                        [(ngModel)]="sshPassword"
+                        name="sshPassword"
+                        type="password"
+                        class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
+                      />
+                    </label>
+                  } @else {
+                    <label class="block">
+                      <span class="mb-1 block text-[var(--text-muted)]">SSH Private Key (PEM)</span>
+                      <textarea
+                        [(ngModel)]="sshPrivateKey"
+                        name="sshPrivateKey"
+                        rows="3"
+                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                        class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2 font-mono text-[11px]"
+                      ></textarea>
+                    </label>
+                    <label class="block">
+                      <span class="mb-1 block text-[var(--text-muted)]">Key Passphrase (optional)</span>
+                      <input
+                        [(ngModel)]="sshPassphrase"
+                        name="sshPassphrase"
+                        type="password"
+                        class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
+                      />
+                    </label>
+                  }
+
+                  <label class="block">
+                    <span class="mb-1 block text-[var(--text-muted)]">Host Key SHA256 Fingerprint (optional pin)</span>
+                    <input
+                      [(ngModel)]="sshFingerprint"
+                      name="sshFingerprint"
+                      type="text"
+                      placeholder="SHA256:..."
+                      class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 font-mono text-[11px]"
+                    />
+                  </label>
+                </div>
+              }
+            </div>
+
             <label class="flex items-center gap-2 text-xs text-[var(--text-muted)]">
               <input
                 [(ngModel)]="readOnly"
@@ -259,6 +360,16 @@ export class LoginComponent {
   tls = 'preferred';
   readOnly = false;
 
+  sshEnabled = false;
+  sshHost = '';
+  sshPort = 22;
+  sshUser = '';
+  sshAuthMethod: 'key' | 'password' = 'key';
+  sshPassword = '';
+  sshPrivateKey = '';
+  sshPassphrase = '';
+  sshFingerprint = '';
+
   constructor() {
     effect(() => {
       const list = this.presets();
@@ -271,6 +382,15 @@ export class LoginComponent {
   selectPreset(srv: ServerPreset): void {
     this.selectedPresetId.set(srv.id);
     this.database = srv.database ?? '';
+    if (srv.ssh) {
+      this.sshEnabled = true;
+      this.sshHost = srv.ssh.host;
+      this.sshPort = srv.ssh.port ?? 22;
+      this.sshUser = srv.ssh.user ?? '';
+      this.sshFingerprint = srv.ssh.hostKeyFingerprint ?? '';
+    } else {
+      this.sshEnabled = false;
+    }
   }
 
   clearPreset(): void {
@@ -279,6 +399,22 @@ export class LoginComponent {
 
   async submit(): Promise<void> {
     const presetId = this.selectedPresetId();
+    const sshPayload = this.sshEnabled
+      ? {
+          enabled: true,
+          host: this.sshHost,
+          port: Number(this.sshPort) || 22,
+          user: this.sshUser,
+          password: this.sshAuthMethod === 'password' ? this.sshPassword : undefined,
+          privateKey: this.sshAuthMethod === 'key' ? this.sshPrivateKey : undefined,
+          passphrase:
+            this.sshAuthMethod === 'key' && this.sshPassphrase
+              ? this.sshPassphrase
+              : undefined,
+          hostKeyFingerprint: this.sshFingerprint || undefined,
+        }
+      : undefined;
+
     const ok = await this.authService.login(
       presetId
         ? {
@@ -287,6 +423,7 @@ export class LoginComponent {
             password: this.password,
             database: this.database,
             readOnly: this.readOnly,
+            ssh: sshPayload,
           }
         : {
             engine: this.engine,
@@ -298,6 +435,7 @@ export class LoginComponent {
             database: this.database,
             tls: this.tls,
             readOnly: this.readOnly,
+            ssh: sshPayload,
           }
     );
 

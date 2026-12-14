@@ -93,6 +93,28 @@ func (s *stubConn) ExplainQuery(context.Context, string, string) (*db.ExplainRes
 func (s *stubConn) GlobalSearch(context.Context, string, int) ([]db.SearchResult, error) {
 	return nil, nil
 }
+func (s *stubConn) ListUsers(context.Context) ([]db.UserAccount, error) { return nil, nil }
+func (s *stubConn) ShowUserGrants(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+func (s *stubConn) CreateUser(context.Context, db.CreateUserRequest) (*db.DDLResult, error) {
+	return nil, nil
+}
+func (s *stubConn) DropUser(context.Context, string, string, bool) (*db.DDLResult, error) {
+	return nil, nil
+}
+func (s *stubConn) ChangePrivileges(context.Context, db.PrivilegeChangeRequest) (*db.DDLResult, error) {
+	return nil, nil
+}
+func (s *stubConn) ListProcesses(context.Context) ([]db.ProcessInfo, error) { return nil, nil }
+func (s *stubConn) KillProcess(context.Context, uint64, bool) error         { return nil }
+func (s *stubConn) ServerStatus(context.Context) (*db.ServerStatus, error)  { return nil, nil }
+func (s *stubConn) ListVariables(context.Context, string) ([]db.ServerVariable, error) {
+	return nil, nil
+}
+func (s *stubConn) SetGlobalVariable(context.Context, string, string, bool) (*db.DDLResult, error) {
+	return nil, nil
+}
 func (s *stubConn) QuoteIdentifier(ident string) string { return "`" + ident + "`" }
 
 func TestManagerLifecycleAndReaper(t *testing.T) {

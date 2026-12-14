@@ -92,6 +92,18 @@ func NewHandler(cfg *config.Config, sessions *session.Manager, logger *slog.Logg
 	mux.HandleFunc("POST /api/v1/transfer/import", requireSession(sessions, handleImport()))
 	mux.HandleFunc("GET /api/v1/search", requireSession(sessions, handleGlobalSearch()))
 
+	// Server Administration & Users
+	mux.HandleFunc("GET /api/v1/admin/status", requireSession(sessions, handleServerStatus()))
+	mux.HandleFunc("GET /api/v1/admin/processes", requireSession(sessions, handleListProcesses()))
+	mux.HandleFunc("POST /api/v1/admin/processes/{id}/kill", requireSession(sessions, handleKillProcess()))
+	mux.HandleFunc("GET /api/v1/admin/variables", requireSession(sessions, handleListVariables()))
+	mux.HandleFunc("PATCH /api/v1/admin/variables/{name}", requireSession(sessions, handleSetGlobalVariable()))
+	mux.HandleFunc("GET /api/v1/admin/users", requireSession(sessions, handleListUsers()))
+	mux.HandleFunc("GET /api/v1/admin/users/grants", requireSession(sessions, handleShowUserGrants()))
+	mux.HandleFunc("POST /api/v1/admin/users", requireSession(sessions, handleCreateUser()))
+	mux.HandleFunc("DELETE /api/v1/admin/users", requireSession(sessions, handleDropUser()))
+	mux.HandleFunc("POST /api/v1/admin/users/privileges", requireSession(sessions, handleChangePrivileges()))
+
 	// Return structured JSON 404 for unknown API paths instead of falling back to index.html.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not_found", "endpoint not found")

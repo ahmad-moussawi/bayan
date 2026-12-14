@@ -118,6 +118,13 @@ export class CommandPaletteComponent {
           this.workspace.openTransferTab(this.schemaStore.activeDatabase() || undefined),
       },
       {
+        id: 'cmd:admin',
+        badge: 'CMD',
+        title: 'Open Server Admin & Users',
+        subtitle: 'Metrics, Processes, Users, Variables',
+        action: () => this.workspace.openAdminTab(),
+      },
+      {
         id: 'cmd:theme',
         badge: 'CMD',
         title: 'Toggle Light / Dark Theme',

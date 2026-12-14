@@ -11,20 +11,33 @@ import (
 
 	"woodb/internal/config"
 	"woodb/internal/db"
+	sshtunnel "woodb/internal/db/ssh"
 	"woodb/internal/session"
 )
 
+type sshLoginRequest struct {
+	Enabled            bool   `json:"enabled"`
+	Host               string `json:"host"`
+	Port               int    `json:"port"`
+	User               string `json:"user"`
+	Password           string `json:"password"`
+	PrivateKey         string `json:"privateKey"`
+	Passphrase         string `json:"passphrase"`
+	HostKeyFingerprint string `json:"hostKeyFingerprint"`
+}
+
 type loginRequest struct {
-	ServerID string `json:"serverId"`
-	Engine   string `json:"engine"`
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Socket   string `json:"socket"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Database string `json:"database"`
-	TLS      string `json:"tls"`
-	ReadOnly bool   `json:"readOnly"`
+	ServerID string           `json:"serverId"`
+	Engine   string           `json:"engine"`
+	Host     string           `json:"host"`
+	Port     int              `json:"port"`
+	Socket   string           `json:"socket"`
+	Username string           `json:"username"`
+	Password string           `json:"password"`
+	Database string           `json:"database"`
+	TLS      string           `json:"tls"`
+	ReadOnly bool             `json:"readOnly"`
+	SSH      *sshLoginRequest `json:"ssh"`
 }
 
 type authResponse struct {
@@ -169,6 +182,10 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 				if port == 0 && srv.Socket == "" {
 					port = 3306
 				}
+				var sshCfg *sshtunnel.Config
+				if srv.SSH != nil || (req.SSH != nil && req.SSH.Enabled) {
+					sshCfg = mergeSSHConfig(srv.SSH, req.SSH)
+				}
 				return db.ConnectionConfig{
 					Engine:   srv.Engine,
 					Host:     srv.Host,
@@ -179,6 +196,7 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 					Database: dbName,
 					TLS:      srv.TLS,
 					ReadOnly: cfg.ReadOnly || srv.ReadOnly || req.ReadOnly,
+					SSH:      sshCfg,
 				}, srv.Name, nil
 			}
 		}
@@ -195,8 +213,17 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 		return db.ConnectionConfig{}, "", fmt.Errorf("host or socket is required")
 	}
 
+	var sshCfg *sshtunnel.Config
+	if req.SSH != nil && req.SSH.Enabled {
+		sshCfg = mergeSSHConfig(nil, req.SSH)
+	}
+
 	if cfg.Mode == config.ModeServer && len(cfg.AllowedHosts) > 0 {
-		if host == "" || !slices.Contains(cfg.AllowedHosts, host) {
+		if sshCfg != nil {
+			if sshCfg.Host == "" || !slices.Contains(cfg.AllowedHosts, sshCfg.Host) {
+				return db.ConnectionConfig{}, "", fmt.Errorf("host is not in allowed_hosts")
+			}
+		} else if host == "" || !slices.Contains(cfg.AllowedHosts, host) {
 			return db.ConnectionConfig{}, "", fmt.Errorf("host is not in allowed_hosts")
 		}
 	}
@@ -212,6 +239,9 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 	} else if port != 3306 {
 		label = fmt.Sprintf("%s:%d", host, port)
 	}
+	if sshCfg != nil {
+		label += " (via SSH)"
+	}
 
 	return db.ConnectionConfig{
 		Engine:   engine,
@@ -223,7 +253,44 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 		Database: strings.TrimSpace(req.Database),
 		TLS:      strings.TrimSpace(req.TLS),
 		ReadOnly: cfg.ReadOnly || req.ReadOnly,
+		SSH:      sshCfg,
 	}, label, nil
+}
+
+func mergeSSHConfig(preset *config.SSHPreset, req *sshLoginRequest) *sshtunnel.Config {
+	out := &sshtunnel.Config{Enabled: true, Port: 22}
+	if preset != nil {
+		out.Host = strings.TrimSpace(preset.Host)
+		if preset.Port > 0 {
+			out.Port = preset.Port
+		}
+		out.User = strings.TrimSpace(preset.User)
+		out.HostKeyFingerprint = strings.TrimSpace(preset.HostKeyFingerprint)
+	}
+	if req != nil {
+		if h := strings.TrimSpace(req.Host); h != "" {
+			out.Host = h
+		}
+		if req.Port > 0 {
+			out.Port = req.Port
+		}
+		if u := strings.TrimSpace(req.User); u != "" {
+			out.User = u
+		}
+		if req.Password != "" {
+			out.Password = req.Password
+		}
+		if req.PrivateKey != "" {
+			out.PrivateKey = req.PrivateKey
+		}
+		if req.Passphrase != "" {
+			out.Passphrase = req.Passphrase
+		}
+		if fp := strings.TrimSpace(req.HostKeyFingerprint); fp != "" {
+			out.HostKeyFingerprint = fp
+		}
+	}
+	return out
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {

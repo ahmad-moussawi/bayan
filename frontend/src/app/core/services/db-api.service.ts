@@ -6,6 +6,7 @@ import {
   CharsetInfo,
   CreateDatabaseRequest,
   CreateTableRequest,
+  CreateUserRequest,
   DDLResult,
   DatabaseInfo,
   DatabaseObjects,
@@ -14,11 +15,16 @@ import {
   ExecuteQueryResponse,
   ExplainResult,
   ImportProgressEvent,
+  PrivilegeChangeRequest,
+  ProcessInfo,
   RowFilter,
   RowPage,
   SearchResult,
+  ServerStatus,
+  ServerVariable,
   TableOperationRequest,
   TableSchema,
+  UserAccount,
 } from '../models/database.model';
 
 @Injectable({ providedIn: 'root' })
@@ -248,6 +254,88 @@ export class DbApiService {
       this.http.get<{ results: SearchResult[] }>('/api/v1/search', { params })
     );
     return res.results ?? [];
+  }
+
+  async getServerStatus(): Promise<ServerStatus> {
+    return firstValueFrom(this.http.get<ServerStatus>('/api/v1/admin/status'));
+  }
+
+  async listProcesses(): Promise<ProcessInfo[]> {
+    const res = await firstValueFrom(
+      this.http.get<{ processes: ProcessInfo[] }>('/api/v1/admin/processes')
+    );
+    return res.processes ?? [];
+  }
+
+  async killProcess(id: number, queryOnly = true): Promise<{ killed: boolean }> {
+    return firstValueFrom(
+      this.http.post<{ killed: boolean }>(
+        `/api/v1/admin/processes/${id}/kill`,
+        { queryOnly }
+      )
+    );
+  }
+
+  async listVariables(filter = ''): Promise<ServerVariable[]> {
+    const params = filter ? new HttpParams().set('filter', filter) : undefined;
+    const res = await firstValueFrom(
+      this.http.get<{ variables: ServerVariable[] }>('/api/v1/admin/variables', {
+        params,
+      })
+    );
+    return res.variables ?? [];
+  }
+
+  async setGlobalVariable(
+    name: string,
+    value: string,
+    preview = false
+  ): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.patch<DDLResult>(`/api/v1/admin/variables/${enc(name)}`, {
+        value,
+        preview,
+      })
+    );
+  }
+
+  async listUsers(): Promise<UserAccount[]> {
+    const res = await firstValueFrom(
+      this.http.get<{ users: UserAccount[] }>('/api/v1/admin/users')
+    );
+    return res.users ?? [];
+  }
+
+  async showUserGrants(user: string, host: string): Promise<string[]> {
+    const params = new HttpParams().set('user', user).set('host', host);
+    const res = await firstValueFrom(
+      this.http.get<{ grants: string[] }>('/api/v1/admin/users/grants', {
+        params,
+      })
+    );
+    return res.grants ?? [];
+  }
+
+  async createUser(req: CreateUserRequest): Promise<DDLResult> {
+    return firstValueFrom(this.http.post<DDLResult>('/api/v1/admin/users', req));
+  }
+
+  async dropUser(
+    user: string,
+    host: string,
+    preview = false
+  ): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.delete<DDLResult>('/api/v1/admin/users', {
+        body: { user, host, preview },
+      })
+    );
+  }
+
+  async changePrivileges(req: PrivilegeChangeRequest): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.post<DDLResult>('/api/v1/admin/users/privileges', req)
+    );
   }
 
   buildExportUrl(opts: {

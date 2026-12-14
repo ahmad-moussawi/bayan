@@ -4,7 +4,7 @@ import { ProgrammableKind } from '../models/database.model';
 export interface WorkspaceTab {
   id: string;
   title: string;
-  kind: 'overview' | 'table' | 'sql' | 'create-table' | 'programmable' | 'transfer';
+  kind: 'overview' | 'table' | 'sql' | 'create-table' | 'programmable' | 'transfer' | 'admin';
   closable: boolean;
   database?: string;
   table?: string;
@@ -118,6 +118,22 @@ export class WorkspaceService {
           closable: true,
           database,
           table,
+        },
+      ]);
+    }
+    this.activeTabId.set(id);
+  }
+
+  openAdminTab(): void {
+    const id = 'admin';
+    if (!this.tabs().some((t) => t.id === id)) {
+      this.tabs.update((list) => [
+        ...list,
+        {
+          id,
+          title: 'Server Admin',
+          kind: 'admin',
+          closable: true,
         },
       ]);
     }

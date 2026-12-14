@@ -39,3 +39,16 @@ servers:
     database: woodb_dev
     tls: preferred
     read_only: false
+
+  # - id: prod-bastion
+  #   name: Private Production Replica (via SSH)
+  #   engine: mysql
+  #   host: 10.0.1.25
+  #   port: 3306
+  #   tls: preferred
+  #   read_only: true
+  #   ssh:
+  #     host: bastion.example.com
+  #     port: 22
+  #     user: deploy
+  #     host_key_fingerprint: SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

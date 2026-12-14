@@ -1,0 +1,66 @@
+version: 2
+
+project_name: woodb
+
+before:
+  hooks:
+    - make build-frontend
+
+builds:
+  - id: woodb
+    dir: backend
+    main: ./cmd/woodb
+    binary: woodb
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X woodb/internal/version.Version={{.Version}}
+      - -X woodb/internal/version.Commit={{.ShortCommit}}
+      - -X woodb/internal/version.BuildDate={{.Date}}
+    goos:
+      - linux
+      - windows
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - woodb.example.yaml
+      - deploy/**/*
+
+checksum:
+  name_template: checksums.txt
+
+nfpms:
+  - id: packages
+    package_name: woodb
+    homepage: https://github.com/woodb/woodb
+    description: Modern single-binary phpMyAdmin alternative built with Go and Angular
+    maintainer: WooDB Contributors
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/local/bin
+    contents:
+      - src: deploy/systemd/woodb.service
+        dst: /lib/systemd/system/woodb.service
+      - src: woodb.example.yaml
+        dst: /etc/woodb/woodb.yaml
+        type: config|noreplace

@@ -187,6 +187,40 @@ func (f *fakeConn) GlobalSearch(_ context.Context, query string, _ int) ([]db.Se
 		{Kind: "table", Database: "woodb_dev", Table: "users", Name: "users", Detail: "InnoDB"},
 	}, nil
 }
+func (f *fakeConn) ListUsers(context.Context) ([]db.UserAccount, error) {
+	return []db.UserAccount{{User: "root", Host: "localhost", Plugin: "caching_sha2_password"}}, nil
+}
+func (f *fakeConn) ShowUserGrants(_ context.Context, user, host string) ([]string, error) {
+	return []string{"GRANT ALL PRIVILEGES ON *.* TO '" + user + "'@'" + host + "'"}, nil
+}
+func (f *fakeConn) CreateUser(_ context.Context, req db.CreateUserRequest) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: "CREATE USER '" + req.User + "'@'" + req.Host + "' IDENTIFIED BY '***'", Executed: !req.Preview}, nil
+}
+func (f *fakeConn) DropUser(_ context.Context, user, host string, preview bool) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: "DROP USER '" + user + "'@'" + host + "'", Executed: !preview}, nil
+}
+func (f *fakeConn) ChangePrivileges(_ context.Context, req db.PrivilegeChangeRequest) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: req.Action + " ON " + req.Database, Executed: !req.Preview}, nil
+}
+func (f *fakeConn) ListProcesses(context.Context) ([]db.ProcessInfo, error) {
+	return []db.ProcessInfo{{ID: 12, User: "root", Host: "127.0.0.1:51234", Command: "Sleep", Time: 3}}, nil
+}
+func (f *fakeConn) KillProcess(context.Context, uint64, bool) error { return nil }
+func (f *fakeConn) ServerStatus(context.Context) (*db.ServerStatus, error) {
+	return &db.ServerStatus{
+		Metrics:          map[string]string{"Uptime": "3600", "Threads_connected": "2"},
+		UptimeSec:        3600,
+		ThreadsConnected: 2,
+		ThreadsRunning:   1,
+		Questions:        450,
+	}, nil
+}
+func (f *fakeConn) ListVariables(context.Context, string) ([]db.ServerVariable, error) {
+	return []db.ServerVariable{{Name: "max_connections", Value: "151"}}, nil
+}
+func (f *fakeConn) SetGlobalVariable(_ context.Context, name, value string, preview bool) (*db.DDLResult, error) {
+	return &db.DDLResult{SQL: "SET GLOBAL `" + name + "` = " + value, Executed: !preview}, nil
+}
 
 func TestPhase1EndToEndHandlers(t *testing.T) {
 	fc := &fakeConn{}
@@ -556,5 +590,69 @@ func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), `"users"`) {
 			t.Errorf("expected users in search results: %s", rec.Body.String())
 		}
+	}
+}
+
+func TestPhase4AdminHandlers(t *testing.T) {
+	fc := &fakeConn{}
+	db.Register("mysql", &fakeDriver{conn: fc})
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeLocal
+
+	sessions := session.NewManager(time.Minute, time.Minute)
+	defer sessions.CloseAll()
+
+	h := NewHandler(&cfg, sessions, testLogger())
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"engine":"mysql","host":"127.0.0.1","username":"root"}`))
+	loginReq.Host = "127.0.0.1:8080"
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	var authResp authResponse
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &authResp)
+	cookie := loginRec.Result().Cookies()[0]
+
+	doReq := func(method, target, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
+		req.Host = "127.0.0.1:8080"
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set(csrfHeaderName, authResp.CSRFToken)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := doReq(http.MethodGet, "/api/v1/admin/status", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/status = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/admin/processes", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/processes = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/admin/processes/12/kill", `{"queryOnly":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /admin/processes/12/kill = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/admin/variables?filter=max", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/variables = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPatch, "/api/v1/admin/variables/max_connections", `{"value":"300"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /admin/variables = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/admin/users", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/users = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/admin/users/grants?user=root&host=localhost", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/users/grants = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/admin/users", `{"user":"dev","host":"%","password":"pw"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /admin/users = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/admin/users/privileges", `{"action":"grant","user":"dev","host":"%","privileges":["SELECT"],"database":"*","table":"*"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /admin/users/privileges = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/admin/users", `{"user":"dev","host":"%"}`); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /admin/users = %d", rec.Code)
 	}
 }

@@ -250,3 +250,55 @@ export interface SavedSnippet {
   sql: string;
   createdAt: string;
 }
+
+export interface UserAccount {
+  user: string;
+  host: string;
+  plugin?: string;
+  locked?: boolean;
+}
+
+export interface CreateUserRequest {
+  user: string;
+  host: string;
+  password: string;
+  preview?: boolean;
+}
+
+export interface PrivilegeChangeRequest {
+  action: 'grant' | 'revoke';
+  user: string;
+  host: string;
+  privileges: string[];
+  database: string;
+  table: string;
+  withGrantOption?: boolean;
+  preview?: boolean;
+}
+
+export interface ProcessInfo {
+  id: number;
+  user: string;
+  host: string;
+  database?: string;
+  command: string;
+  time: number;
+  state?: string;
+  info?: string;
+}
+
+export interface ServerStatus {
+  metrics: Record<string, string>;
+  uptimeSec: number;
+  threadsConnected: number;
+  threadsRunning: number;
+  questions: number;
+  slowQueries: number;
+  bytesReceived: number;
+  bytesSent: number;
+}
+
+export interface ServerVariable {
+  name: string;
+  value: string;
+}

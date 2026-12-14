@@ -20,6 +20,17 @@ export interface SessionInfo {
   serverVersion: string;
 }
 
+export interface SSHLoginConfig {
+  enabled: boolean;
+  host?: string;
+  port?: number;
+  user?: string;
+  password?: string;
+  privateKey?: string;
+  passphrase?: string;
+  hostKeyFingerprint?: string;
+}
+
 export interface LoginRequest {
   serverId?: string;
   engine?: string;
@@ -31,6 +42,7 @@ export interface LoginRequest {
   database?: string;
   tls?: string;
   readOnly?: boolean;
+  ssh?: SSHLoginConfig;
 }
 
 export interface AuthResponse {

@@ -7,6 +7,8 @@ import (
 	"io"
 	"sort"
 	"sync"
+
+	sshtunnel "woodb/internal/db/ssh"
 )
 
 const (
@@ -33,15 +35,16 @@ type Capabilities struct {
 
 // ConnectionConfig carries parameters required to establish a DB session.
 type ConnectionConfig struct {
-	Engine   string `json:"engine"`
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Socket   string `json:"socket"`
-	Username string `json:"username"`
-	Password string `json:"-"`
-	Database string `json:"database"`
-	TLS      string `json:"tls"`
-	ReadOnly bool   `json:"readOnly"`
+	Engine   string            `json:"engine"`
+	Host     string            `json:"host"`
+	Port     int               `json:"port"`
+	Socket   string            `json:"socket"`
+	Username string            `json:"username"`
+	Password string            `json:"-"`
+	Database string            `json:"database"`
+	TLS      string            `json:"tls"`
+	ReadOnly bool              `json:"readOnly"`
+	SSH      *sshtunnel.Config `json:"ssh,omitempty"`
 }
 
 // DatabaseInfo represents a logical database/catalog.
@@ -261,6 +264,64 @@ type SearchResult struct {
 	Detail   string `json:"detail,omitempty"`
 }
 
+// UserAccount represents a database user account.
+type UserAccount struct {
+	User   string `json:"user"`
+	Host   string `json:"host"`
+	Plugin string `json:"plugin,omitempty"`
+	Locked bool   `json:"locked,omitempty"`
+}
+
+// CreateUserRequest defines parameters for creating a database user.
+type CreateUserRequest struct {
+	User     string `json:"user"`
+	Host     string `json:"host"`
+	Password string `json:"-"`
+	Preview  bool   `json:"preview,omitempty"`
+}
+
+// PrivilegeChangeRequest defines a GRANT or REVOKE operation.
+type PrivilegeChangeRequest struct {
+	Action          string   `json:"action"` // grant | revoke
+	User            string   `json:"user"`
+	Host            string   `json:"host"`
+	Privileges      []string `json:"privileges"`
+	Database        string   `json:"database"` // "*" or specific DB
+	Table           string   `json:"table"`    // "*" or specific table
+	WithGrantOption bool     `json:"withGrantOption,omitempty"`
+	Preview         bool     `json:"preview,omitempty"`
+}
+
+// ProcessInfo describes an active server connection/thread.
+type ProcessInfo struct {
+	ID       uint64 `json:"id"`
+	User     string `json:"user"`
+	Host     string `json:"host"`
+	Database string `json:"database,omitempty"`
+	Command  string `json:"command"`
+	Time     int64  `json:"time"`
+	State    string `json:"state,omitempty"`
+	Info     string `json:"info,omitempty"`
+}
+
+// ServerStatus summarizes live database server metrics.
+type ServerStatus struct {
+	Metrics          map[string]string `json:"metrics"`
+	UptimeSec        int64             `json:"uptimeSec"`
+	ThreadsConnected int64             `json:"threadsConnected"`
+	ThreadsRunning   int64             `json:"threadsRunning"`
+	Questions        int64             `json:"questions"`
+	SlowQueries      int64             `json:"slowQueries"`
+	BytesReceived    int64             `json:"bytesReceived"`
+	BytesSent        int64             `json:"bytesSent"`
+}
+
+// ServerVariable describes a global server configuration variable.
+type ServerVariable struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 // RowFilter defines a single WHERE condition on a column.
 type RowFilter struct {
 	Column   string `json:"column"`
@@ -368,6 +429,16 @@ type Conn interface {
 	ImportCSV(ctx context.Context, database, table string, r io.Reader, totalBytes int64, hasHeader bool, onProgress func(ImportProgress)) error
 	ExplainQuery(ctx context.Context, database, sqlText string) (*ExplainResult, error)
 	GlobalSearch(ctx context.Context, query string, limit int) ([]SearchResult, error)
+	ListUsers(ctx context.Context) ([]UserAccount, error)
+	ShowUserGrants(ctx context.Context, user, host string) ([]string, error)
+	CreateUser(ctx context.Context, req CreateUserRequest) (*DDLResult, error)
+	DropUser(ctx context.Context, user, host string, preview bool) (*DDLResult, error)
+	ChangePrivileges(ctx context.Context, req PrivilegeChangeRequest) (*DDLResult, error)
+	ListProcesses(ctx context.Context) ([]ProcessInfo, error)
+	KillProcess(ctx context.Context, id uint64, queryOnly bool) error
+	ServerStatus(ctx context.Context) (*ServerStatus, error)
+	ListVariables(ctx context.Context, filter string) ([]ServerVariable, error)
+	SetGlobalVariable(ctx context.Context, name, value string, preview bool) (*DDLResult, error)
 	QuoteIdentifier(ident string) string
 }
 

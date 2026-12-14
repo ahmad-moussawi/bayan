@@ -1,0 +1,26 @@
+[Unit]
+Description=WooDB Web Database Administration Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=woodb
+Group=woodb
+ExecStart=/usr/local/bin/woodb --mode=server --config=/etc/woodb/woodb.yaml
+Restart=on-failure
+RestartSec=5s
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/woodb
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target

@@ -23,18 +23,27 @@ const (
 
 var validServerEngines = []string{"mysql", "mariadb"}
 
+// SSHPreset describes optional pre-configured SSH bastion target details.
+type SSHPreset struct {
+	Host               string `yaml:"host" json:"host"`
+	Port               int    `yaml:"port,omitempty" json:"port,omitempty"`
+	User               string `yaml:"user,omitempty" json:"user,omitempty"`
+	HostKeyFingerprint string `yaml:"host_key_fingerprint,omitempty" json:"hostKeyFingerprint,omitempty"`
+}
+
 // ServerPreset describes a pre-configured database target exposed to the UI.
 // Credentials are never stored in or serialized from ServerPreset.
 type ServerPreset struct {
-	ID       string `yaml:"id" json:"id"`
-	Name     string `yaml:"name" json:"name"`
-	Engine   string `yaml:"engine" json:"engine"`
-	Host     string `yaml:"host,omitempty" json:"host,omitempty"`
-	Port     int    `yaml:"port,omitempty" json:"port,omitempty"`
-	Socket   string `yaml:"socket,omitempty" json:"socket,omitempty"`
-	Database string `yaml:"database,omitempty" json:"database,omitempty"`
-	TLS      string `yaml:"tls,omitempty" json:"tls,omitempty"`
-	ReadOnly bool   `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
+	ID       string     `yaml:"id" json:"id"`
+	Name     string     `yaml:"name" json:"name"`
+	Engine   string     `yaml:"engine" json:"engine"`
+	Host     string     `yaml:"host,omitempty" json:"host,omitempty"`
+	Port     int        `yaml:"port,omitempty" json:"port,omitempty"`
+	Socket   string     `yaml:"socket,omitempty" json:"socket,omitempty"`
+	Database string     `yaml:"database,omitempty" json:"database,omitempty"`
+	TLS      string     `yaml:"tls,omitempty" json:"tls,omitempty"`
+	ReadOnly bool       `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
+	SSH      *SSHPreset `yaml:"ssh,omitempty" json:"ssh,omitempty"`
 }
 
 // Config holds runtime configuration for WooDB.

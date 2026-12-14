@@ -1,3 +1,10 @@
+export interface SSHPreset {
+  host: string;
+  port?: number;
+  user?: string;
+  hostKeyFingerprint?: string;
+}
+
 export interface ServerPreset {
   id: string;
   name: string;
@@ -8,6 +15,7 @@ export interface ServerPreset {
   database?: string;
   tls?: string;
   readOnly?: boolean;
+  ssh?: SSHPreset;
 }
 
 export interface AppConfig {
