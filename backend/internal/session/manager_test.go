@@ -189,12 +189,13 @@ func TestManagerQueryCancellation(t *testing.T) {
 	}
 }
 
-func TestMultiSessionPerClient(t *testing.T) {
+func TestManagerPublicIDAndGlobalCap(t *testing.T) {
 	mgr := NewManager(time.Minute, time.Minute)
 	defer mgr.CloseAll()
+	mgr.SetMaxSessions(2)
 
 	c1 := &stubConn{}
-	s1, err := mgr.CreateForClient("client-a", Meta{ConnectionID: "conn-1", Label: "Conn 1", Engine: "mysql", Username: "root"}, c1)
+	s1, err := mgr.Create(Meta{ConnectionID: "conn-1", Label: "Conn 1", Engine: "mysql", Username: "root"}, c1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,91 +204,33 @@ func TestMultiSessionPerClient(t *testing.T) {
 	}
 
 	c2 := &stubConn{}
-	s2, err := mgr.CreateForClient("client-a", Meta{ConnectionID: "conn-2", Label: "Conn 2", Engine: "mysql", Username: "root"}, c2)
+	s2, err := mgr.Create(Meta{ConnectionID: "conn-2", Label: "Conn 2", Engine: "mysql", Username: "root"}, c2)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	cOther := &stubConn{}
-	sOther, err := mgr.CreateForClient("client-b", Meta{ConnectionID: "conn-1", Label: "Other", Engine: "mysql", Username: "root"}, cOther)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// ListByClient preserves creation order and isolates across clients.
-	listA := mgr.ListByClient("client-a")
-	if len(listA) != 2 || listA[0].PublicID != s1.PublicID || listA[1].PublicID != s2.PublicID {
-		t.Fatalf("ListByClient(client-a) = %+v, want [s1, s2]", listA)
-	}
-	if got := mgr.ListByClient("client-b"); len(got) != 1 || got[0].PublicID != sOther.PublicID {
-		t.Fatalf("ListByClient(client-b) = %+v, want [sOther]", got)
-	}
-
-	// Replacing the same ConnectionID closes the previous connection for that client only.
-	c1New := &stubConn{}
-	s1New, err := mgr.CreateForClient("client-a", Meta{ConnectionID: "conn-1", Label: "Conn 1 Reopened", Engine: "mysql", Username: "root"}, c1New)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !c1.closed.Load() {
-		t.Error("expected replaced connection c1 to be closed")
-	}
-	if cOther.closed.Load() {
-		t.Error("did not expect other client's connection to close")
-	}
-
-	// Cross-client GetByPublicID is denied.
-	if _, ok := mgr.GetByPublicID("client-b", s1New.PublicID); ok {
-		t.Error("expected GetByPublicID across clients to fail")
-	}
-	if got, ok := mgr.GetByPublicID("client-a", s2.PublicID); !ok || got.ID != s2.ID {
-		t.Fatalf("GetByPublicID(client-a, s2) = (%v, %v), want s2", got, ok)
-	}
-
-	// Eviction when exceeding MaxSessionsPerClient.
-	for i := 0; i < MaxSessionsPerClient; i++ {
-		c := &stubConn{}
-		if _, err := mgr.CreateForClient("client-a", Meta{Label: "Extra", Engine: "mysql", Username: "root"}, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := len(mgr.ListByClient("client-a")); got != MaxSessionsPerClient {
-		t.Fatalf("client-a session count = %d, want MaxSessionsPerClient (%d)", got, MaxSessionsPerClient)
-	}
-
-	// DeleteByClient closes every session for client-a without touching client-b.
-	if closed := mgr.DeleteByClient("client-a"); closed != MaxSessionsPerClient {
-		t.Fatalf("DeleteByClient closed %d sessions, want %d", closed, MaxSessionsPerClient)
-	}
-	if len(mgr.ListByClient("client-a")) != 0 {
-		t.Fatal("expected 0 remaining sessions for client-a")
-	}
-	if cOther.closed.Load() {
-		t.Fatal("did not expect client-b session to be closed")
-	}
-}
-
-func TestMultiSessionSiblingKeepAlive(t *testing.T) {
-	mgr := NewManager(80*time.Millisecond, time.Minute)
-	defer mgr.CloseAll()
-
-	c1 := &stubConn{}
-	s1, err := mgr.CreateForClient("client-a", Meta{ConnectionID: "conn-1", Label: "Conn 1", Engine: "mysql", Username: "root"}, c1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c2 := &stubConn{}
-	s2, err := mgr.CreateForClient("client-a", Meta{ConnectionID: "conn-2", Label: "Conn 2", Engine: "mysql", Username: "root"}, c2)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	time.Sleep(50 * time.Millisecond)
-	if _, ok := mgr.Get(s2.ID); !ok {
-		t.Fatal("expected s2 to still be alive")
-	}
-	time.Sleep(50 * time.Millisecond)
+	// Touch s1 so s2 becomes the least-recently-used session.
+	time.Sleep(5 * time.Millisecond)
 	if _, ok := mgr.Get(s1.ID); !ok {
-		t.Fatal("expected sibling s1 LastUsedAt to be refreshed by s2 usage")
+		t.Fatal("expected s1 to be active")
+	}
+
+	c3 := &stubConn{}
+	s3, err := mgr.Create(Meta{ConnectionID: "conn-3", Label: "Conn 3", Engine: "mysql", Username: "root"}, c3)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !c2.closed.Load() {
+		t.Error("expected oldest session c2 to be evicted and closed when exceeding maxSessions")
+	}
+	if c1.closed.Load() || c3.closed.Load() {
+		t.Error("did not expect s1 or newly created s3 to be evicted")
+	}
+	if _, ok := mgr.Get(s2.ID); ok {
+		t.Error("expected evicted session s2 to be removed")
+	}
+	if _, ok := mgr.Get(s3.ID); !ok {
+		t.Error("expected s3 to remain active")
 	}
 }

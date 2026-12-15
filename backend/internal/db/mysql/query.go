@@ -22,6 +22,14 @@ func (c *Conn) ExecuteQuery(ctx context.Context, req db.ExecuteQueryRequest, onC
 		return nil, fmt.Errorf("%w: sql must not be empty", db.ErrInvalidInput)
 	}
 
+	if req.ReadOnly {
+		for idx, stmt := range statements {
+			if !isReadOnlyStatement(stmt) {
+				return nil, fmt.Errorf("%w: statement %d is not permitted in read-only mode", db.ErrReadOnly, idx+1)
+			}
+		}
+	}
+
 	maxRows := req.MaxRows
 	if maxRows <= 0 {
 		maxRows = defaultQueryMaxRows
@@ -149,6 +157,107 @@ func expectsRows(stmt string) bool {
 	default:
 		return false
 	}
+}
+
+func isReadOnlyStatement(stmt string) bool {
+	tokens, hasExecComment := scanUnquotedTokens(stmt)
+	if hasExecComment || len(tokens) == 0 {
+		return false
+	}
+
+	kw := tokens[0]
+	switch kw {
+	case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "WITH", "TABLE", "VALUES", "CHECK":
+	default:
+		return false
+	}
+
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "INTO" && i+1 < len(tokens) && (tokens[i+1] == "OUTFILE" || tokens[i+1] == "DUMPFILE") {
+			return false
+		}
+		if (kw == "WITH" || ((kw == "EXPLAIN" || kw == "DESCRIBE" || kw == "DESC") && i > 0)) && isWriteKeyword(tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func isWriteKeyword(tok string) bool {
+	switch tok {
+	case "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+		"RENAME", "CALL", "DO", "SET", "GRANT", "REVOKE", "LOCK", "UNLOCK", "LOAD", "HANDLER":
+		return true
+	default:
+		return false
+	}
+}
+
+func scanUnquotedTokens(stmt string) ([]string, bool) {
+	var tokens []string
+	n := len(stmt)
+	i := 0
+	for i < n {
+		ch := stmt[i]
+		if unicode.IsSpace(rune(ch)) || ch == '(' || ch == ')' || ch == ',' || ch == ';' {
+			i++
+			continue
+		}
+		if ch == '#' {
+			for i < n && stmt[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if ch == '-' && i+1 < n && stmt[i+1] == '-' && (i+2 == n || unicode.IsSpace(rune(stmt[i+2]))) {
+			for i < n && stmt[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if ch == '/' && i+1 < n && stmt[i+1] == '*' {
+			if i+2 < n && stmt[i+2] == '!' {
+				return nil, true
+			}
+			end := strings.Index(stmt[i+2:], "*/")
+			if end == -1 {
+				return nil, false
+			}
+			i += 2 + end + 2
+			continue
+		}
+		if ch == '\'' || ch == '"' || ch == '`' {
+			quote := ch
+			i++
+			for i < n {
+				if stmt[i] == '\\' && quote != '`' && i+1 < n {
+					i += 2
+					continue
+				}
+				if stmt[i] == quote {
+					if i+1 < n && stmt[i+1] == quote {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if unicode.IsLetter(rune(ch)) || ch == '_' {
+			start := i
+			for i < n && (unicode.IsLetter(rune(stmt[i])) || unicode.IsDigit(rune(stmt[i])) || stmt[i] == '_') {
+				i++
+			}
+			tokens = append(tokens, strings.ToUpper(stmt[start:i]))
+			continue
+		}
+		i++
+	}
+	return tokens, false
 }
 
 func firstKeyword(stmt string) string {

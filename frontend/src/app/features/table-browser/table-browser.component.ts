@@ -1365,8 +1365,11 @@ export class TableBrowserComponent {
     return (p.page - 1) * p.pageSize + p.rows.length;
   });
 
+  private destroyed = false;
+
   constructor() {
     this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
       this.removeResizeListeners?.();
       if (this.flashTimer) {
         clearTimeout(this.flashTimer);
@@ -2369,6 +2372,9 @@ export class TableBrowserComponent {
 
     try {
       for (const [rowIdx, rowEdits] of byRow.entries()) {
+        if (this.destroyed) {
+          return false;
+        }
         const changes: Record<string, string | null> = {};
         for (const e of rowEdits) {
           changes[e.columnName] = e.newValue;
@@ -2380,6 +2386,9 @@ export class TableBrowserComponent {
             this.buildRowKey(rowIdx),
             changes
           );
+          if (this.destroyed) {
+            return false;
+          }
           for (const e of rowEdits) {
             const key = `${e.rowIndex}:${e.colIndex}`;
             delete remaining[key];
@@ -2387,10 +2396,17 @@ export class TableBrowserComponent {
             flashedKeys.push(key);
           }
         } catch (err: unknown) {
+          if (this.destroyed) {
+            return false;
+          }
           if (!firstError) {
             firstError = extractApiError(err, 'Failed to commit changes');
           }
         }
+      }
+
+      if (this.destroyed) {
+        return false;
       }
 
       if (committedUpdates.length > 0) {

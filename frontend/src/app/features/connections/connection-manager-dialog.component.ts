@@ -154,7 +154,6 @@ import {
                     @for (conn of filteredSaved(); track conn.id) {
                       @let selected = mode() === 'saved' && editingId() === conn.id;
                       @let active = authService.connected() && connectionStore.activeConnectionId() === conn.id;
-                      @let live = !active && isLiveConnection(conn.id);
                       <div
                         (click)="selectSaved(conn)"
                         [class.border-[var(--accent)]]="selected"
@@ -173,10 +172,6 @@ import {
                               @if (active) {
                                 <span class="shrink-0 rounded bg-emerald-500/15 px-1 py-0.2 text-[9px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
                                   Active
-                                </span>
-                              } @else if (live) {
-                                <span class="shrink-0 rounded bg-sky-500/15 px-1 py-0.2 text-[9px] font-bold uppercase text-sky-700 dark:text-sky-300">
-                                  Live
                                 </span>
                               }
                               @if (conn.ssh?.enabled) {
@@ -822,10 +817,6 @@ export class ConnectionManagerDialogComponent {
 
   colorClass(color: ConnectionColor): string {
     return CONNECTION_COLOR_CLASSES[color] ?? CONNECTION_COLOR_CLASSES.blue;
-  }
-
-  isLiveConnection(connectionId: string): boolean {
-    return this.authService.sessions().some((s) => s.connectionId === connectionId);
   }
 
   private emptyForm() {

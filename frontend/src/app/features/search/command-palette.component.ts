@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   HostListener,
   computed,
@@ -11,6 +12,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { LucideSearch } from '@lucide/angular';
 import { ProgrammableKind, SearchResult } from '../../core/models/database.model';
+import { AuthService } from '../../core/services/auth.service';
 import { ConnectionStoreService } from '../../core/services/connection-store.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
@@ -88,10 +90,21 @@ interface PaletteItem {
 })
 export class CommandPaletteComponent {
   private readonly api = inject(DbApiService);
+  private readonly authService = inject(AuthService, { optional: true });
   private readonly connectionStore = inject(ConnectionStoreService);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly schemaStore = inject(SchemaStoreService);
   private readonly workspace = inject(WorkspaceService);
   private readonly themeService = inject(ThemeService);
+
+  private destroyed = false;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.onClosed();
+    });
+  }
 
   private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('paletteDialog');
   private readonly inputRef = viewChild<ElementRef<HTMLInputElement>>('searchInput');
@@ -224,15 +237,24 @@ export class CommandPaletteComponent {
   }
 
   private async fetchSearch(q: string): Promise<void> {
+    const startSessionId = this.authService?.session()?.id ?? null;
     try {
       const results = await this.api.globalSearch(q, this.schemaStore.openedDatabases());
-      if (this.query().trim() === q) {
+      if (
+        !this.destroyed &&
+        (this.authService?.session()?.id ?? null) === startSessionId &&
+        this.query().trim() === q
+      ) {
         this.remoteResults.set(results);
       }
     } catch {
-      this.remoteResults.set([]);
+      if (!this.destroyed && (this.authService?.session()?.id ?? null) === startSessionId) {
+        this.remoteResults.set([]);
+      }
     } finally {
-      this.searching.set(false);
+      if (!this.destroyed) {
+        this.searching.set(false);
+      }
     }
   }
 

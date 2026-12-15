@@ -159,11 +159,6 @@ import { MenuBarComponent } from './menu-bar.component';
                   <span>RO</span>
                 </span>
               }
-              @if (authService.sessions().length > 1) {
-                <span class="rounded bg-[var(--accent)]/15 px-1 py-0.2 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                  {{ authService.sessions().length }} live
-                </span>
-              }
               <svg lucideChevronDown [size]="12" class="shrink-0 text-[var(--text-muted)]"></svg>
             </button>
 
@@ -221,7 +216,7 @@ import { MenuBarComponent } from './menu-bar.component';
                       name="connSwitcherSearch"
                       type="text"
                       placeholder="Switch connection..."
-                      aria-label="Filter active and saved connections"
+                      aria-label="Filter saved connections"
                       class="w-full bg-transparent text-xs outline-none placeholder:text-[var(--text-muted)]"
                     />
                     <kbd class="shrink-0 rounded border border-[var(--border-subtle)] px-1 font-mono text-[9px] text-[var(--text-muted)]">
@@ -257,132 +252,67 @@ import { MenuBarComponent } from './menu-bar.component';
                   </div>
                 }
 
-                <!-- Active & Saved Connections List -->
-                <div class="max-h-64 overflow-y-auto">
-                  @if (filteredActiveSessions().length > 0) {
-                    <div class="p-1">
-                      <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Active Connections ({{ authService.sessions().length }})
-                      </div>
-                      <div class="space-y-0.5">
-                        @for (liveSess of filteredActiveSessions(); track liveSess.id; let idx = $index) {
-                          @let isCurrent = liveSess.id === sess.id;
-                          @let isHighlighted = highlightedConnIdx() === idx;
-                          @let dbCount = sessionOpenedDbCount(liveSess);
-                          <div
-                            (click)="activateLiveSession(liveSess.id)"
-                            (mouseenter)="highlightedConnIdx.set(idx)"
-                            [class.bg-[var(--bg-elevated)]]="isCurrent || isHighlighted"
-                            class="group flex cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 hover:bg-[var(--bg-elevated)]"
-                          >
-                            <div class="flex min-w-0 items-center gap-2">
-                              <span
-                                [class]="'h-2 w-2 shrink-0 rounded-full ' + connColorClass(sessionColor(liveSess))"
-                              ></span>
-                              <div class="min-w-0">
-                                <div class="flex items-center gap-1.5">
-                                  <span class="truncate font-medium">{{ liveSess.label }}</span>
-                                  @if (liveSess.sshEnabled) {
-                                    <span class="shrink-0 rounded bg-[var(--bg-app)] px-1 py-0.2 font-mono text-[9px] text-[var(--text-muted)]">
-                                      SSH
-                                    </span>
-                                  }
-                                </div>
-                                <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                                  {{ liveSess.username }}&#64;{{ connHostLabel(liveSess) }}
-                                </div>
+                <!-- Saved Connections List -->
+                <div class="max-h-64 overflow-y-auto p-1">
+                  <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Switch Connection ({{ filteredSavedConnections().length }})
+                  </div>
+                  @if (filteredSavedConnections().length > 0) {
+                    <div class="space-y-0.5">
+                      @for (conn of filteredSavedConnections(); track conn.id; let idx = $index) {
+                        @let isCurrent = connectionStore.activeConnectionId() === conn.id;
+                        @let isHighlighted = highlightedConnIdx() === idx;
+                        @let dbCount = savedOpenedDbCount(conn);
+                        @let busy = switchingConnectionId() === conn.id;
+                        <button
+                          type="button"
+                          (click)="switchConnection(conn)"
+                          (mouseenter)="highlightedConnIdx.set(idx)"
+                          [disabled]="authService.loggingIn()"
+                          [class.bg-[var(--bg-elevated)]]="isCurrent || isHighlighted"
+                          class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-60"
+                        >
+                          <div class="flex min-w-0 items-center gap-2">
+                            <span [class]="'h-2 w-2 shrink-0 rounded-full ' + connColorClass(conn.color)"></span>
+                            <div class="min-w-0">
+                              <div class="flex items-center gap-1.5">
+                                <span class="truncate font-medium">{{ conn.name }}</span>
+                                @if (conn.ssh?.enabled) {
+                                  <span class="shrink-0 rounded bg-[var(--bg-app)] px-1 py-0.2 font-mono text-[9px] text-[var(--text-muted)]">
+                                    SSH
+                                  </span>
+                                }
                               </div>
-                            </div>
-                            <div class="flex shrink-0 items-center gap-1">
-                              @if (dbCount > 0) {
-                                <span
-                                  [title]="dbCount + ' opened database(s)'"
-                                  class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1 py-0.2 font-mono text-[9px] text-[var(--text-muted)]"
-                                >
-                                  {{ dbCount }} DB
-                                </span>
-                              }
-                              @if (isCurrent) {
-                                <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-emerald-700 dark:text-emerald-300">
-                                  Active
-                                </span>
-                              }
-                              <button
-                                type="button"
-                                (click)="disconnectLiveSession($event, liveSess)"
-                                [attr.aria-label]="'Disconnect ' + liveSess.label"
-                                title="Disconnect this connection"
-                                class="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] opacity-70 hover:bg-red-500/15 hover:text-red-600 group-hover:opacity-100 dark:hover:text-red-400"
-                              >
-                                <svg lucideX [size]="11"></svg>
-                              </button>
+                              <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                                {{ conn.username }}&#64;{{ savedHostLabel(conn) }}
+                              </div>
                             </div>
                           </div>
-                        }
-                      </div>
-                    </div>
-                  }
-
-                  @if (availableSavedConnections().length > 0) {
-                    <div
-                      [class.border-t]="filteredActiveSessions().length > 0"
-                      class="border-[var(--border-subtle)] p-1"
-                    >
-                      <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Saved Connections
-                      </div>
-                      <div class="space-y-0.5">
-                        @for (conn of availableSavedConnections(); track conn.id; let sIdx = $index) {
-                          @let combinedIdx = filteredActiveSessions().length + sIdx;
-                          @let isHighlighted = highlightedConnIdx() === combinedIdx;
-                          @let dbCount = savedOpenedDbCount(conn);
-                          @let busy = switchingConnectionId() === conn.id;
-                          <button
-                            type="button"
-                            (click)="switchConnection(conn)"
-                            (mouseenter)="highlightedConnIdx.set(combinedIdx)"
-                            [disabled]="busy"
-                            [class.bg-[var(--bg-elevated)]]="isHighlighted"
-                            class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-60"
-                          >
-                            <div class="flex min-w-0 items-center gap-2">
-                              <span [class]="'h-2 w-2 shrink-0 rounded-full ' + connColorClass(conn.color)"></span>
-                              <div class="min-w-0">
-                                <div class="flex items-center gap-1.5">
-                                  <span class="truncate font-medium">{{ conn.name }}</span>
-                                  @if (conn.ssh?.enabled) {
-                                    <span class="shrink-0 rounded bg-[var(--bg-app)] px-1 py-0.2 font-mono text-[9px] text-[var(--text-muted)]">
-                                      SSH
-                                    </span>
-                                  }
-                                </div>
-                                <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                                  {{ conn.username }}&#64;{{ savedHostLabel(conn) }}
-                                </div>
-                              </div>
-                            </div>
-                            <div class="flex shrink-0 items-center gap-1">
-                              @if (dbCount > 0) {
-                                <span
-                                  [title]="dbCount + ' saved opened database(s)'"
-                                  class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1 py-0.2 font-mono text-[9px] text-[var(--text-muted)]"
-                                >
-                                  {{ dbCount }} DB
-                                </span>
-                              }
+                          <div class="flex shrink-0 items-center gap-1">
+                            @if (dbCount > 0) {
+                              <span
+                                [title]="dbCount + ' saved opened database(s)'"
+                                class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1 py-0.2 font-mono text-[9px] text-[var(--text-muted)]"
+                              >
+                                {{ dbCount }} DB
+                              </span>
+                            }
+                            @if (isCurrent) {
+                              <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-emerald-700 dark:text-emerald-300">
+                                Active
+                              </span>
+                            } @else {
                               <span class="font-mono text-[10px] uppercase text-[var(--text-muted)]">
                                 {{ busy ? '...' : conn.engine }}
                               </span>
-                            </div>
-                          </button>
-                        }
-                      </div>
+                            }
+                          </div>
+                        </button>
+                      }
                     </div>
-                  }
-
-                  @if (filteredActiveSessions().length === 0 && availableSavedConnections().length === 0) {
-                    <div class="px-3 py-4 text-center text-[11px] text-[var(--text-muted)]">
-                      No matching connections.
+                  } @else {
+                    <div class="px-3 py-3 text-center text-[11px] text-[var(--text-muted)]">
+                      {{ connectionStore.connections().length === 0 ? 'No saved connections yet.' : 'No matching connections.' }}
                     </div>
                   }
                 </div>
@@ -432,24 +362,15 @@ import { MenuBarComponent } from './menu-bar.component';
                 </div>
 
                 <!-- Footer Disconnect -->
-                <div class="flex items-center gap-1 border-t border-[var(--border-subtle)] p-1">
+                <div class="border-t border-[var(--border-subtle)] p-1">
                   <button
                     type="button"
                     (click)="disconnect()"
-                    class="flex flex-1 items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                    class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
                   >
                     <svg lucideLogOut [size]="14"></svg>
                     <span>Disconnect</span>
                   </button>
-                  @if (authService.sessions().length > 1) {
-                    <button
-                      type="button"
-                      (click)="disconnectAll()"
-                      class="rounded-md px-2.5 py-1.5 text-[11px] font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
-                    >
-                      Disconnect All ({{ authService.sessions().length }})
-                    </button>
-                  }
                 </div>
               </div>
             </ng-template>
@@ -832,10 +753,9 @@ import { MenuBarComponent } from './menu-bar.component';
             </aside>
           }
           </div>
+          <app-database-dialogs />
+          <app-command-palette #palette />
         }
-
-        <app-database-dialogs />
-        <app-command-palette #palette />
       }
       <app-connection-manager-dialog />
     </div>
@@ -877,28 +797,9 @@ export class ShellComponent {
     return sess ? this.sessionColor(sess) : 'emerald';
   });
 
-  readonly filteredActiveSessions = computed(() => {
+  readonly filteredSavedConnections = computed(() => {
     const q = this.connSearch().trim().toLowerCase();
-    const list = this.authService.sessions();
-    if (!q) {
-      return list;
-    }
-    return list.filter((s) =>
-      `${s.label} ${s.username} ${s.host ?? ''} ${s.socket ?? ''} ${s.engine}`
-        .toLowerCase()
-        .includes(q)
-    );
-  });
-
-  readonly availableSavedConnections = computed(() => {
-    const q = this.connSearch().trim().toLowerCase();
-    const liveIds = new Set(
-      this.authService
-        .sessions()
-        .map((s) => s.connectionId)
-        .filter((id): id is string => !!id)
-    );
-    const list = this.connectionStore.connections().filter((c) => !liveIds.has(c.id));
+    const list = this.connectionStore.connections();
     if (!q) {
       return list;
     }
@@ -912,26 +813,26 @@ export class ShellComponent {
   constructor() {
     effect(() => {
       const sess = this.authService.session();
-      const liveList = this.authService.sessions();
+      const cfgLoading = this.configService.loading();
 
       untracked(() => {
-        const validIds = new Set(liveList.map((s) => s.id));
-        this.schemaStore.pruneSessions(validIds);
-        this.workspace.pruneSessions(validIds);
-
         if (!sess) {
           if (this.syncedSessionId() !== null) {
             this.syncedSessionId.set(null);
-            this.schemaStore.clearAllSessions();
-            this.workspace.clearAllSessions();
+            this.schemaStore.reset();
+            this.workspace.resetOnDisconnect();
             this.connectionStore.setActiveConnectionId(null);
           }
           return;
         }
 
+        if (cfgLoading) {
+          return;
+        }
+
         if (sess.id !== this.syncedSessionId()) {
+          this.workspace.resetOnDisconnect();
           this.connectionStore.setActiveConnectionId(sess.connectionId ?? null);
-          this.workspace.activateSession(sess.id);
           void this.schemaStore.activateSession(
             sess.id,
             sessionPersistenceKey(sess),
@@ -987,9 +888,8 @@ export class ShellComponent {
   }
 
   onConnFilterKeydown(event: KeyboardEvent): void {
-    const activeList = this.filteredActiveSessions();
-    const savedList = this.availableSavedConnections();
-    const total = activeList.length + savedList.length;
+    const savedList = this.filteredSavedConnections();
+    const total = savedList.length;
 
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -1007,17 +907,9 @@ export class ShellComponent {
       this.highlightedConnIdx.update((i) => (i - 1 + total) % total);
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      const idx = this.highlightedConnIdx();
-      if (idx < activeList.length) {
-        const target = activeList[idx];
-        if (target) {
-          void this.activateLiveSession(target.id);
-        }
-      } else {
-        const target = savedList[idx - activeList.length];
-        if (target) {
-          void this.switchConnection(target);
-        }
+      const target = savedList[this.highlightedConnIdx()];
+      if (target) {
+        void this.switchConnection(target);
       }
     }
   }
@@ -1050,12 +942,8 @@ export class ShellComponent {
     return `${conn.host || '127.0.0.1'}:${conn.port || 3306}`;
   }
 
-  sessionOpenedDbCount(sess: SessionInfo): number {
-    return this.schemaStore.getOpenedDatabaseCount(sess.id, sessionPersistenceKey(sess));
-  }
-
   savedOpenedDbCount(conn: SavedConnection): number {
-    return this.schemaStore.getOpenedDatabaseCount(null, savedConnectionPersistenceKey(conn.id));
+    return this.schemaStore.getOpenedDatabaseCount(savedConnectionPersistenceKey(conn.id));
   }
 
   openConnectionManager(targetId?: string): void {
@@ -1063,47 +951,15 @@ export class ShellComponent {
     this.connectionStore.requestOpenManager(targetId);
   }
 
-  async activateLiveSession(sessionId: string): Promise<void> {
-    if (this.authService.session()?.id === sessionId) {
-      this.closeConnMenu();
-      return;
-    }
-    this.switchError.set(null);
-    const ok = await this.authService.activateSession(sessionId);
-    if (ok) {
-      this.closeConnMenu();
-    } else {
-      this.switchError.set({
-        message: this.authService.error() || 'Failed to switch connection',
-      });
-    }
-  }
-
-  async disconnectLiveSession(event: MouseEvent, sess: SessionInfo): Promise<void> {
-    event.stopPropagation();
-    const ok = await this.authService.disconnectSession(sess.id);
-    if (ok) {
-      this.schemaStore.removeSession(sess.id);
-      this.workspace.removeSession(sess.id);
-      if (!this.authService.connected()) {
-        this.closeConnMenu();
-      }
-    } else {
-      this.switchError.set({
-        message: this.authService.error() || 'Failed to disconnect connection',
-      });
-    }
-  }
-
   async switchConnection(conn: SavedConnection): Promise<void> {
-    this.switchError.set(null);
-    const existingLive = this.authService
-      .sessions()
-      .find((s) => s.connectionId === conn.id);
-    if (existingLive) {
-      await this.activateLiveSession(existingLive.id);
+    if (this.authService.loggingIn()) {
       return;
     }
+    if (this.connectionStore.activeConnectionId() === conn.id && this.authService.connected()) {
+      this.closeConnMenu();
+      return;
+    }
+    this.switchError.set(null);
 
     const sshQuick =
       !conn.ssh?.enabled ||
@@ -1165,25 +1021,15 @@ export class ShellComponent {
   }
 
   async disconnect(): Promise<void> {
-    const activeId = this.authService.session()?.id;
     this.closeConnMenu();
-    await this.authService.logout(false);
-    if (activeId) {
-      this.schemaStore.removeSession(activeId);
-      this.workspace.removeSession(activeId);
+    await this.authService.logout();
+    if (this.configService.config()?.mode === 'server') {
+      this.schemaStore.clearServerModePersistedDatabases();
     }
     if (!this.authService.connected()) {
       this.connectionStore.setActiveConnectionId(null);
-      this.schemaStore.clearAllSessions();
-      this.workspace.clearAllSessions();
+      this.schemaStore.reset();
+      this.workspace.resetOnDisconnect();
     }
-  }
-
-  async disconnectAll(): Promise<void> {
-    this.closeConnMenu();
-    await this.authService.logout(true);
-    this.connectionStore.setActiveConnectionId(null);
-    this.schemaStore.clearAllSessions();
-    this.workspace.clearAllSessions();
   }
 }

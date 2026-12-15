@@ -57,13 +57,6 @@ function writeStoredDimension(key: string, value: number): void {
   }
 }
 
-interface WorkspaceSessionSnapshot {
-  tabs: WorkspaceTab[];
-  activeTabId: string | undefined;
-  nextSqlCounter: number;
-  rightPanelOpen: boolean;
-}
-
 function createDefaultTabs(): WorkspaceTab[] {
   return [
     {
@@ -85,8 +78,6 @@ function createDefaultTabs(): WorkspaceTab[] {
 @Injectable({ providedIn: 'root' })
 export class WorkspaceService {
   private nextSqlCounter = 2;
-  private activeSessionId: string | null = null;
-  private readonly snapshots = new Map<string, WorkspaceSessionSnapshot>();
 
   readonly tabs = signal<WorkspaceTab[]>(createDefaultTabs());
 
@@ -311,60 +302,6 @@ export class WorkspaceService {
     this.tabs.update((list) =>
       list.map((tab) => (tab.id === id ? { ...tab, database } : tab))
     );
-  }
-
-  activateSession(sessionId: string): void {
-    if (this.activeSessionId && this.activeSessionId !== sessionId) {
-      this.snapshots.set(this.activeSessionId, {
-        tabs: this.tabs(),
-        activeTabId: this.activeTabId(),
-        nextSqlCounter: this.nextSqlCounter,
-        rightPanelOpen: this.rightPanelOpen(),
-      });
-    }
-
-    this.activeSessionId = sessionId;
-    const snap = this.snapshots.get(sessionId);
-    if (snap) {
-      this.tabs.set(snap.tabs);
-      this.activeTabId.set(snap.activeTabId);
-      this.nextSqlCounter = snap.nextSqlCounter;
-      this.rightPanelOpen.set(snap.rightPanelOpen);
-      return;
-    }
-
-    this.tabs.set(createDefaultTabs());
-    this.activeTabId.set('overview');
-    this.nextSqlCounter = 2;
-    this.rightPanelOpen.set(false);
-  }
-
-  removeSession(sessionId: string): void {
-    this.snapshots.delete(sessionId);
-    if (this.activeSessionId === sessionId) {
-      this.activeSessionId = null;
-      this.tabs.set(createDefaultTabs());
-      this.activeTabId.set('overview');
-      this.nextSqlCounter = 2;
-      this.rightPanelOpen.set(false);
-    }
-  }
-
-  pruneSessions(validSessionIds: ReadonlySet<string>): void {
-    for (const id of this.snapshots.keys()) {
-      if (!validSessionIds.has(id)) {
-        this.snapshots.delete(id);
-      }
-    }
-  }
-
-  clearAllSessions(): void {
-    this.snapshots.clear();
-    this.activeSessionId = null;
-    this.tabs.set(createDefaultTabs());
-    this.activeTabId.set('overview');
-    this.nextSqlCounter = 2;
-    this.rightPanelOpen.set(false);
   }
 
   resetOnDisconnect(): void {

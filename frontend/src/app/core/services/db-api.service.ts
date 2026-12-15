@@ -382,11 +382,15 @@ export class DbApiService {
     formData: FormData,
     csrfToken: string | null,
     onEvent: (ev: ImportProgressEvent) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    sessionId?: string | null
   ): Promise<void> {
     const headers: Record<string, string> = {};
     if (csrfToken) {
       headers['X-WooDB-CSRF'] = csrfToken;
+    }
+    if (sessionId) {
+      headers['X-WooDB-Session-ID'] = sessionId;
     }
 
     const response = await fetch('/api/v1/transfer/import', {

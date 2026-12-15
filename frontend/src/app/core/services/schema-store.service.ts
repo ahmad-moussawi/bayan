@@ -6,6 +6,7 @@ import {
   DatabaseProgrammables,
 } from '../models/database.model';
 import { extractApiError } from './auth.service';
+import { ConfigService } from './config.service';
 import { DbApiService } from './db-api.service';
 
 export interface PersistedConnectionDatabases {
@@ -13,22 +14,19 @@ export interface PersistedConnectionDatabases {
   activeDatabase: string;
 }
 
-interface SchemaSessionSnapshot {
-  persistenceKey: string;
-  databases: DatabaseInfo[];
-  openedDatabases: string[];
-  charsets: CharsetInfo[];
-  objectsByDb: Record<string, DatabaseObjects>;
-  programmablesByDb: Record<string, DatabaseProgrammables>;
-  activeDatabase: string;
-  error: string | null;
-}
-
 const CONNECTION_DBS_STORAGE_KEY = 'woodb:connection-dbs:v1';
 
-function readPersistedDatabaseMap(): Record<string, PersistedConnectionDatabases> {
+function getStorageArea(scope: 'local' | 'session'): Storage | undefined {
   try {
-    const raw = globalThis.localStorage?.getItem(CONNECTION_DBS_STORAGE_KEY);
+    return scope === 'session' ? globalThis.sessionStorage : globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+function readPersistedDatabaseMap(scope: 'local' | 'session' = 'local'): Record<string, PersistedConnectionDatabases> {
+  try {
+    const raw = getStorageArea(scope)?.getItem(CONNECTION_DBS_STORAGE_KEY);
     if (!raw) {
       return {};
     }
@@ -57,21 +55,25 @@ function readPersistedDatabaseMap(): Record<string, PersistedConnectionDatabases
   }
 }
 
-function writePersistedDatabaseMap(map: Record<string, PersistedConnectionDatabases>): void {
+function writePersistedDatabaseMap(
+  map: Record<string, PersistedConnectionDatabases>,
+  scope: 'local' | 'session' = 'local'
+): void {
   try {
-    globalThis.localStorage?.setItem(CONNECTION_DBS_STORAGE_KEY, JSON.stringify(map));
+    getStorageArea(scope)?.setItem(CONNECTION_DBS_STORAGE_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage quota or private browsing errors.
   }
 }
 
 export function readPersistedConnectionDatabases(
-  persistenceKey: string
+  persistenceKey: string,
+  scope: 'local' | 'session' = 'local'
 ): PersistedConnectionDatabases | null {
   if (!persistenceKey) {
     return null;
   }
-  const map = readPersistedDatabaseMap();
+  const map = readPersistedDatabaseMap(scope);
   return map[persistenceKey] ?? null;
 }
 
@@ -79,10 +81,12 @@ export function removePersistedConnectionDatabases(persistenceKey: string): void
   if (!persistenceKey) {
     return;
   }
-  const map = readPersistedDatabaseMap();
-  if (persistenceKey in map) {
-    delete map[persistenceKey];
-    writePersistedDatabaseMap(map);
+  for (const scope of ['local', 'session'] as const) {
+    const map = readPersistedDatabaseMap(scope);
+    if (persistenceKey in map) {
+      delete map[persistenceKey];
+      writePersistedDatabaseMap(map, scope);
+    }
   }
 }
 
@@ -101,11 +105,11 @@ function dedupeStrings(names: readonly string[]): string[] {
 @Injectable({ providedIn: 'root' })
 export class SchemaStoreService {
   private readonly api = inject(DbApiService);
+  private readonly configService = inject(ConfigService, { optional: true });
 
   private activeSessionId: string | null = null;
   private activePersistenceKey: string | null = null;
   private initialHydrationPending = false;
-  private readonly snapshots = new Map<string, SchemaSessionSnapshot>();
 
   readonly databases = signal<DatabaseInfo[]>([]);
   readonly openedDatabases = signal<string[]>([]);
@@ -135,89 +139,52 @@ export class SchemaStoreService {
     this.dropDbDialogSeq.update((n) => n + 1);
   }
 
+  private storageScope(): 'local' | 'session' {
+    if (!this.configService) {
+      return 'local';
+    }
+    const cfg = this.configService.config();
+    if (!cfg || cfg.mode === 'server') {
+      return 'session';
+    }
+    return 'local';
+  }
+
   async activateSession(
     sessionId: string,
     persistenceKey: string,
     preferredDb?: string
   ): Promise<void> {
-    if (this.activeSessionId && this.activeSessionId !== sessionId) {
-      this.saveSnapshot(this.activeSessionId);
-    }
-
     this.activeSessionId = sessionId;
     this.activePersistenceKey = persistenceKey;
-    this.loadingDatabases.set(false);
-    this.loadingDb.set({});
-
-    const existing = this.snapshots.get(sessionId);
-    if (existing) {
-      this.databases.set(existing.databases);
-      this.openedDatabases.set(existing.openedDatabases);
-      this.charsets.set(existing.charsets);
-      this.objectsByDb.set(existing.objectsByDb);
-      this.programmablesByDb.set(existing.programmablesByDb);
-      this.activeDatabase.set(existing.activeDatabase);
-      this.error.set(existing.error);
-
-      if (existing.databases.length > 0) {
-        for (const db of existing.openedDatabases) {
-          if (!existing.objectsByDb[db]) {
-            void this.loadObjects(db);
-          }
-          if (!existing.programmablesByDb[db]) {
-            void this.loadProgrammables(db);
-          }
-        }
-        return;
-      }
-
-      this.initialHydrationPending = true;
-      await this.loadDatabases(preferredDb);
-      return;
-    }
-
     this.resetSignals();
     this.initialHydrationPending = true;
     await this.loadDatabases(preferredDb);
   }
 
-  removeSession(sessionId: string): void {
-    this.snapshots.delete(sessionId);
-    if (this.activeSessionId === sessionId) {
-      this.activeSessionId = null;
-      this.activePersistenceKey = null;
-      this.initialHydrationPending = false;
-      this.resetSignals();
+  clearServerModePersistedDatabases(): void {
+    if (this.storageScope() !== 'session') {
+      return;
+    }
+    try {
+      getStorageArea('session')?.removeItem(CONNECTION_DBS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors.
     }
   }
 
-  pruneSessions(validSessionIds: ReadonlySet<string>): void {
-    for (const id of this.snapshots.keys()) {
-      if (!validSessionIds.has(id)) {
-        this.snapshots.delete(id);
-      }
-    }
-  }
-
-  clearAllSessions(): void {
-    this.snapshots.clear();
-    this.activeSessionId = null;
-    this.activePersistenceKey = null;
-    this.initialHydrationPending = false;
-    this.resetSignals();
-  }
-
-  getOpenedDatabaseCount(sessionId: string | null, persistenceKey: string): number {
-    if (sessionId && sessionId === this.activeSessionId && this.databases().length > 0) {
+  getOpenedDatabaseCount(persistenceKey: string): number {
+    if (
+      persistenceKey &&
+      persistenceKey === this.activePersistenceKey &&
+      this.databases().length > 0
+    ) {
       return this.openedDatabases().length;
     }
-    if (sessionId) {
-      const snap = this.snapshots.get(sessionId);
-      if (snap && snap.databases.length > 0) {
-        return snap.openedDatabases.length;
-      }
-    }
-    return readPersistedConnectionDatabases(persistenceKey)?.openedDatabases.length ?? 0;
+    return (
+      readPersistedConnectionDatabases(persistenceKey, this.storageScope())?.openedDatabases
+        .length ?? 0
+    );
   }
 
   async loadCharsets(): Promise<CharsetInfo[]> {
@@ -257,7 +224,7 @@ export class SchemaStoreService {
 
       if (hydrating) {
         const stored = this.activePersistenceKey
-          ? readPersistedConnectionDatabases(this.activePersistenceKey)
+          ? readPersistedConnectionDatabases(this.activePersistenceKey, this.storageScope())
           : null;
         if (stored !== null) {
           nextOpened = stored.openedDatabases.filter((name) => validNames.has(name));
@@ -422,9 +389,9 @@ export class SchemaStoreService {
   }
 
   reset(): void {
-    if (this.activeSessionId) {
-      this.snapshots.delete(this.activeSessionId);
-    }
+    this.activeSessionId = null;
+    this.activePersistenceKey = null;
+    this.initialHydrationPending = false;
     this.resetSignals();
   }
 
@@ -440,25 +407,13 @@ export class SchemaStoreService {
     this.error.set(null);
   }
 
-  private saveSnapshot(sessionId: string): void {
-    this.snapshots.set(sessionId, {
-      persistenceKey: this.activePersistenceKey ?? '',
-      databases: this.databases(),
-      openedDatabases: this.openedDatabases(),
-      charsets: this.charsets(),
-      objectsByDb: this.objectsByDb(),
-      programmablesByDb: this.programmablesByDb(),
-      activeDatabase: this.activeDatabase(),
-      error: this.error(),
-    });
-  }
-
   private persistCurrentDatabases(): void {
     const key = this.activePersistenceKey;
     if (!key) {
       return;
     }
-    const map = readPersistedDatabaseMap();
+    const scope = this.storageScope();
+    const map = readPersistedDatabaseMap(scope);
     const opened = dedupeStrings(this.openedDatabases());
     const active = opened.includes(this.activeDatabase())
       ? this.activeDatabase()
@@ -467,6 +422,6 @@ export class SchemaStoreService {
       openedDatabases: opened,
       activeDatabase: active,
     };
-    writePersistedDatabaseMap(map);
+    writePersistedDatabaseMap(map, scope);
   }
 }

@@ -2,6 +2,7 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -321,7 +322,9 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
 export class TransferTabComponent {
   private readonly api = inject(DbApiService);
   private readonly auth = inject(AuthService);
+  private readonly destroyRef = inject(DestroyRef);
   readonly schemaStore = inject(SchemaStoreService);
+  private destroyed = false;
 
   readonly initialDatabase = input<string | undefined>(undefined);
   readonly initialTable = input<string | undefined>(undefined);
@@ -367,6 +370,10 @@ export class TransferTabComponent {
   });
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.abortController?.abort();
+    });
     effect(() => {
       const db = this.initialDatabase() || this.schemaStore.activeDatabase() || '';
       if (db && !this.exportDb()) {
@@ -520,9 +527,12 @@ export class TransferTabComponent {
             this.importError.set(ev.error);
           }
         },
-        this.abortController.signal
+        this.abortController.signal,
+        this.auth.session()?.id ?? null
       );
-      await this.schemaStore.refreshDatabase(this.importDb());
+      if (!this.destroyed) {
+        await this.schemaStore.refreshDatabase(this.importDb());
+      }
     } catch (err: unknown) {
       if ((err as { name?: string })?.name === 'AbortError') {
         this.importError.set('Import aborted by user');

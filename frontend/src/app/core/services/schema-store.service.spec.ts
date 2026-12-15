@@ -1,6 +1,8 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { DatabaseObjects, DatabaseProgrammables } from '../models/database.model';
+import { ConfigService } from './config.service';
 import { DbApiService } from './db-api.service';
 import {
   readPersistedConnectionDatabases,
@@ -15,6 +17,7 @@ describe('SchemaStoreService', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     listDatabasesSpy = vi.fn();
     listObjectsSpy = vi.fn();
     listProgrammablesSpy = vi.fn();
@@ -22,11 +25,26 @@ describe('SchemaStoreService', () => {
 
   afterEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
   });
 
-  function setupService(): SchemaStoreService {
+  function setupService(mode: 'local' | 'server' = 'local'): SchemaStoreService {
+    const configSig = signal({
+      mode,
+      readOnly: false,
+      version: '0.1.0-dev',
+      connectionsStorage: mode === 'local' ? ('file' as const) : ('browser' as const),
+      keychainAvailable: mode === 'local',
+      supportedEngines: ['mysql', 'mariadb'],
+      servers: [],
+    });
+
     TestBed.configureTestingModule({
       providers: [
+        {
+          provide: ConfigService,
+          useValue: { config: configSig },
+        },
         {
           provide: DbApiService,
           useValue: {
@@ -59,7 +77,7 @@ describe('SchemaStoreService', () => {
     };
   }
 
-  it('persists opened databases per connection and restores across reloads filtering dropped DBs', async () => {
+  it('persists opened databases per connection and restores across switches/reloads filtering dropped DBs', async () => {
     listDatabasesSpy.mockImplementation(() =>
       Promise.resolve([
         { name: 'app_dev', charset: 'utf8mb4', collation: 'utf8mb4_0900_ai_ci' },
@@ -70,7 +88,7 @@ describe('SchemaStoreService', () => {
     listObjectsSpy.mockImplementation((db: string) => Promise.resolve(makeObjects(db)));
     listProgrammablesSpy.mockImplementation((db: string) => Promise.resolve(makeProgs(db)));
 
-    const store = setupService();
+    const store = setupService('local');
     await store.activateSession('sess-a', 'conn:dev', 'app_dev');
     expect(store.openedDatabases()).toEqual(['app_dev']);
     expect(store.activeDatabase()).toBe('app_dev');
@@ -79,14 +97,14 @@ describe('SchemaStoreService', () => {
     store.openDatabase('legacy');
     expect(store.openedDatabases()).toEqual(['app_dev', 'analytics', 'legacy']);
     expect(store.activeDatabase()).toBe('legacy');
+    expect(store.getOpenedDatabaseCount('conn:dev')).toBe(3);
 
-    const stored = readPersistedConnectionDatabases('conn:dev');
-    expect(stored).toEqual({
+    expect(readPersistedConnectionDatabases('conn:dev', 'local')).toEqual({
       openedDatabases: ['app_dev', 'analytics', 'legacy'],
       activeDatabase: 'legacy',
     });
 
-    // Simulate page reload against a server where `legacy` was dropped.
+    // Simulate reconnecting to conn:dev later when `legacy` was dropped on the server.
     TestBed.resetTestingModule();
     listDatabasesSpy = vi.fn().mockResolvedValue([
       { name: 'app_dev', charset: 'utf8mb4', collation: 'utf8mb4_0900_ai_ci' },
@@ -95,16 +113,36 @@ describe('SchemaStoreService', () => {
     listObjectsSpy = vi.fn((db: string) => Promise.resolve(makeObjects(db)));
     listProgrammablesSpy = vi.fn((db: string) => Promise.resolve(makeProgs(db)));
 
-    const reloaded = setupService();
+    const reloaded = setupService('local');
     await reloaded.activateSession('sess-a2', 'conn:dev', 'app_dev');
     expect(reloaded.openedDatabases()).toEqual(['app_dev', 'analytics']);
     expect(reloaded.activeDatabase()).toBe('app_dev');
 
     removePersistedConnectionDatabases('conn:dev');
-    expect(readPersistedConnectionDatabases('conn:dev')).toBeNull();
+    expect(readPersistedConnectionDatabases('conn:dev', 'local')).toBeNull();
   });
 
-  it('switches instantaneously between cached session snapshots and ignores stale async responses', async () => {
+  it('uses sessionStorage in server mode and clears it on disconnect', async () => {
+    listDatabasesSpy.mockResolvedValue([
+      { name: 'billing', charset: 'utf8mb4', collation: 'utf8mb4_0900_ai_ci' },
+    ]);
+    listObjectsSpy.mockImplementation((db: string) => Promise.resolve(makeObjects(db)));
+    listProgrammablesSpy.mockImplementation((db: string) => Promise.resolve(makeProgs(db)));
+
+    const store = setupService('server');
+    await store.activateSession('sess-srv', 'preset:prod:reader', 'billing');
+    expect(store.openedDatabases()).toEqual(['billing']);
+    expect(readPersistedConnectionDatabases('preset:prod:reader', 'local')).toBeNull();
+    expect(readPersistedConnectionDatabases('preset:prod:reader', 'session')).toEqual({
+      openedDatabases: ['billing'],
+      activeDatabase: 'billing',
+    });
+
+    store.clearServerModePersistedDatabases();
+    expect(readPersistedConnectionDatabases('preset:prod:reader', 'session')).toBeNull();
+  });
+
+  it('ignores stale async responses after switching sessions', async () => {
     let resolveSlowObjects!: (val: DatabaseObjects) => void;
     const slowObjectsPromise = new Promise<DatabaseObjects>((res) => {
       resolveSlowObjects = res;
@@ -121,7 +159,7 @@ describe('SchemaStoreService', () => {
     });
     listProgrammablesSpy.mockImplementation((db: string) => Promise.resolve(makeProgs(db)));
 
-    const store = setupService();
+    const store = setupService('local');
     await store.activateSession('sess-1', 'conn:one', 'db_one');
     expect(store.openedDatabases()).toEqual(['db_one']);
 
@@ -135,13 +173,7 @@ describe('SchemaStoreService', () => {
     await Promise.resolve();
     expect(store.objectsByDb()['db_one']).toBeUndefined();
     expect(store.objectsByDb()['db_two']).toBeDefined();
-
-    // Switching back to sess-1 uses snapshot without re-calling listDatabases.
-    const callsBeforeSwitchBack = listDatabasesSpy.mock.calls.length;
-    await store.activateSession('sess-1', 'conn:one', 'db_one');
-    expect(listDatabasesSpy.mock.calls.length).toBe(callsBeforeSwitchBack);
-    expect(store.openedDatabases()).toEqual(['db_one']);
-    expect(store.activeDatabase()).toBe('db_one');
-    expect(store.getOpenedDatabaseCount('sess-2', 'conn:two')).toBe(1);
+    expect(store.getOpenedDatabaseCount('conn:one')).toBe(1);
+    expect(store.getOpenedDatabaseCount('conn:two')).toBe(1);
   });
 });

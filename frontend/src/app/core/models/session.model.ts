@@ -10,6 +10,7 @@ export interface Capabilities {
 export interface SessionInfo {
   id: string;
   connectionId?: string;
+  serverId?: string;
   label: string;
   engine: string;
   host?: string;
@@ -30,6 +31,9 @@ export function savedConnectionPersistenceKey(connectionId: string): string {
 export function sessionPersistenceKey(sess: SessionInfo): string {
   if (sess.connectionId?.trim()) {
     return savedConnectionPersistenceKey(sess.connectionId);
+  }
+  if (sess.serverId?.trim()) {
+    return `preset:${sess.serverId.trim()}:${sess.username.trim().toLowerCase()}`;
   }
   const target = sess.socket?.trim()
     ? `socket:${sess.socket.trim()}`
@@ -76,6 +80,5 @@ export interface TestConnectionResponse {
 export interface AuthResponse {
   connected: boolean;
   session?: SessionInfo;
-  sessions?: SessionInfo[];
   csrfToken?: string;
 }

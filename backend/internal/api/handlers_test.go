@@ -893,7 +893,7 @@ func TestConnectionsAPIAndLocalSSHGuardrails(t *testing.T) {
 	})
 }
 
-func TestMultiSessionSwitchingAndDisconnect(t *testing.T) {
+func TestSingleSessionSwitchAndSecurityGuards(t *testing.T) {
 	fc := &fakeConn{}
 	db.Register("mysql", &fakeDriver{conn: fc})
 
@@ -913,11 +913,11 @@ func TestMultiSessionSwitchingAndDisconnect(t *testing.T) {
 		return nil
 	}
 
-	login := func(body string, clientCookie *http.Cookie) (authResponse, *http.Cookie, *http.Cookie) {
+	login := func(body string, prevCookie *http.Cookie) (authResponse, *http.Cookie) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(body))
 		req.Host = "127.0.0.1:8080"
-		if clientCookie != nil {
-			req.AddCookie(clientCookie)
+		if prevCookie != nil {
+			req.AddCookie(prevCookie)
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -928,163 +928,90 @@ func TestMultiSessionSwitchingAndDisconnect(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
-		return resp, extractCookie(rec, sessionCookieName), extractCookie(rec, clientCookieName)
+		return resp, extractCookie(rec, sessionCookieName)
 	}
 
 	// 1. Login to connection A.
-	respA, sessCookieA, clientCookie := login(
+	respA, sessCookieA := login(
 		`{"connectionId":"conn-a","label":"Dev A","engine":"mysql","host":"127.0.0.1","port":3306,"username":"root","password":"pw"}`,
 		nil,
 	)
 	if !respA.Connected || respA.Session == nil || respA.Session.ID == "" {
 		t.Fatalf("unexpected login A response: %+v", respA)
 	}
-	if clientCookie == nil || clientCookie.Value == "" {
-		t.Fatal("expected woodb_client cookie to be set")
-	}
 	if sessCookieA == nil || sessCookieA.Value == respA.Session.ID {
 		t.Fatalf("session.id must not expose cookie secret")
 	}
-	idA := respA.Session.ID
 
-	// 2. Login to connection B with same woodb_client cookie -> both stay alive.
-	respB, sessCookieB, _ := login(
+	// 2. Switching to connection B via login closes connection A cleanly.
+	respB, sessCookieB := login(
 		`{"connectionId":"conn-b","label":"Staging B","engine":"mysql","host":"127.0.0.1","port":3307,"username":"root","password":"pw"}`,
-		clientCookie,
+		sessCookieA,
 	)
-	if len(respB.Sessions) != 2 || respB.Session == nil || respB.Session.ID == idA {
-		t.Fatalf("expected 2 live sessions with B active, got %+v", respB)
+	if !respB.Connected || respB.Session == nil || respB.Session.ID == respA.Session.ID {
+		t.Fatalf("expected fresh session B, got %+v", respB)
 	}
-	idB := respB.Session.ID
-
-	// 3. GET /api/v1/auth/me reflects active B and both live sessions.
-	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
-	meReq.Host = "127.0.0.1:8080"
-	meReq.AddCookie(sessCookieB)
-	meReq.AddCookie(clientCookie)
-	meRec := httptest.NewRecorder()
-	h.ServeHTTP(meRec, meReq)
-	var meResp authResponse
-	_ = json.Unmarshal(meRec.Body.Bytes(), &meResp)
-	if !meResp.Connected || meResp.Session == nil || meResp.Session.ID != idB || len(meResp.Sessions) != 2 {
-		t.Fatalf("unexpected /auth/me response: %+v", meResp)
+	if sessCookieB == nil || sessCookieB.Value == sessCookieA.Value {
+		t.Fatal("expected updated session cookie for B")
 	}
 
-	// 4. Switch active session back to A using B's session + CSRF.
-	actReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/sessions/"+idA+"/activate", nil)
-	actReq.Host = "127.0.0.1:8080"
-	actReq.AddCookie(sessCookieB)
-	actReq.AddCookie(clientCookie)
-	actReq.Header.Set(csrfHeaderName, respB.CSRFToken)
-	actRec := httptest.NewRecorder()
-	h.ServeHTTP(actRec, actReq)
-	if actRec.Code != http.StatusOK {
-		t.Fatalf("POST /activate = %d, body=%s", actRec.Code, actRec.Body.String())
-	}
-	var actResp authResponse
-	_ = json.Unmarshal(actRec.Body.Bytes(), &actResp)
-	if actResp.Session == nil || actResp.Session.ID != idA || len(actResp.Sessions) != 2 || actResp.CSRFToken == "" {
-		t.Fatalf("unexpected activate response: %+v", actResp)
-	}
-	sessCookieActiveA := extractCookie(actRec, sessionCookieName)
-	if sessCookieActiveA == nil || sessCookieActiveA.Value == sessCookieB.Value {
-		t.Fatalf("expected session cookie updated to A")
+	oldReq := httptest.NewRequest(http.MethodGet, "/api/v1/databases", nil)
+	oldReq.Host = "127.0.0.1:8080"
+	oldReq.AddCookie(sessCookieA)
+	oldRec := httptest.NewRecorder()
+	h.ServeHTTP(oldRec, oldReq)
+	if oldRec.Code != http.StatusUnauthorized {
+		t.Fatalf("previous session A cookie status = %d, want 401", oldRec.Code)
 	}
 
-	// 5. Cross-client isolation: a second browser client cannot activate or delete A's public ID.
-	respOther, sessCookieOther, clientCookieOther := login(
-		`{"connectionId":"conn-other","label":"Other Client","engine":"mysql","host":"127.0.0.1","port":3306,"username":"root","password":"pw"}`,
-		nil,
-	)
-	crossReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/sessions/"+idA+"/activate", nil)
-	crossReq.Host = "127.0.0.1:8080"
-	crossReq.AddCookie(sessCookieOther)
-	crossReq.AddCookie(clientCookieOther)
-	crossReq.Header.Set(csrfHeaderName, respOther.CSRFToken)
-	crossRec := httptest.NewRecorder()
-	h.ServeHTTP(crossRec, crossReq)
-	if crossRec.Code != http.StatusNotFound {
-		t.Fatalf("cross-client activate = %d, want 404", crossRec.Code)
+	// 3. X-WooDB-Session-ID mismatch rejects stale requests with 409 Conflict, matching succeeds.
+	mismatchReq := httptest.NewRequest(http.MethodGet, "/api/v1/databases", nil)
+	mismatchReq.Host = "127.0.0.1:8080"
+	mismatchReq.AddCookie(sessCookieB)
+	mismatchReq.Header.Set(sessionIDHeaderName, respA.Session.ID)
+	mismatchRec := httptest.NewRecorder()
+	h.ServeHTTP(mismatchRec, mismatchReq)
+	if mismatchRec.Code != http.StatusConflict {
+		t.Fatalf("mismatched %s status = %d, want 409", sessionIDHeaderName, mismatchRec.Code)
 	}
 
-	crossDelReq := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/sessions/"+idA, nil)
-	crossDelReq.Host = "127.0.0.1:8080"
-	crossDelReq.AddCookie(sessCookieOther)
-	crossDelReq.AddCookie(clientCookieOther)
-	crossDelReq.Header.Set(csrfHeaderName, respOther.CSRFToken)
-	crossDelRec := httptest.NewRecorder()
-	h.ServeHTTP(crossDelRec, crossDelReq)
-	if crossDelRec.Code != http.StatusNotFound {
-		t.Fatalf("cross-client delete = %d, want 404", crossDelRec.Code)
+	matchReq := httptest.NewRequest(http.MethodGet, "/api/v1/databases", nil)
+	matchReq.Host = "127.0.0.1:8080"
+	matchReq.AddCookie(sessCookieB)
+	matchReq.Header.Set(sessionIDHeaderName, respB.Session.ID)
+	matchRec := httptest.NewRecorder()
+	h.ServeHTTP(matchRec, matchReq)
+	if matchRec.Code != http.StatusOK {
+		t.Fatalf("matching %s status = %d, want 200", sessionIDHeaderName, matchRec.Code)
 	}
 
-	// 6. Close inactive B while A remains active.
-	delBReq := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/sessions/"+idB, nil)
-	delBReq.Host = "127.0.0.1:8080"
-	delBReq.AddCookie(sessCookieActiveA)
-	delBReq.AddCookie(clientCookie)
-	delBReq.Header.Set(csrfHeaderName, actResp.CSRFToken)
-	delBRec := httptest.NewRecorder()
-	h.ServeHTTP(delBRec, delBReq)
-	if delBRec.Code != http.StatusOK {
-		t.Fatalf("DELETE B = %d, body=%s", delBRec.Code, delBRec.Body.String())
-	}
-	var delBResp authResponse
-	_ = json.Unmarshal(delBRec.Body.Bytes(), &delBResp)
-	if !delBResp.Connected || delBResp.Session == nil || delBResp.Session.ID != idA || len(delBResp.Sessions) != 1 {
-		t.Fatalf("unexpected DELETE inactive B response: %+v", delBResp)
+	// 4. sameOriginGuard + Content-Type checks reject cross-origin or text/plain mutations.
+	evilOriginReq := httptest.NewRequest(http.MethodPost, "/api/v1/connections", bytes.NewBufferString(`{}`))
+	evilOriginReq.Host = "127.0.0.1:8080"
+	evilOriginReq.Header.Set("Origin", "https://evil.example")
+	evilOriginRec := httptest.NewRecorder()
+	h.ServeHTTP(evilOriginRec, evilOriginReq)
+	if evilOriginRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin POST /connections status = %d, want 403", evilOriginRec.Code)
 	}
 
-	// 7. Re-login B, then delete active B -> auto-promotes A.
-	respB2, sessCookieB2, _ := login(
-		`{"connectionId":"conn-b","label":"Staging B2","engine":"mysql","host":"127.0.0.1","port":3307,"username":"root","password":"pw"}`,
-		clientCookie,
-	)
-	delActiveReq := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/sessions/"+respB2.Session.ID, nil)
-	delActiveReq.Host = "127.0.0.1:8080"
-	delActiveReq.AddCookie(sessCookieB2)
-	delActiveReq.AddCookie(clientCookie)
-	delActiveReq.Header.Set(csrfHeaderName, respB2.CSRFToken)
-	delActiveRec := httptest.NewRecorder()
-	h.ServeHTTP(delActiveRec, delActiveReq)
-	if delActiveRec.Code != http.StatusOK {
-		t.Fatalf("DELETE active B2 = %d, body=%s", delActiveRec.Code, delActiveRec.Body.String())
-	}
-	var delActiveResp authResponse
-	_ = json.Unmarshal(delActiveRec.Body.Bytes(), &delActiveResp)
-	if !delActiveResp.Connected || delActiveResp.Session == nil || delActiveResp.Session.ID != idA || len(delActiveResp.Sessions) != 1 {
-		t.Fatalf("expected auto-promotion to A, got %+v", delActiveResp)
-	}
-	promotedCookie := extractCookie(delActiveRec, sessionCookieName)
-	if promotedCookie == nil {
-		t.Fatal("expected promoted woodb_session cookie")
+	crossSiteReq := httptest.NewRequest(http.MethodPost, "/api/v1/connections", bytes.NewBufferString(`{}`))
+	crossSiteReq.Host = "127.0.0.1:8080"
+	crossSiteReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossSiteRec := httptest.NewRecorder()
+	h.ServeHTTP(crossSiteRec, crossSiteReq)
+	if crossSiteRec.Code != http.StatusForbidden {
+		t.Fatalf("Sec-Fetch-Site cross-site POST status = %d, want 403", crossSiteRec.Code)
 	}
 
-	// 8. Disconnect all via logout?all=true closes every session and clears cookies.
-	logoutAllReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout?all=true", nil)
-	logoutAllReq.Host = "127.0.0.1:8080"
-	logoutAllReq.AddCookie(promotedCookie)
-	logoutAllReq.AddCookie(clientCookie)
-	logoutAllReq.Header.Set(csrfHeaderName, delActiveResp.CSRFToken)
-	logoutAllRec := httptest.NewRecorder()
-	h.ServeHTTP(logoutAllRec, logoutAllReq)
-	if logoutAllRec.Code != http.StatusOK {
-		t.Fatalf("POST /logout?all=true = %d, body=%s", logoutAllRec.Code, logoutAllRec.Body.String())
-	}
-	var logoutResp logoutResponse
-	_ = json.Unmarshal(logoutAllRec.Body.Bytes(), &logoutResp)
-	if !logoutResp.OK || logoutResp.Connected {
-		t.Fatalf("unexpected logout?all=true response: %+v", logoutResp)
-	}
-
-	meAfterReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
-	meAfterReq.Host = "127.0.0.1:8080"
-	meAfterReq.AddCookie(clientCookie)
-	meAfterRec := httptest.NewRecorder()
-	h.ServeHTTP(meAfterRec, meAfterReq)
-	var meAfter authResponse
-	_ = json.Unmarshal(meAfterRec.Body.Bytes(), &meAfter)
-	if meAfter.Connected || len(meAfter.Sessions) != 0 {
-		t.Fatalf("expected disconnected after logout?all=true, got %+v", meAfter)
+	plainCtReq := httptest.NewRequest(http.MethodPost, "/api/v1/connections", bytes.NewBufferString(`{}`))
+	plainCtReq.Host = "127.0.0.1:8080"
+	plainCtReq.Header.Set("Origin", "http://127.0.0.1:8080")
+	plainCtReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	plainCtReq.Header.Set("Content-Type", "text/plain")
+	plainCtRec := httptest.NewRecorder()
+	h.ServeHTTP(plainCtRec, plainCtReq)
+	if plainCtRec.Code != http.StatusBadRequest {
+		t.Fatalf("text/plain POST /connections status = %d, want 400", plainCtRec.Code)
 	}
 }

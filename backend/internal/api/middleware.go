@@ -2,12 +2,11 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
-	"encoding/hex"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -17,9 +16,9 @@ import (
 )
 
 const (
-	sessionCookieName = "woodb_session"
-	clientCookieName  = "woodb_client"
-	csrfHeaderName    = "X-WooDB-CSRF"
+	sessionCookieName   = "woodb_session"
+	sessionIDHeaderName = "X-WooDB-Session-ID"
+	csrfHeaderName      = "X-WooDB-CSRF"
 )
 
 type contextKey string
@@ -112,6 +111,27 @@ func isLoopbackHost(hostHeader string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
+func sameOriginGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isMutatingMethod(r.Method) {
+			if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" &&
+				!strings.EqualFold(sfs, "same-origin") &&
+				!strings.EqualFold(sfs, "none") {
+				writeJSONError(w, http.StatusForbidden, "forbidden_origin", "cross-origin requests are not permitted")
+				return
+			}
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+				parsed, err := url.Parse(origin)
+				if err != nil || parsed.Host == "" || !strings.EqualFold(parsed.Host, r.Host) {
+					writeJSONError(w, http.StatusForbidden, "forbidden_origin", "cross-origin requests are not permitted")
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func sessionFromRequest(r *http.Request, sessions *session.Manager) (*session.Session, bool) {
 	if sessions == nil {
 		return nil, false
@@ -121,25 +141,6 @@ func sessionFromRequest(r *http.Request, sessions *session.Manager) (*session.Se
 		return nil, false
 	}
 	return sessions.Get(cookie.Value)
-}
-
-func clientIDFromRequest(r *http.Request) string {
-	cookie, err := r.Cookie(clientCookieName)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(cookie.Value)
-}
-
-func ensureClientID(r *http.Request) (id string, created bool) {
-	if existing := clientIDFromRequest(r); existing != "" {
-		return existing, false
-	}
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", false
-	}
-	return hex.EncodeToString(buf), true
 }
 
 func setCookie(w http.ResponseWriter, r *http.Request, name, value string) {
@@ -171,6 +172,13 @@ func requireSession(sessions *session.Manager, next http.HandlerFunc) http.Handl
 		if !ok {
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "active database session required")
 			return
+		}
+
+		if expected := strings.TrimSpace(r.Header.Get(sessionIDHeaderName)); expected != "" {
+			if len(expected) != len(sess.PublicID) || subtle.ConstantTimeCompare([]byte(expected), []byte(sess.PublicID)) != 1 {
+				writeJSONError(w, http.StatusConflict, "session_mismatch", "active database connection changed; please retry")
+				return
+			}
 		}
 
 		if isMutatingMethod(r.Method) {
