@@ -3,6 +3,7 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -46,8 +47,26 @@ interface FieldDraft {
   template: `
     <aside
       aria-label="Vertical row inspector"
-      class="flex h-full w-72 shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs xl:w-80"
+      [style.width.px]="width()"
+      class="relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs"
     >
+      <!-- Left-Edge Resize Handle -->
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize row inspector. Use Left and Right arrow keys to resize."
+        tabindex="0"
+        title="Drag to resize row inspector (double-click to reset)"
+        (pointerdown)="startWidthResize($event)"
+        (pointermove)="onWidthResizeMove($event)"
+        (pointerup)="stopWidthResize($event)"
+        (pointercancel)="stopWidthResize($event)"
+        (lostpointercapture)="onWidthLostCapture()"
+        (dblclick)="widthReset.emit()"
+        (keydown)="onResizeKeydown($event)"
+        [class.bg-[var(--accent)]/60]="resizingWidth()"
+        class="absolute inset-y-0 left-0 z-10 w-1.5 -translate-x-1/2 cursor-col-resize touch-none [-webkit-user-select:none] select-none hover:bg-[var(--accent)]/60 focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+      ></div>
       <!-- Compact Header -->
       <div class="flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
         <div class="flex min-w-0 items-center gap-1.5">
@@ -262,6 +281,7 @@ interface FieldDraft {
 })
 export class RowInspectorComponent {
   private readonly clipboard = inject(Clipboard);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly columns = input.required<ResultColumn[]>();
   readonly row = input<unknown[] | null>(null);
@@ -270,14 +290,23 @@ export class RowInspectorComponent {
   readonly primaryKey = input<string[]>([]);
   readonly readOnly = input<boolean>(false);
   readonly saving = input<boolean>(false);
+  readonly width = input<number>(320);
 
   readonly closePanel = output<void>();
   readonly navigateRow = output<-1 | 1>();
   readonly saveChanges = output<Record<string, string | null>>();
+  readonly widthChange = output<number>();
+  readonly widthReset = output<void>();
 
   readonly fieldFilter = signal('');
   readonly copiedKey = signal<string | null>(null);
   readonly drafts = signal<Record<string, FieldDraft>>({});
+  readonly resizingWidth = signal(false);
+
+  private dragStartX = 0;
+  private dragStartWidth = 320;
+  private activeResizePointerId: number | null = null;
+  private activeResizeHandle: HTMLElement | null = null;
 
   readonly filteredFields = computed(() => {
     const q = this.fieldFilter().trim().toLowerCase();
@@ -319,10 +348,76 @@ export class RowInspectorComponent {
   readonly dirtyCount = computed(() => Object.keys(this.dirtyMap()).length);
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.activeResizePointerId = null;
+      this.activeResizeHandle = null;
+      this.resizingWidth.set(false);
+    });
+
     effect(() => {
       this.copiedKey.set(null);
       this.initDrafts(this.columns(), this.row());
     });
+  }
+
+  private clampWidth(nextWidth: number): number {
+    const viewportMax =
+      typeof window !== 'undefined' ? Math.max(260, window.innerWidth - 320) : 720;
+    const dynamicMax = Math.min(720, viewportMax);
+    return Math.min(dynamicMax, Math.max(240, Math.round(nextWidth)));
+  }
+
+  startWidthResize(event: PointerEvent): void {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    const handle = event.currentTarget as HTMLElement | null;
+    if (!handle) {
+      return;
+    }
+    this.dragStartX = event.clientX;
+    this.dragStartWidth = this.width();
+    this.activeResizePointerId = event.pointerId;
+    this.activeResizeHandle = handle;
+    handle.setPointerCapture?.(event.pointerId);
+    this.resizingWidth.set(true);
+  }
+
+  onWidthResizeMove(event: PointerEvent): void {
+    if (this.activeResizePointerId !== event.pointerId) {
+      return;
+    }
+    const nextWidth = this.clampWidth(this.dragStartWidth + (this.dragStartX - event.clientX));
+    this.widthChange.emit(nextWidth);
+  }
+
+  stopWidthResize(event: PointerEvent): void {
+    if (this.activeResizePointerId !== event.pointerId) {
+      return;
+    }
+    if (this.activeResizeHandle?.hasPointerCapture?.(event.pointerId)) {
+      this.activeResizeHandle.releasePointerCapture(event.pointerId);
+    }
+    this.activeResizePointerId = null;
+    this.activeResizeHandle = null;
+    this.resizingWidth.set(false);
+  }
+
+  onWidthLostCapture(): void {
+    this.activeResizePointerId = null;
+    this.activeResizeHandle = null;
+    this.resizingWidth.set(false);
+  }
+
+  onResizeKeydown(event: KeyboardEvent): void {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      this.widthChange.emit(this.clampWidth(this.width() + 24));
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      this.widthChange.emit(this.clampWidth(this.width() - 24));
+    }
   }
 
   private initDrafts(cols: ResultColumn[], row: unknown[] | null): void {

@@ -19,6 +19,44 @@ const DEFAULT_SQL = `-- WooDB SQL Editor
 SELECT VERSION() AS server_version, DATABASE() AS current_db;
 `;
 
+const DEFAULT_SQL_RESULT_HEIGHT = 260;
+const MIN_SQL_RESULT_HEIGHT = 120;
+const MAX_SQL_RESULT_HEIGHT = 640;
+const SQL_RESULT_HEIGHT_KEY = 'woodb:sql-result-height';
+
+const DEFAULT_RIGHT_PANEL_WIDTH = 320;
+const MIN_RIGHT_PANEL_WIDTH = 240;
+const MAX_RIGHT_PANEL_WIDTH = 720;
+const RIGHT_PANEL_WIDTH_KEY = 'woodb:right-panel-width';
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function readStoredDimension(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(key);
+    if (!raw) {
+      return fallback;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      return fallback;
+    }
+    return clampNumber(parsed, min, max);
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStoredDimension(key: string, value: number): void {
+  try {
+    globalThis.localStorage?.setItem(key, String(value));
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
+
 @Injectable({ providedIn: 'root' })
 export class WorkspaceService {
   private nextSqlCounter = 2;
@@ -42,6 +80,42 @@ export class WorkspaceService {
   readonly activeTabId = signal<string | undefined>('overview');
   readonly leftPanelOpen = signal(true);
   readonly rightPanelOpen = signal(false);
+  readonly sqlResultHeight = signal<number>(
+    readStoredDimension(
+      SQL_RESULT_HEIGHT_KEY,
+      DEFAULT_SQL_RESULT_HEIGHT,
+      MIN_SQL_RESULT_HEIGHT,
+      MAX_SQL_RESULT_HEIGHT
+    )
+  );
+  readonly rightPanelWidth = signal<number>(
+    readStoredDimension(
+      RIGHT_PANEL_WIDTH_KEY,
+      DEFAULT_RIGHT_PANEL_WIDTH,
+      MIN_RIGHT_PANEL_WIDTH,
+      MAX_RIGHT_PANEL_WIDTH
+    )
+  );
+
+  setSqlResultHeight(height: number): void {
+    const next = clampNumber(height, MIN_SQL_RESULT_HEIGHT, MAX_SQL_RESULT_HEIGHT);
+    this.sqlResultHeight.set(next);
+    writeStoredDimension(SQL_RESULT_HEIGHT_KEY, next);
+  }
+
+  resetSqlResultHeight(): void {
+    this.setSqlResultHeight(DEFAULT_SQL_RESULT_HEIGHT);
+  }
+
+  setRightPanelWidth(width: number): void {
+    const next = clampNumber(width, MIN_RIGHT_PANEL_WIDTH, MAX_RIGHT_PANEL_WIDTH);
+    this.rightPanelWidth.set(next);
+    writeStoredDimension(RIGHT_PANEL_WIDTH_KEY, next);
+  }
+
+  resetRightPanelWidth(): void {
+    this.setRightPanelWidth(DEFAULT_RIGHT_PANEL_WIDTH);
+  }
 
   toggleLeftPanel(): void {
     this.leftPanelOpen.update((open) => !open);

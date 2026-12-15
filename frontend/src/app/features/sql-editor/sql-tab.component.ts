@@ -2,12 +2,15 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
+  ElementRef,
   computed,
   effect,
   inject,
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
@@ -19,6 +22,7 @@ import {
 import {
   ExecuteQueryResponse,
   ExplainResult,
+  ResultColumn,
   StatementResult,
 } from '../../core/models/database.model';
 import { AuthService, extractApiError } from '../../core/services/auth.service';
@@ -26,6 +30,7 @@ import { DbApiService } from '../../core/services/db-api.service';
 import { QueryLibraryService } from '../../core/services/query-library.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { ThemeService } from '../../core/services/theme.service';
+import { WorkspaceService } from '../../core/services/workspace.service';
 import { SqlEditorComponent } from './sql-editor.component';
 
 @Component({
@@ -115,8 +120,10 @@ import { SqlEditorComponent } from './sql-editor.component';
         </div>
       </div>
 
-      <!-- Editor + Optional Library Side Drawer -->
-      <div class="flex min-h-40 flex-1 gap-3 overflow-hidden">
+      <!-- Editor + Resizable Splitter + Results -->
+      <div #splitContainer class="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <!-- Editor + Optional Library Side Drawer -->
+        <div class="flex min-h-28 flex-1 gap-3 overflow-hidden">
         <div class="min-w-0 flex-1">
           <app-sql-editor
             [value]="sql()"
@@ -236,8 +243,34 @@ import { SqlEditorComponent } from './sql-editor.component';
         }
       </div>
 
+      <!-- Horizontal Resize Splitter -->
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize results panel. Use Up and Down arrow keys to resize."
+        tabindex="0"
+        title="Drag to resize results panel (double-click to reset)"
+        (pointerdown)="startResultResize($event)"
+        (pointermove)="onResultResizeMove($event)"
+        (pointerup)="stopResultResize($event)"
+        (pointercancel)="stopResultResize($event)"
+        (lostpointercapture)="onResultLostCapture()"
+        (dblclick)="workspace.resetSqlResultHeight()"
+        (keydown)="onResultSplitterKeydown($event)"
+        class="group flex h-2.5 shrink-0 cursor-row-resize touch-none [-webkit-user-select:none] select-none items-center justify-center focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+      >
+        <div
+          [class.bg-[var(--accent)]]="resizingResults()"
+          [class.w-16]="resizingResults()"
+          class="h-1 w-10 rounded-full bg-[var(--border-subtle)] transition-all group-hover:w-16 group-hover:bg-[var(--accent)]"
+        ></div>
+      </div>
+
       <!-- Results / EXPLAIN Area -->
-      <div class="flex h-64 shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+      <div
+        [style.height.px]="workspace.sqlResultHeight()"
+        class="flex shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+      >
         @if (error(); as err) {
           <div class="p-3 text-xs text-red-600 dark:text-red-400">{{ err }}</div>
         } @else if (explainResult(); as exp) {
@@ -330,11 +363,23 @@ import { SqlEditorComponent } from './sql-editor.component';
                 </div>
               }
               <div cdkScrollable class="min-h-0 flex-1 overflow-auto">
-                <table class="w-full border-collapse text-left text-xs">
+                <table
+                  [style.width.px]="resultTableWidth()"
+                  class="table-fixed border-collapse text-left text-xs"
+                >
+                  <colgroup>
+                    @for (col of active.columns; track $index) {
+                      <col [style.width.px]="getResultColumnWidth(col)" />
+                    }
+                  </colgroup>
                   <thead class="sticky top-0 bg-[var(--bg-panel)] shadow-[0_1px_0_var(--border-subtle)]">
                     <tr>
                       @for (col of active.columns; track $index) {
-                        <th class="border-r border-[var(--border-subtle)] px-3 py-1.5 font-semibold whitespace-nowrap">
+                        <th
+                          [style.max-width.px]="getResultColumnWidth(col)"
+                          [title]="col.name"
+                          class="overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-3 py-1.5 font-semibold"
+                        >
                           {{ col.name }}
                         </th>
                       }
@@ -343,8 +388,12 @@ import { SqlEditorComponent } from './sql-editor.component';
                   <tbody class="divide-y divide-[var(--border-subtle)]">
                     @for (row of active.rows ?? []; track $index) {
                       <tr class="hover:bg-[var(--bg-elevated)]/60">
-                        @for (cell of row; track $index) {
-                          <td class="max-w-72 truncate border-r border-[var(--border-subtle)] px-3 py-1 font-mono">
+                        @for (cell of row; track $index; let colIdx = $index) {
+                          <td
+                            [style.max-width.px]="getResultColumnWidth(active.columns[colIdx])"
+                            [title]="cell === null || cell === undefined ? 'NULL' : formatCell(cell)"
+                            class="overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-3 py-1 font-mono"
+                          >
                             @if (cell === null || cell === undefined) {
                               <span class="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] italic text-[var(--text-muted)]">NULL</span>
                             } @else {
@@ -368,6 +417,7 @@ import { SqlEditorComponent } from './sql-editor.component';
             Run a SQL statement or click Explain above to view results here.
           </div>
         }
+        </div>
       </div>
     </div>
   `,
@@ -375,9 +425,18 @@ import { SqlEditorComponent } from './sql-editor.component';
 export class SqlTabComponent {
   private readonly api = inject(DbApiService);
   private readonly auth = inject(AuthService);
+  private readonly destroyRef = inject(DestroyRef);
   readonly schemaStore = inject(SchemaStoreService);
   readonly themeService = inject(ThemeService);
   readonly queryLibrary = inject(QueryLibraryService);
+  readonly workspace = inject(WorkspaceService);
+
+  private readonly splitContainerRef = viewChild<ElementRef<HTMLDivElement>>('splitContainer');
+  readonly resizingResults = signal(false);
+  private dragStartY = 0;
+  private dragStartHeight = 260;
+  private activeResizePointerId: number | null = null;
+  private activeResizeHandle: HTMLElement | null = null;
 
   readonly sql = input<string>('');
   readonly database = input<string | undefined>(undefined);
@@ -411,7 +470,17 @@ export class SqlTabComponent {
     return res.results[this.selectedResultIndex()] ?? res.results[0];
   });
 
+  readonly resultTableWidth = computed(() =>
+    (this.activeResult()?.columns ?? []).reduce((sum, col) => sum + this.getResultColumnWidth(col), 0)
+  );
+
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.activeResizePointerId = null;
+      this.activeResizeHandle = null;
+      this.resizingResults.set(false);
+    });
+
     effect(() => {
       const target = this.database() ?? this.schemaStore.activeDatabase() ?? '';
       if (target && !this.selectedDb()) {
@@ -419,6 +488,72 @@ export class SqlTabComponent {
         void this.schemaStore.loadObjects(target);
       }
     });
+  }
+
+  private clampResultHeight(height: number): number {
+    const containerHeight = this.splitContainerRef()?.nativeElement.clientHeight ?? 0;
+    const dynamicMax =
+      containerHeight > 0 ? Math.min(640, Math.max(200, containerHeight - 120)) : 640;
+    return Math.min(dynamicMax, Math.max(120, Math.round(height)));
+  }
+
+  startResultResize(event: PointerEvent): void {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    const handle = event.currentTarget as HTMLElement | null;
+    if (!handle) {
+      return;
+    }
+    this.dragStartY = event.clientY;
+    this.dragStartHeight = this.workspace.sqlResultHeight();
+    this.activeResizePointerId = event.pointerId;
+    this.activeResizeHandle = handle;
+    handle.setPointerCapture?.(event.pointerId);
+    this.resizingResults.set(true);
+  }
+
+  onResultResizeMove(event: PointerEvent): void {
+    if (this.activeResizePointerId !== event.pointerId) {
+      return;
+    }
+    const nextHeight = this.clampResultHeight(
+      this.dragStartHeight + (this.dragStartY - event.clientY)
+    );
+    this.workspace.setSqlResultHeight(nextHeight);
+  }
+
+  stopResultResize(event: PointerEvent): void {
+    if (this.activeResizePointerId !== event.pointerId) {
+      return;
+    }
+    if (this.activeResizeHandle?.hasPointerCapture?.(event.pointerId)) {
+      this.activeResizeHandle.releasePointerCapture(event.pointerId);
+    }
+    this.activeResizePointerId = null;
+    this.activeResizeHandle = null;
+    this.resizingResults.set(false);
+  }
+
+  onResultLostCapture(): void {
+    this.activeResizePointerId = null;
+    this.activeResizeHandle = null;
+    this.resizingResults.set(false);
+  }
+
+  onResultSplitterKeydown(event: KeyboardEvent): void {
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.workspace.setSqlResultHeight(
+        this.clampResultHeight(this.workspace.sqlResultHeight() + 24)
+      );
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.workspace.setSqlResultHeight(
+        this.clampResultHeight(this.workspace.sqlResultHeight() - 24)
+      );
+    }
   }
 
   onDbChange(db: string): void {
@@ -521,6 +656,31 @@ export class SqlTabComponent {
       this.selectedDb() || undefined
     );
     this.newSnippetName = '';
+  }
+
+  getResultColumnWidth(col: ResultColumn | undefined): number {
+    if (!col) {
+      return 180;
+    }
+    const t = (col.type || '').toLowerCase();
+    let baseWidth = 168;
+    if (t.startsWith('tinyint(1)') || t === 'bool' || t === 'boolean') {
+      baseWidth = 96;
+    } else if (/^(tinyint|smallint|mediumint|int|bigint|year|float|double|decimal|numeric)/.test(t)) {
+      baseWidth = 116;
+    } else if (t === 'date') {
+      baseWidth = 120;
+    } else if (t === 'time') {
+      baseWidth = 112;
+    } else if (/^(datetime|timestamp)/.test(t)) {
+      baseWidth = 172;
+    } else if (/text|json|blob/.test(t)) {
+      baseWidth = 220;
+    } else if (/^(varchar|char|enum|set)/.test(t)) {
+      baseWidth = 180;
+    }
+    const headerMin = col.name.length * 8 + 40;
+    return Math.min(240, Math.max(96, baseWidth, headerMin));
   }
 
   formatCell(val: unknown): string {

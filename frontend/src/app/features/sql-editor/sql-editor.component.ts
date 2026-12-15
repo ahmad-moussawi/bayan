@@ -11,7 +11,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { MariaSQL, MySQL, sql } from '@codemirror/lang-sql';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState, Prec } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
@@ -75,21 +75,24 @@ export class SqlEditorComponent {
     afterNextRender(() => {
       const container = this.host().nativeElement;
 
+      const runQueryBinding = (editorView: EditorView) => {
+        this.runQuery.emit(editorView.state.doc.toString());
+        return true;
+      };
+
       const state = EditorState.create({
         doc: this.value(),
         extensions: [
+          Prec.highest(
+            keymap.of([
+              { key: 'Mod-Enter', preventDefault: true, run: runQueryBinding },
+              { key: 'Ctrl-Enter', preventDefault: true, run: runQueryBinding },
+              { key: 'Meta-Enter', preventDefault: true, run: runQueryBinding },
+            ])
+          ),
           basicSetup,
           this.sqlCompartment.of(this.buildSqlExtension()),
           this.themeCompartment.of(this.dark() ? oneDark : lightEditorTheme),
-          keymap.of([
-            {
-              key: 'Mod-Enter',
-              run: (editorView) => {
-                this.runQuery.emit(editorView.state.doc.toString());
-                return true;
-              },
-            },
-          ]),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               this.updatingFromEditor = true;

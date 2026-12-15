@@ -430,7 +430,7 @@ type Conn interface {
 	ImportSQL(ctx context.Context, database string, r io.Reader, totalBytes int64, stopOnError bool, onProgress func(ImportProgress)) error
 	ImportCSV(ctx context.Context, database, table string, r io.Reader, totalBytes int64, hasHeader bool, onProgress func(ImportProgress)) error
 	ExplainQuery(ctx context.Context, database, sqlText string) (*ExplainResult, error)
-	GlobalSearch(ctx context.Context, query string, limit int) ([]SearchResult, error)
+	GlobalSearch(ctx context.Context, query string, databases []string, limit int) ([]SearchResult, error)
 	ListUsers(ctx context.Context) ([]UserAccount, error)
 	ShowUserGrants(ctx context.Context, user, host string) ([]string, error)
 	CreateUser(ctx context.Context, req CreateUserRequest) (*DDLResult, error)

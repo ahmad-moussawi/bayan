@@ -12,6 +12,7 @@ import (
 	"woodb/internal/config"
 	"woodb/internal/db"
 	sshtunnel "woodb/internal/db/ssh"
+	"woodb/internal/secrets"
 	"woodb/internal/session"
 )
 
@@ -22,12 +23,16 @@ type sshLoginRequest struct {
 	User               string `json:"user"`
 	Password           string `json:"password"`
 	PrivateKey         string `json:"privateKey"`
+	PrivateKeyPath     string `json:"privateKeyPath"`
 	Passphrase         string `json:"passphrase"`
+	UseAgent           bool   `json:"useAgent"`
 	HostKeyFingerprint string `json:"hostKeyFingerprint"`
 }
 
 type loginRequest struct {
-	ServerID string           `json:"serverId"`
+	ConnectionID string           `json:"connectionId"`
+	Label        string           `json:"label"`
+	ServerID     string           `json:"serverId"`
 	Engine   string           `json:"engine"`
 	Host     string           `json:"host"`
 	Port     int              `json:"port"`
@@ -46,53 +51,97 @@ type authResponse struct {
 	CSRFToken string        `json:"csrfToken,omitempty"`
 }
 
-func handleLogin(cfg *config.Config, sessions *session.Manager, limiter *ipRateLimiter) http.HandlerFunc {
+type testConnectionResponse struct {
+	OK            bool   `json:"ok"`
+	Engine        string `json:"engine"`
+	ServerVersion string `json:"serverVersion"`
+	LatencyMs     int64  `json:"latencyMs"`
+}
+
+func dialConnectionFromRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	cfg *config.Config,
+	sec secrets.Store,
+	limiter *ipRateLimiter,
+	timeout time.Duration,
+) (db.ConnectionConfig, string, db.Conn, string, bool) {
+	if cfg.Mode == config.ModeServer && limiter != nil {
+		if !limiter.allow(clientIP(r), time.Now()) {
+			writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts, please try again shortly")
+			return db.ConnectionConfig{}, "", nil, "", false
+		}
+	}
+
+	var req loginRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return db.ConnectionConfig{}, "", nil, "", false
+	}
+
+	if cfg.Mode == config.ModeLocal && sec != nil && sec.Available() {
+		if connID := strings.TrimSpace(req.ConnectionID); connID != "" {
+			if req.Password == "" {
+				if val, err := sec.Get(secrets.DBPasswordKey(connID)); err == nil {
+					req.Password = val
+				}
+			}
+			if req.SSH != nil && req.SSH.Enabled && req.SSH.Password == "" && req.SSH.Passphrase == "" && !req.SSH.UseAgent {
+				if val, err := sec.Get(secrets.SSHSecretKey(connID)); err == nil {
+					if strings.TrimSpace(req.SSH.PrivateKeyPath) != "" || strings.TrimSpace(req.SSH.PrivateKey) != "" {
+						req.SSH.Passphrase = val
+					} else {
+						req.SSH.Password = val
+					}
+				}
+			}
+		}
+	}
+
+	connCfg, label, err := resolveConnectionConfig(cfg, req)
+	if err != nil {
+		status := http.StatusBadRequest
+		code := "invalid_request"
+		if strings.Contains(err.Error(), "host is not in allowed_hosts") {
+			status = http.StatusForbidden
+			code = "forbidden_host"
+		} else if strings.Contains(err.Error(), "only allowed in local mode") {
+			status = http.StatusForbidden
+			code = "forbidden_local_feature"
+		}
+		writeJSONError(w, status, code, err.Error())
+		return db.ConnectionConfig{}, "", nil, "", false
+	}
+
+	drv, err := db.Get(connCfg.Engine)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "unsupported_engine", err.Error())
+		return db.ConnectionConfig{}, "", nil, "", false
+	}
+
+	dialCtx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+
+	conn, err := drv.Open(dialCtx, connCfg)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "connection_failed", err.Error())
+		return db.ConnectionConfig{}, "", nil, "", false
+	}
+
+	ver, err := conn.ServerVersion(dialCtx)
+	if err != nil {
+		ver = ""
+	}
+	return connCfg, label, conn, ver, true
+}
+
+func handleLogin(cfg *config.Config, sessions *session.Manager, sec secrets.Store, limiter *ipRateLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if cfg.Mode == config.ModeServer && limiter != nil {
-			if !limiter.allow(clientIP(r), time.Now()) {
-				writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts, please try again shortly")
-				return
-			}
-		}
-
-		var req loginRequest
-		if err := decodeJSON(w, r, &req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
-			return
-		}
-
-		connCfg, label, err := resolveConnectionConfig(cfg, req)
-		if err != nil {
-			status := http.StatusBadRequest
-			code := "invalid_request"
-			if strings.Contains(err.Error(), "host is not in allowed_hosts") {
-				status = http.StatusForbidden
-				code = "forbidden_host"
-			}
-			writeJSONError(w, status, code, err.Error())
-			return
-		}
-
-		drv, err := db.Get(connCfg.Engine)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "unsupported_engine", err.Error())
-			return
-		}
-
-		dialCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		defer cancel()
-
-		conn, err := drv.Open(dialCtx, connCfg)
-		if err != nil {
-			writeJSONError(w, http.StatusBadGateway, "connection_failed", err.Error())
+		connCfg, label, conn, ver, ok := dialConnectionFromRequest(w, r, cfg, sec, limiter, 15*time.Second)
+		if !ok {
 			return
 		}
 		conn.SetPoolLimits(cfg.MaxOpenConns, cfg.MaxIdleConns)
-
-		ver, err := conn.ServerVersion(dialCtx)
-		if err != nil {
-			ver = ""
-		}
 
 		meta := session.Meta{
 			Label:         label,
@@ -108,7 +157,7 @@ func handleLogin(cfg *config.Config, sessions *session.Manager, limiter *ipRateL
 		}
 
 		// Close any previous session cookie cleanly before issuing a new one.
-		if prev, ok := sessionFromRequest(r, sessions); ok {
+		if prev, hasPrev := sessionFromRequest(r, sessions); hasPrev {
 			sessions.Delete(prev.ID)
 		}
 
@@ -132,6 +181,25 @@ func handleLogin(cfg *config.Config, sessions *session.Manager, limiter *ipRateL
 			Connected: true,
 			Session:   &sess.Meta,
 			CSRFToken: sess.CSRFToken,
+		})
+	}
+}
+
+func handleTestConnection(cfg *config.Config, sec secrets.Store, limiter *ipRateLimiter) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		_, _, conn, ver, ok := dialConnectionFromRequest(w, r, cfg, sec, limiter, 15*time.Second)
+		if !ok {
+			return
+		}
+		engine := conn.Capabilities().Engine
+		_ = conn.Close()
+
+		writeJSON(w, http.StatusOK, testConnectionResponse{
+			OK:            true,
+			Engine:        engine,
+			ServerVersion: ver,
+			LatencyMs:     time.Since(start).Milliseconds(),
 		})
 	}
 }
@@ -171,6 +239,11 @@ func handleMe(sessions *session.Manager) http.HandlerFunc {
 }
 
 func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.ConnectionConfig, string, error) {
+	if cfg.Mode != config.ModeLocal && req.SSH != nil &&
+		(strings.TrimSpace(req.SSH.PrivateKeyPath) != "" || req.SSH.UseAgent) {
+		return db.ConnectionConfig{}, "", fmt.Errorf("SSH privateKeyPath and useAgent are only allowed in local mode")
+	}
+
 	if id := strings.TrimSpace(req.ServerID); id != "" {
 		for _, srv := range cfg.Servers {
 			if srv.ID == id {
@@ -233,14 +306,17 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 		port = 3306
 	}
 
-	label := host
-	if socket != "" {
-		label = socket
-	} else if port != 3306 {
-		label = fmt.Sprintf("%s:%d", host, port)
-	}
-	if sshCfg != nil {
-		label += " (via SSH)"
+	label := strings.TrimSpace(req.Label)
+	if label == "" {
+		label = host
+		if socket != "" {
+			label = socket
+		} else if port != 3306 {
+			label = fmt.Sprintf("%s:%d", host, port)
+		}
+		if sshCfg != nil {
+			label += " (via SSH)"
+		}
 	}
 
 	return db.ConnectionConfig{
@@ -265,6 +341,8 @@ func mergeSSHConfig(preset *config.SSHPreset, req *sshLoginRequest) *sshtunnel.C
 			out.Port = preset.Port
 		}
 		out.User = strings.TrimSpace(preset.User)
+		out.PrivateKeyPath = strings.TrimSpace(preset.PrivateKeyPath)
+		out.UseAgent = preset.UseAgent
 		out.HostKeyFingerprint = strings.TrimSpace(preset.HostKeyFingerprint)
 	}
 	if req != nil {
@@ -283,8 +361,14 @@ func mergeSSHConfig(preset *config.SSHPreset, req *sshLoginRequest) *sshtunnel.C
 		if req.PrivateKey != "" {
 			out.PrivateKey = req.PrivateKey
 		}
+		if p := strings.TrimSpace(req.PrivateKeyPath); p != "" {
+			out.PrivateKeyPath = p
+		}
 		if req.Passphrase != "" {
 			out.Passphrase = req.Passphrase
+		}
+		if req.UseAgent {
+			out.UseAgent = true
 		}
 		if fp := strings.TrimSpace(req.HostKeyFingerprint); fp != "" {
 			out.HostKeyFingerprint = fp

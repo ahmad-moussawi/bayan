@@ -27,11 +27,15 @@ export interface SSHLoginConfig {
   user?: string;
   password?: string;
   privateKey?: string;
+  privateKeyPath?: string;
   passphrase?: string;
+  useAgent?: boolean;
   hostKeyFingerprint?: string;
 }
 
 export interface LoginRequest {
+  connectionId?: string;
+  label?: string;
   serverId?: string;
   engine?: string;
   host?: string;
@@ -43,6 +47,13 @@ export interface LoginRequest {
   tls?: string;
   readOnly?: boolean;
   ssh?: SSHLoginConfig;
+}
+
+export interface TestConnectionResponse {
+  ok: boolean;
+  engine: string;
+  serverVersion: string;
+  latencyMs: number;
 }
 
 export interface AuthResponse {

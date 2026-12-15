@@ -1,7 +1,14 @@
+import { Clipboard } from '@angular/cdk/clipboard';
+import {
+  CdkConnectedOverlay,
+  CdkOverlayOrigin,
+  ConnectedPosition,
+} from '@angular/cdk/overlay';
 import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
@@ -18,8 +25,12 @@ import {
   LucideChevronLeft,
   LucideChevronRight,
   LucidePlus,
+  LucideRedo2,
   LucideRefreshCw,
+  LucideRotateCcw,
+  LucideSave,
   LucideTrash2,
+  LucideUndo2,
 } from '@lucide/angular';
 import {
   AlterTableRequest,
@@ -33,6 +44,18 @@ import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
+import {
+  CellEditorKind,
+  fromBooleanSelection,
+  fromHtmlDateTimeValue,
+  parseEnumValues,
+  parseTsvMatrix,
+  resolveCellEditorKind,
+  toBooleanSelection,
+  toHtmlDateTimeValue,
+  toHtmlDateValue,
+  toHtmlTimeValue,
+} from './cell-editor.utils';
 import { RowInspectorComponent } from './row-inspector.component';
 import { TableFilterBarComponent } from './table-filter-bar.component';
 import { TableOperationsComponent } from './table-operations.component';
@@ -42,17 +65,36 @@ interface EditingCell {
   colIndex: number;
 }
 
+interface PendingCellEdit {
+  rowIndex: number;
+  colIndex: number;
+  columnName: string;
+  origValue: unknown;
+  newValue: string | null;
+}
+
 interface InsertFieldState {
   column: ColumnInfo;
   isNull: boolean;
   value: string;
 }
 
+const NULL_SENTINEL = '__WOODB_NULL__';
+
+const MULTILINE_POSITIONS: ConnectedPosition[] = [
+  { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 4 },
+  { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 4 },
+  { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -4 },
+  { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
+];
+
 @Component({
   selector: 'app-table-browser',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CdkScrollable,
+    CdkOverlayOrigin,
+    CdkConnectedOverlay,
     FormsModule,
     RowInspectorComponent,
     TableFilterBarComponent,
@@ -64,9 +106,13 @@ interface InsertFieldState {
     LucideArrowDown,
     LucideChevronLeft,
     LucideChevronRight,
+    LucideUndo2,
+    LucideRedo2,
+    LucideSave,
+    LucideRotateCcw,
   ],
   template: `
-    <div class="flex h-full flex-col overflow-hidden">
+    <div (keydown)="onHostKeydown($event)" class="flex h-full flex-col overflow-hidden">
       <!-- Top Action Bar -->
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2 sm:grid sm:grid-cols-[1fr_auto_1fr]">
         <div class="justify-self-start">
@@ -154,7 +200,7 @@ interface InsertFieldState {
               [columns]="schema()?.columns ?? []"
               [filters]="activeFilters()"
               [pageColumns]="pageColumns()"
-              [pageRows]="rowPage()?.rows ?? []"
+              [pageRows]="displayRows()"
               (filtersChange)="onFiltersChange($event)"
             />
 
@@ -163,7 +209,7 @@ interface InsertFieldState {
               @if (loading() && !rowPage()) {
                 <div class="p-6 text-xs text-[var(--text-muted)]">Loading rows...</div>
               } @else if (rowPage(); as pageData) {
-                <table class="w-max min-w-full table-fixed border-collapse text-left text-xs">
+                <table [style.width.px]="totalTableWidth()" class="table-fixed border-collapse text-left text-xs">
                   <colgroup>
                     @if (!isReadOnly()) {
                       <col style="width: 36px" />
@@ -185,11 +231,14 @@ interface InsertFieldState {
                         </th>
                       }
                       @for (col of pageData.columns; track col.name) {
-                        <th class="overflow-hidden border-r border-[var(--border-subtle)] px-2 py-2 font-semibold">
+                        <th
+                          [style.max-width.px]="getColumnWidth(col)"
+                          class="relative overflow-hidden border-r border-[var(--border-subtle)] px-2 py-2 font-semibold select-none"
+                        >
                           <button
                             type="button"
                             (click)="toggleSort(col.name)"
-                            class="flex w-full min-w-0 items-center gap-1 text-left hover:text-[var(--accent)]"
+                            class="flex w-full min-w-0 items-center gap-1 pr-1 text-left hover:text-[var(--accent)]"
                           >
                             <span class="truncate">{{ col.name }}</span>
                             <span class="shrink-0 text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
@@ -201,6 +250,12 @@ interface InsertFieldState {
                               }
                             }
                           </button>
+                          <div
+                            (mousedown)="startColumnResize($event, col)"
+                            (dblclick)="resetColumnWidth($event, col.name)"
+                            title="Drag to resize column (double-click to reset)"
+                            class="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-[var(--accent)]/60"
+                          ></div>
                         </th>
                       }
                     </tr>
@@ -216,7 +271,7 @@ interface InsertFieldState {
                         </td>
                       </tr>
                     } @else {
-                      @for (row of pageData.rows; track $index; let rowIdx = $index) {
+                      @for (row of displayRows(); track $index; let rowIdx = $index) {
                         <tr
                           [class.bg-[var(--accent)]/8]="inspectedRowIndex() === rowIdx"
                           class="h-7 cursor-pointer hover:bg-[var(--bg-elevated)]/60"
@@ -235,35 +290,86 @@ interface InsertFieldState {
                             </td>
                           }
                           @for (cell of row; track $index; let colIdx = $index) {
-                            @if (isEditingCell(rowIdx, colIdx)) {
+                            @let colMeta = pageData.columns[colIdx];
+                            @let editingHere = isEditingCell(rowIdx, colIdx);
+                            @let pendingHere = hasPendingEdit(rowIdx, colIdx);
+                            @let flashHere = isCellSavedFlash(rowIdx, colIdx);
+                            @let activeHere = isActiveCell(rowIdx, colIdx);
+                            @if (editingHere && inlineEditorKind() !== 'multiline') {
                               <td
+                                [attr.data-cell]="rowIdx + ':' + colIdx"
+                                [style.max-width.px]="getColumnWidth(colMeta)"
                                 (click)="$event.stopPropagation()"
                                 (dblclick)="$event.stopPropagation()"
-                                class="relative h-7 border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 align-middle ring-2 ring-inset ring-[var(--accent)]"
+                                class="relative h-7 overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 align-middle ring-2 ring-inset ring-[var(--accent)]"
                               >
-                                <input
-                                  #inlineInput
-                                  [ngModel]="inlineValue()"
-                                  (ngModelChange)="onInlineValueChange($event)"
-                                  (keydown)="onInlineKeydown($event)"
-                                  (blur)="onInlineBlur()"
-                                  [disabled]="saving()"
-                                  [placeholder]="inlineNull() ? 'NULL' : ''"
-                                  type="text"
-                                  aria-label="Edit cell value"
-                                  class="block h-full w-full border-0 bg-transparent px-2 py-0 font-mono text-xs text-[var(--text-primary)] outline-none placeholder:italic placeholder:text-[var(--text-muted)]"
-                                />
+                                @if (inlineEditorKind() === 'enum') {
+                                  <select
+                                    #inlineSelect
+                                    [value]="inlineNull() ? nullSentinel : inlineValue()"
+                                    (change)="onInlineSelectChange($any($event.target).value)"
+                                    (keydown)="onInlineSelectKeydown($event)"
+                                    (blur)="onInlineBlur()"
+                                    aria-label="Select enum value"
+                                    class="block h-full w-full border-0 bg-[var(--bg-panel)] px-1.5 py-0 font-mono text-xs text-[var(--text-primary)] outline-none"
+                                  >
+                                    @if (inlineColNullable()) {
+                                      <option [value]="nullSentinel">NULL</option>
+                                    }
+                                    @for (opt of inlineEnumOptions(); track opt) {
+                                      <option [value]="opt">{{ opt }}</option>
+                                    }
+                                  </select>
+                                } @else if (inlineEditorKind() === 'boolean') {
+                                  <select
+                                    #inlineSelect
+                                    [value]="inlineNull() ? nullSentinel : inlineValue()"
+                                    (change)="onInlineBoolChange($any($event.target).value)"
+                                    (keydown)="onInlineSelectKeydown($event)"
+                                    (blur)="onInlineBlur()"
+                                    aria-label="Select boolean value"
+                                    class="block h-full w-full border-0 bg-[var(--bg-panel)] px-1.5 py-0 font-mono text-xs text-[var(--text-primary)] outline-none"
+                                  >
+                                    @if (inlineColNullable()) {
+                                      <option [value]="nullSentinel">NULL</option>
+                                    }
+                                    <option value="1">true (1)</option>
+                                    <option value="0">false (0)</option>
+                                  </select>
+                                } @else {
+                                  <input
+                                    #inlineInput
+                                    [value]="inlineNull() ? '' : inlineValue()"
+                                    (input)="onInlineValueChange($any($event.target).value)"
+                                    (keydown)="onInlineKeydown($event)"
+                                    (blur)="onInlineBlur()"
+                                    [placeholder]="inlineNull() ? 'NULL' : ''"
+                                    [type]="htmlInputType()"
+                                    [attr.step]="inlineEditorKind() === 'datetime' || inlineEditorKind() === 'time' ? '1' : null"
+                                    aria-label="Edit cell value"
+                                    class="block h-full w-full border-0 bg-transparent px-2 py-0 font-mono text-xs text-[var(--text-primary)] outline-none placeholder:italic placeholder:text-[var(--text-muted)]"
+                                  />
+                                }
                               </td>
                             } @else {
                               <td
+                                cdkOverlayOrigin
+                                #cellOverlayOrigin="cdkOverlayOrigin"
+                                [attr.data-cell]="rowIdx + ':' + colIdx"
+                                [style.max-width.px]="getColumnWidth(colMeta)"
                                 (click)="selectCell(rowIdx, colIdx)"
                                 (dblclick)="startInlineEdit(rowIdx, colIdx, $event)"
                                 (keydown)="onCellKeydown($event, rowIdx, colIdx)"
-                                [tabindex]="isActiveCell(rowIdx, colIdx) ? 0 : -1"
-                                [class.ring-1]="isActiveCell(rowIdx, colIdx)"
-                                [class.ring-inset]="isActiveCell(rowIdx, colIdx)"
-                                [class.ring-[var(--accent)]/70]="isActiveCell(rowIdx, colIdx)"
-                                [title]="!isReadOnly() && !pageData.columns[colIdx].isBinary ? 'Click to inspect row, double-click or press F2/Enter to edit inline' : 'Click to inspect row'"
+                                (paste)="onCellPaste($event, rowIdx, colIdx)"
+                                [tabindex]="activeHere ? 0 : -1"
+                                [class.bg-amber-500/15]="pendingHere && !flashHere"
+                                [class.ring-2]="activeHere || (editingHere && inlineEditorKind() === 'multiline')"
+                                [class.ring-1]="!activeHere && (pendingHere || flashHere)"
+                                [class.ring-inset]="activeHere || pendingHere || flashHere || editingHere"
+                                [class.ring-[var(--accent)]]="(activeHere && !flashHere) || editingHere"
+                                [class.ring-amber-500/50]="pendingHere && !activeHere && !flashHere && !editingHere"
+                                [class.ring-emerald-500]="flashHere"
+                                [title]="!isReadOnly() && !colMeta.isBinary ? 'Type, press F2/Enter, or double-click to edit inline' : 'Click to inspect row'"
                                 class="h-7 overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-2 py-0 align-middle font-mono outline-none"
                               >
                                 @if (cell === null || cell === undefined) {
@@ -272,6 +378,72 @@ interface InsertFieldState {
                                   {{ formatCell(cell) }}
                                 }
                               </td>
+
+                              @if (editingHere && inlineEditorKind() === 'multiline') {
+                                <ng-template
+                                  cdkConnectedOverlay
+                                  [cdkConnectedOverlayOrigin]="cellOverlayOrigin"
+                                  [cdkConnectedOverlayOpen]="true"
+                                  [cdkConnectedOverlayHasBackdrop]="true"
+                                  cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+                                  [cdkConnectedOverlayPositions]="multilinePositions"
+                                  (backdropClick)="stageActiveInlineEdit()"
+                                >
+                                  <div
+                                    (click)="$event.stopPropagation()"
+                                    (keydown)="$event.stopPropagation()"
+                                    class="w-80 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5 text-xs text-[var(--text-primary)] shadow-2xl"
+                                  >
+                                    <div class="mb-1.5 flex items-center justify-between gap-2">
+                                      <div class="min-w-0 truncate font-mono text-[11px] font-semibold">
+                                        {{ colMeta.name }}
+                                        <span class="font-normal text-[var(--text-muted)]">{{ colMeta.type }}</span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        (click)="toggleMultilineNull()"
+                                        [class.border-[var(--accent)]]="inlineNull()"
+                                        [class.bg-[var(--accent)]/15]="inlineNull()"
+                                        [class.text-[var(--accent)]]="inlineNull()"
+                                        class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-muted)]"
+                                      >
+                                        NULL
+                                      </button>
+                                    </div>
+                                    <textarea
+                                      #inlineTextarea
+                                      [value]="inlineNull() ? '' : inlineValue()"
+                                      (input)="onInlineValueChange($any($event.target).value)"
+                                      (keydown)="onMultilineKeydown($event)"
+                                      [placeholder]="inlineNull() ? 'NULL' : ''"
+                                      rows="5"
+                                      aria-label="Edit multiline cell value"
+                                      class="block w-full resize-y rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 font-mono text-xs leading-relaxed placeholder:italic placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                                    ></textarea>
+                                    <div class="mt-2 flex items-center justify-between gap-2">
+                                      <span class="text-[10px] text-[var(--text-muted)]">
+                                        ⌘/Ctrl+Enter: Apply · Esc: Cancel
+                                      </span>
+                                      <div class="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          (click)="cancelInlineEdit()"
+                                          class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium"
+                                        >
+                                          Cancel
+                                        </button>
+                                        <button
+                                          type="button"
+                                          (click)="stageActiveInlineEdit()"
+                                          class="rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white dark:text-slate-950"
+                                        >
+                                          Apply
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </ng-template>
+                              }
                             }
                           }
                         </tr>
@@ -282,12 +454,73 @@ interface InsertFieldState {
               }
             </div>
 
+            <!-- Pending Changes Sticky Batch Bar -->
+            @if (!isReadOnly() && pendingCount() > 0) {
+              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs">
+                <div class="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-300">
+                  <span>
+                    {{ pendingCount() }} unsaved cell{{ pendingCount() === 1 ? '' : 's' }}
+                    in {{ pendingRowCount() }} row{{ pendingRowCount() === 1 ? '' : 's' }}
+                  </span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    (click)="undoPendingEdit()"
+                    [disabled]="!canUndo() || committingBatch()"
+                    title="Undo (Cmd/Ctrl+Z)"
+                    class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium hover:opacity-85 disabled:opacity-40"
+                  >
+                    <svg lucideUndo2 [size]="12"></svg>
+                    <span>Undo</span>
+                  </button>
+                  <button
+                    type="button"
+                    (click)="redoPendingEdit()"
+                    [disabled]="!canRedo() || committingBatch()"
+                    title="Redo (Cmd/Ctrl+Shift+Z)"
+                    class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium hover:opacity-85 disabled:opacity-40"
+                  >
+                    <svg lucideRedo2 [size]="12"></svg>
+                    <span>Redo</span>
+                  </button>
+                  <button
+                    type="button"
+                    (click)="discardPendingEdits()"
+                    [disabled]="committingBatch()"
+                    title="Discard all pending edits"
+                    class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium hover:opacity-85 disabled:opacity-40"
+                  >
+                    <svg lucideRotateCcw [size]="12"></svg>
+                    <span>Discard</span>
+                  </button>
+                  <button
+                    type="button"
+                    (click)="commitPendingEdits()"
+                    [disabled]="committingBatch()"
+                    title="Commit all staged edits to database (Cmd/Ctrl+S)"
+                    class="inline-flex h-6 items-center gap-1 rounded bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+                  >
+                    <svg lucideSave [size]="12"></svg>
+                    <span>{{ committingBatch() ? 'Committing...' : 'Commit Changes' }}</span>
+                  </button>
+                </div>
+              </div>
+            }
+
             <!-- Pagination Footer -->
             @if (rowPage(); as pageData) {
               <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2 text-xs text-[var(--text-muted)]">
-                <div>
-                  Showing <strong class="text-[var(--text-primary)]">{{ rangeStart() }}–{{ rangeEnd() }}</strong>
-                  of <strong class="text-[var(--text-primary)]">{{ pageData.totalRows }}</strong> rows
+                <div class="flex items-center gap-3">
+                  <span>
+                    Showing <strong class="text-[var(--text-primary)]">{{ rangeStart() }}–{{ rangeEnd() }}</strong>
+                    of <strong class="text-[var(--text-primary)]">{{ pageData.totalRows }}</strong> rows
+                  </span>
+                  @if (!isReadOnly()) {
+                    <span class="hidden text-[11px] text-[var(--text-muted)] xl:inline">
+                      Type / F2 / Dbl-click: Edit · Enter: Stage · ⌘S: Commit · ⌘Z: Undo · Esc: Cancel · Alt+0: NULL
+                    </span>
+                  }
                 </div>
 
                 <div class="flex items-center gap-2">
@@ -548,9 +781,12 @@ interface InsertFieldState {
             [primaryKey]="rowPage()?.primaryKey ?? []"
             [readOnly]="isReadOnly()"
             [saving]="saving()"
+            [width]="workspace.rightPanelWidth()"
             (closePanel)="workspace.rightPanelOpen.set(false)"
             (navigateRow)="stepInspectedRow($event)"
             (saveChanges)="saveInspectorChanges($event)"
+            (widthChange)="workspace.setRightPanelWidth($event)"
+            (widthReset)="workspace.resetRightPanelWidth()"
           />
         }
       </div>
@@ -971,13 +1207,24 @@ interface InsertFieldState {
 export class TableBrowserComponent {
   private readonly api = inject(DbApiService);
   private readonly auth = inject(AuthService);
+  private readonly clipboard = inject(Clipboard);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly hostEl = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly schemaStore = inject(SchemaStoreService);
   readonly workspace = inject(WorkspaceService);
 
   readonly database = input.required<string>();
   readonly table = input.required<string>();
 
+  readonly nullSentinel = NULL_SENTINEL;
+  readonly multilinePositions = MULTILINE_POSITIONS;
+  readonly minColumnWidth = 72;
+  readonly defaultMaxColumnWidth = 240;
+  readonly maxColumnWidth = 480;
+
   private readonly inlineInputRef = viewChild<ElementRef<HTMLInputElement>>('inlineInput');
+  private readonly inlineSelectRef = viewChild<ElementRef<HTMLSelectElement>>('inlineSelect');
+  private readonly inlineTextareaRef = viewChild<ElementRef<HTMLTextAreaElement>>('inlineTextarea');
   private readonly insertDialogRef = viewChild<ElementRef<HTMLDialogElement>>('insertDialog');
   private readonly deleteDialogRef = viewChild<ElementRef<HTMLDialogElement>>('deleteDialog');
   private readonly columnDialogRef = viewChild<ElementRef<HTMLDialogElement>>('columnDialog');
@@ -990,6 +1237,7 @@ export class TableBrowserComponent {
   readonly rowPage = signal<RowPage | null>(null);
   readonly loading = signal(false);
   readonly saving = signal(false);
+  readonly committingBatch = signal(false);
   readonly error = signal<string | null>(null);
 
   readonly page = signal(1);
@@ -1002,10 +1250,22 @@ export class TableBrowserComponent {
   readonly inspectedRowIndex = signal<number | null>(null);
   readonly activeCell = signal<EditingCell | null>(null);
   readonly editingCell = signal<EditingCell | null>(null);
+  readonly inlineEditorKind = signal<CellEditorKind>('text');
+  readonly inlineEnumOptions = signal<string[]>([]);
+  readonly inlineColNullable = signal<boolean>(true);
   readonly inlineValue = signal('');
   readonly inlineNull = signal(false);
+
+  readonly pendingEdits = signal<Record<string, PendingCellEdit>>({});
+  readonly undoStack = signal<Record<string, PendingCellEdit>[]>([]);
+  readonly redoStack = signal<Record<string, PendingCellEdit>[]>([]);
+  readonly savedCellsFlash = signal<Set<string>>(new Set());
+  readonly columnWidths = signal<Record<string, number>>({});
+
+  private inlineFocusMode: 'select' | 'end' | 'start' = 'select';
   private cancellingInline = false;
-  private committingInline = false;
+  private flashTimer: ReturnType<typeof setTimeout> | null = null;
+  private removeResizeListeners: (() => void) | null = null;
 
   readonly insertFields = signal<InsertFieldState[]>([]);
   readonly alterPreviewSQL = signal<string | null>(null);
@@ -1034,9 +1294,42 @@ export class TableBrowserComponent {
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
   readonly selectedCount = computed(() => this.selectedRowIndices().size);
   readonly pageColumns = computed(() => this.rowPage()?.columns ?? []);
+  readonly totalTableWidth = computed(() => {
+    const cols = this.rowPage()?.columns ?? [];
+    const checkboxWidth = this.isReadOnly() ? 0 : 36;
+    return checkboxWidth + cols.reduce((sum, col) => sum + this.getColumnWidth(col), 0);
+  });
+  readonly pendingCount = computed(() => Object.keys(this.pendingEdits()).length);
+  readonly pendingRowCount = computed(
+    () => new Set(Object.values(this.pendingEdits()).map((e) => e.rowIndex)).size
+  );
+  readonly canUndo = computed(() => this.undoStack().length > 0);
+  readonly canRedo = computed(() => this.redoStack().length > 0);
+
+  readonly displayRows = computed<unknown[][]>(() => {
+    const base = this.rowPage()?.rows ?? [];
+    const pending = this.pendingEdits();
+    if (Object.keys(pending).length === 0) {
+      return base;
+    }
+    return base.map((row, rowIdx) => {
+      let cloned: unknown[] | null = null;
+      for (let colIdx = 0; colIdx < row.length; colIdx++) {
+        const hit = pending[`${rowIdx}:${colIdx}`];
+        if (hit) {
+          if (!cloned) {
+            cloned = [...row];
+          }
+          cloned[colIdx] = hit.newValue;
+        }
+      }
+      return cloned ?? row;
+    });
+  });
+
   readonly inspectedRow = computed(() => {
     const idx = this.inspectedRowIndex();
-    const rows = this.rowPage()?.rows ?? [];
+    const rows = this.displayRows();
     if (idx === null || idx < 0 || idx >= rows.length) {
       return null;
     }
@@ -1073,6 +1366,13 @@ export class TableBrowserComponent {
   });
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.removeResizeListeners?.();
+      if (this.flashTimer) {
+        clearTimeout(this.flashTimer);
+      }
+    });
+
     effect(() => {
       const db = this.database();
       const tbl = this.table();
@@ -1085,6 +1385,8 @@ export class TableBrowserComponent {
         this.inspectedRowIndex.set(null);
         this.activeCell.set(null);
         this.editingCell.set(null);
+        this.columnWidths.set({});
+        this.clearPendingState();
         void this.loadAll(db, tbl);
       });
     });
@@ -1098,9 +1400,45 @@ export class TableBrowserComponent {
         }
       });
     });
+
+    effect(() => {
+      const inputEl = this.inlineInputRef()?.nativeElement;
+      const selectEl = this.inlineSelectRef()?.nativeElement;
+      const textareaEl = this.inlineTextareaRef()?.nativeElement;
+      untracked(() => {
+        if (inputEl) {
+          inputEl.focus();
+          const kind = this.inlineEditorKind();
+          if (kind === 'text') {
+            const len = inputEl.value.length;
+            if (this.inlineFocusMode === 'end') {
+              inputEl.setSelectionRange(len, len);
+            } else if (this.inlineFocusMode === 'start') {
+              inputEl.setSelectionRange(0, 0);
+            } else {
+              inputEl.select();
+            }
+          }
+          return;
+        }
+        if (selectEl) {
+          selectEl.focus();
+          return;
+        }
+        if (textareaEl) {
+          textareaEl.focus();
+          const len = textareaEl.value.length;
+          textareaEl.setSelectionRange(len, len);
+        }
+      });
+    });
   }
 
   getColumnWidth(col: ResultColumn): number {
+    const custom = this.columnWidths()[col.name];
+    if (custom !== undefined) {
+      return Math.min(this.maxColumnWidth, Math.max(this.minColumnWidth, custom));
+    }
     const t = col.type.toLowerCase();
     let baseWidth = 168;
     if (t.startsWith('tinyint(1)') || t === 'bool' || t === 'boolean') {
@@ -1114,12 +1452,54 @@ export class TableBrowserComponent {
     } else if (/^(datetime|timestamp)/.test(t)) {
       baseWidth = 172;
     } else if (/text|json|blob/.test(t)) {
-      baseWidth = 240;
+      baseWidth = 220;
     } else if (/^(varchar|char|enum|set)/.test(t)) {
       baseWidth = 180;
     }
     const headerMin = col.name.length * 8 + 56;
-    return Math.min(280, Math.max(96, baseWidth, headerMin));
+    return Math.min(this.defaultMaxColumnWidth, Math.max(96, baseWidth, headerMin));
+  }
+
+  startColumnResize(event: MouseEvent, col: ResultColumn): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.removeResizeListeners?.();
+
+    const startX = event.clientX;
+    const startWidth = this.getColumnWidth(col);
+
+    const onMouseMove = (moveEv: MouseEvent) => {
+      const nextWidth = Math.min(
+        this.maxColumnWidth,
+        Math.max(this.minColumnWidth, Math.round(startWidth + (moveEv.clientX - startX)))
+      );
+      this.columnWidths.update((curr) => ({ ...curr, [col.name]: nextWidth }));
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      this.removeResizeListeners = null;
+    };
+
+    const onMouseUp = () => cleanup();
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    this.removeResizeListeners = cleanup;
+  }
+
+  resetColumnWidth(event: MouseEvent, colName: string): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.columnWidths.update((curr) => {
+      if (!(colName in curr)) {
+        return curr;
+      }
+      const next = { ...curr };
+      delete next[colName];
+      return next;
+    });
   }
 
   async refresh(): Promise<void> {
@@ -1144,6 +1524,7 @@ export class TableBrowserComponent {
       this.rowPage.set(rowsRes);
       this.selectedRowIndices.set(new Set());
       this.editingCell.set(null);
+      this.clearPendingState();
       if (
         this.inspectedRowIndex() !== null &&
         this.inspectedRowIndex()! >= rowsRes.rows.length
@@ -1171,6 +1552,7 @@ export class TableBrowserComponent {
       this.rowPage.set(rowsRes);
       this.selectedRowIndices.set(new Set());
       this.editingCell.set(null);
+      this.clearPendingState();
       if (
         this.inspectedRowIndex() !== null &&
         this.inspectedRowIndex()! >= rowsRes.rows.length
@@ -1285,25 +1667,274 @@ export class TableBrowserComponent {
     return ac !== null && ac.rowIndex === rowIdx && ac.colIndex === colIdx;
   }
 
+  hasPendingEdit(rowIdx: number, colIdx: number): boolean {
+    return Object.prototype.hasOwnProperty.call(this.pendingEdits(), `${rowIdx}:${colIdx}`);
+  }
+
+  isCellSavedFlash(rowIdx: number, colIdx: number): boolean {
+    return this.savedCellsFlash().has(`${rowIdx}:${colIdx}`);
+  }
+
+  htmlInputType(): string {
+    switch (this.inlineEditorKind()) {
+      case 'date':
+        return 'date';
+      case 'datetime':
+        return 'datetime-local';
+      case 'time':
+        return 'time';
+      default:
+        return 'text';
+    }
+  }
+
+  onHostKeydown(event: KeyboardEvent): void {
+    const mod = event.metaKey || event.ctrlKey;
+    if (!mod || this.isReadOnly() || this.subView() !== 'data') {
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (key === 's') {
+      if (this.pendingCount() > 0 || this.editingCell()) {
+        event.preventDefault();
+        void this.commitPendingEdits();
+      }
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    const tag = target?.tagName?.toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      return;
+    }
+    if (key === 'z' && !event.shiftKey && this.canUndo()) {
+      event.preventDefault();
+      this.undoPendingEdit();
+    } else if (((key === 'z' && event.shiftKey) || key === 'y') && this.canRedo()) {
+      event.preventDefault();
+      this.redoPendingEdit();
+    }
+  }
+
   selectCell(rowIdx: number, colIdx: number): void {
     this.activeCell.set({ rowIndex: rowIdx, colIndex: colIdx });
     this.inspectedRowIndex.set(rowIdx);
     this.workspace.rightPanelOpen.set(true);
+    this.focusCellElement(rowIdx, colIdx);
+  }
+
+  private focusCellElement(rowIdx: number, colIdx: number): void {
+    setTimeout(() => {
+      const td = this.hostEl.nativeElement.querySelector<HTMLElement>(
+        `td[data-cell="${rowIdx}:${colIdx}"]`
+      );
+      if (td) {
+        td.focus();
+        if (typeof td.scrollIntoView === 'function') {
+          td.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      }
+    }, 0);
+  }
+
+  private moveActiveCell(rowDelta: number, colDelta: number): void {
+    const curr = this.activeCell();
+    if (!curr) {
+      return;
+    }
+    const next = this.computeAdjacentCell(curr.rowIndex, curr.colIndex, rowDelta, colDelta);
+    if (!next) {
+      return;
+    }
+    this.activeCell.set(next);
+    this.inspectedRowIndex.set(next.rowIndex);
+    this.focusCellElement(next.rowIndex, next.colIndex);
+  }
+
+  private computeAdjacentCell(
+    rowIdx: number,
+    colIdx: number,
+    rowDelta: number,
+    colDelta: number
+  ): EditingCell | null {
+    const pageData = this.rowPage();
+    if (!pageData || pageData.rows.length === 0 || pageData.columns.length === 0) {
+      return null;
+    }
+    const maxRow = pageData.rows.length - 1;
+    const maxCol = pageData.columns.length - 1;
+    const nextRow = Math.min(maxRow, Math.max(0, rowIdx + rowDelta));
+    const nextCol = Math.min(maxCol, Math.max(0, colIdx + colDelta));
+    if (nextRow === rowIdx && nextCol === colIdx) {
+      return null;
+    }
+    return { rowIndex: nextRow, colIndex: nextCol };
+  }
+
+  private computeNextWrappedCell(
+    rowIdx: number,
+    colIdx: number,
+    direction: -1 | 1,
+    skipBinary: boolean
+  ): EditingCell | null {
+    const pageData = this.rowPage();
+    if (!pageData || pageData.rows.length === 0 || pageData.columns.length === 0) {
+      return null;
+    }
+    const numRows = pageData.rows.length;
+    const numCols = pageData.columns.length;
+    let r = rowIdx;
+    let c = colIdx + direction;
+
+    while (r >= 0 && r < numRows) {
+      if (c >= numCols) {
+        r += 1;
+        c = 0;
+        continue;
+      }
+      if (c < 0) {
+        r -= 1;
+        c = numCols - 1;
+        continue;
+      }
+      if (!skipBinary || !pageData.columns[c]?.isBinary) {
+        return { rowIndex: r, colIndex: c };
+      }
+      c += direction;
+    }
+    return null;
   }
 
   onCellKeydown(event: KeyboardEvent, rowIdx: number, colIdx: number): void {
+    if (this.isEditingCell(rowIdx, colIdx)) {
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      this.moveActiveCell(0, 1);
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      this.moveActiveCell(0, -1);
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.moveActiveCell(1, 0);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.moveActiveCell(-1, 0);
+      return;
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      const next = this.computeNextWrappedCell(rowIdx, colIdx, event.shiftKey ? -1 : 1, false);
+      if (next) {
+        this.activeCell.set(next);
+        this.inspectedRowIndex.set(next.rowIndex);
+        this.focusCellElement(next.rowIndex, next.colIndex);
+      }
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.activeCell.set(null);
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
+      const rows = this.displayRows();
+      const raw = rows[rowIdx]?.[colIdx];
+      const text = raw === null || raw === undefined ? 'NULL' : this.formatCell(raw);
+      this.clipboard.copy(text);
+      return;
+    }
     if (event.key === 'F2' || event.key === 'Enter') {
       if (event.isComposing || event.keyCode === 229) {
         return;
       }
       event.preventDefault();
-      this.startInlineEdit(rowIdx, colIdx);
+      this.startInlineEdit(rowIdx, colIdx, undefined, {
+        focusMode: event.key === 'F2' ? 'end' : 'select',
+      });
+      return;
+    }
+    if (
+      (event.altKey && event.key === '0') ||
+      ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key === 'Backspace')
+    ) {
+      event.preventDefault();
+      this.stageSingleCell(rowIdx, colIdx, null);
+      return;
+    }
+    if (event.key === 'Backspace' || event.key === 'Delete') {
+      event.preventDefault();
+      this.startInlineEdit(rowIdx, colIdx, undefined, {
+        initialText: '',
+        focusMode: 'end',
+      });
+      return;
+    }
+    if (
+      event.key.length === 1 &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.isComposing
+    ) {
+      event.preventDefault();
+      this.startInlineEdit(rowIdx, colIdx, undefined, {
+        initialText: event.key,
+        focusMode: 'end',
+      });
+    }
+  }
+
+  onCellPaste(event: ClipboardEvent, rowIdx: number, colIdx: number): void {
+    if (this.isReadOnly() || this.isEditingCell(rowIdx, colIdx)) {
+      return;
+    }
+    const pageData = this.rowPage();
+    if (!pageData) {
+      return;
+    }
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    const matrix = parseTsvMatrix(text);
+    if (matrix.length === 0) {
+      return;
+    }
+    event.preventDefault();
+
+    const edits: { rowIndex: number; colIndex: number; newValue: string | null }[] = [];
+    for (let r = 0; r < matrix.length; r++) {
+      const targetRow = rowIdx + r;
+      if (targetRow >= pageData.rows.length) {
+        break;
+      }
+      for (let c = 0; c < matrix[r].length; c++) {
+        const targetCol = colIdx + c;
+        if (targetCol >= pageData.columns.length) {
+          break;
+        }
+        if (pageData.columns[targetCol].isBinary) {
+          continue;
+        }
+        edits.push({
+          rowIndex: targetRow,
+          colIndex: targetCol,
+          newValue: matrix[r][c],
+        });
+      }
+    }
+    if (edits.length > 0) {
+      this.stageCellEdits(edits);
     }
   }
 
   stepInspectedRow(delta: -1 | 1): void {
     const idx = this.inspectedRowIndex();
-    const total = this.rowPage()?.rows.length ?? 0;
+    const total = this.displayRows().length;
     if (idx === null || total === 0) {
       return;
     }
@@ -1318,27 +1949,61 @@ export class TableBrowserComponent {
     return ed !== null && ed.rowIndex === rowIdx && ed.colIndex === colIdx;
   }
 
-  startInlineEdit(rowIdx: number, colIdx: number, event?: Event): void {
+  startInlineEdit(
+    rowIdx: number,
+    colIdx: number,
+    event?: Event,
+    opts?: { initialText?: string; focusMode?: 'select' | 'end' | 'start' }
+  ): void {
     event?.stopPropagation();
     this.activeCell.set({ rowIndex: rowIdx, colIndex: colIdx });
     this.inspectedRowIndex.set(rowIdx);
-    this.workspace.rightPanelOpen.set(true);
     const pageData = this.rowPage();
-    if (!pageData || this.isReadOnly() || pageData.columns[colIdx]?.isBinary) {
+    const col = pageData?.columns[colIdx];
+    if (!pageData || !col || this.isReadOnly() || col.isBinary) {
       return;
     }
-    const raw = pageData.rows[rowIdx][colIdx];
-    const isNull = raw === null || raw === undefined;
-    this.editingCell.set({ rowIndex: rowIdx, colIndex: colIdx });
-    this.inlineNull.set(isNull);
-    this.inlineValue.set(isNull ? '' : this.formatCell(raw));
-    queueMicrotask(() => {
-      const el = this.inlineInputRef()?.nativeElement;
-      if (el) {
-        el.focus();
-        el.select();
+    if (event) {
+      this.workspace.rightPanelOpen.set(true);
+    }
+
+    const colInfo = this.schema()?.columns.find((c) => c.name === col.name);
+    const currentRaw = this.displayRows()[rowIdx]?.[colIdx];
+    const resolvedKind = resolveCellEditorKind(col, colInfo, currentRaw);
+    const kind: CellEditorKind =
+      opts?.initialText !== undefined && resolvedKind !== 'enum' && resolvedKind !== 'boolean'
+        ? 'text'
+        : resolvedKind;
+
+    this.inlineEditorKind.set(kind);
+    this.inlineColNullable.set(colInfo?.nullable ?? true);
+    this.inlineEnumOptions.set(
+      kind === 'enum' ? parseEnumValues(colInfo?.type || col.type || '') : []
+    );
+    this.inlineFocusMode = opts?.focusMode ?? 'select';
+
+    if (opts?.initialText !== undefined) {
+      this.inlineNull.set(false);
+      this.inlineValue.set(opts.initialText);
+    } else {
+      const isNull = currentRaw === null || currentRaw === undefined;
+      this.inlineNull.set(isNull);
+      if (isNull) {
+        this.inlineValue.set('');
+      } else if (kind === 'boolean') {
+        this.inlineValue.set(toBooleanSelection(currentRaw));
+      } else if (kind === 'date') {
+        this.inlineValue.set(toHtmlDateValue(this.formatCell(currentRaw)));
+      } else if (kind === 'time') {
+        this.inlineValue.set(toHtmlTimeValue(this.formatCell(currentRaw)));
+      } else if (kind === 'datetime') {
+        this.inlineValue.set(toHtmlDateTimeValue(this.formatCell(currentRaw)));
+      } else {
+        this.inlineValue.set(this.formatCell(currentRaw));
       }
-    });
+    }
+
+    this.editingCell.set({ rowIndex: rowIdx, colIndex: colIdx });
   }
 
   onInlineValueChange(val: string): void {
@@ -1346,105 +2011,405 @@ export class TableBrowserComponent {
     this.inlineNull.set(false);
   }
 
+  onInlineSelectChange(val: string): void {
+    if (val === NULL_SENTINEL) {
+      this.inlineNull.set(true);
+      this.inlineValue.set('');
+    } else {
+      this.inlineNull.set(false);
+      this.inlineValue.set(val);
+    }
+  }
+
+  onInlineBoolChange(val: string): void {
+    this.onInlineSelectChange(val);
+  }
+
+  toggleMultilineNull(): void {
+    this.inlineNull.update((v) => !v);
+    if (!this.inlineNull()) {
+      setTimeout(() => this.inlineTextareaRef()?.nativeElement.focus(), 0);
+    }
+  }
+
   cancelInlineEdit(): void {
+    const ed = this.editingCell();
     this.cancellingInline = true;
     this.editingCell.set(null);
-    queueMicrotask(() => {
+    this.inlineValue.set('');
+    this.inlineNull.set(false);
+    if (ed) {
+      this.activeCell.set(ed);
+      this.focusCellElement(ed.rowIndex, ed.colIndex);
+    }
+    setTimeout(() => {
       this.cancellingInline = false;
-    });
+    }, 0);
   }
 
   onInlineBlur(): void {
-    if (this.cancellingInline || this.committingInline || !this.editingCell() || this.saving()) {
+    if (
+      this.cancellingInline ||
+      !this.editingCell() ||
+      this.inlineEditorKind() === 'multiline'
+    ) {
       return;
     }
-    void this.saveInlineEdit();
+    this.stageActiveInlineEdit();
+  }
+
+  onInlineSelectKeydown(event: KeyboardEvent): void {
+    const ed = this.editingCell();
+    if (!ed) {
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.cancelInlineEdit();
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.stageActiveInlineEdit(ed);
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.stageAndMoveInline(event.shiftKey ? -1 : 1);
+    } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.stageAndNavigate(0, event.key === 'ArrowRight' ? 1 : -1);
+    }
+  }
+
+  onMultilineKeydown(event: KeyboardEvent): void {
+    const ed = this.editingCell();
+    if (!ed) {
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.cancelInlineEdit();
+    } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.stageActiveInlineEdit(ed);
+    }
   }
 
   onInlineKeydown(event: KeyboardEvent): void {
+    const ed = this.editingCell();
+    if (!ed) {
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.cancelInlineEdit();
+      return;
+    }
     if (event.key === 'Enter') {
       if (event.isComposing || event.keyCode === 229) {
         return;
       }
       event.preventDefault();
-      void this.saveInlineEdit();
-    } else if (event.key === 'Escape') {
+      event.stopPropagation();
+      this.stageActiveInlineEdit(ed);
+      return;
+    }
+    if (event.key === 'Tab') {
       event.preventDefault();
-      this.cancelInlineEdit();
-    } else if (event.key === 'Tab') {
+      event.stopPropagation();
+      this.stageAndMoveInline(event.shiftKey ? -1 : 1);
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      const el = event.target as HTMLInputElement;
+      const atEnd =
+        !event.shiftKey &&
+        el.selectionStart !== null &&
+        el.selectionStart === el.selectionEnd &&
+        el.selectionStart === el.value.length;
+      if (atEnd) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.stageAndNavigate(0, 1);
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      const el = event.target as HTMLInputElement;
+      const atStart =
+        !event.shiftKey &&
+        el.selectionStart !== null &&
+        el.selectionStart === el.selectionEnd &&
+        el.selectionStart === 0;
+      if (atStart) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.stageAndNavigate(0, -1);
+      }
+      return;
+    }
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.shiftKey && !event.altKey) {
       event.preventDefault();
-      void this.saveAndMoveInline(event.shiftKey ? -1 : 1);
-    } else if (
+      event.stopPropagation();
+      this.stageAndNavigate(event.key === 'ArrowDown' ? 1 : -1, 0);
+      return;
+    }
+    if (
       (event.altKey && event.key === '0') ||
       ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key === 'Backspace')
     ) {
       event.preventDefault();
+      event.stopPropagation();
       this.inlineNull.set(true);
       this.inlineValue.set('');
-      void this.saveInlineEdit();
+      this.stageActiveInlineEdit(ed);
     }
   }
 
-  async saveInlineEdit(): Promise<boolean> {
-    if (this.committingInline) {
-      return false;
+  private resolveEditorNextValue(origRaw: unknown): string | null {
+    if (this.inlineNull()) {
+      return null;
     }
+    const kind = this.inlineEditorKind();
+    const val = this.inlineValue();
+    if (kind === 'boolean') {
+      return fromBooleanSelection(val, origRaw);
+    }
+    if (kind === 'datetime') {
+      return fromHtmlDateTimeValue(val);
+    }
+    return val;
+  }
+
+  stageActiveInlineEdit(targetFocus?: EditingCell): boolean {
     const ed = this.editingCell();
     const pageData = this.rowPage();
     if (!ed || !pageData) {
       return false;
     }
-    const col = pageData.columns[ed.colIndex];
-    const origRaw = pageData.rows[ed.rowIndex][ed.colIndex];
-    const origIsNull = origRaw === null || origRaw === undefined;
-    const origText = origIsNull ? '' : this.formatCell(origRaw);
-    const nextIsNull = this.inlineNull();
-    const nextValue = nextIsNull ? null : this.inlineValue();
+    const origRaw = pageData.rows[ed.rowIndex]?.[ed.colIndex];
+    const nextValue = this.resolveEditorNextValue(origRaw);
 
-    if (origIsNull === nextIsNull && (origIsNull || origText === nextValue)) {
-      this.editingCell.set(null);
+    this.editingCell.set(null);
+    if (targetFocus) {
+      this.activeCell.set(targetFocus);
+      this.inspectedRowIndex.set(targetFocus.rowIndex);
+      this.focusCellElement(targetFocus.rowIndex, targetFocus.colIndex);
+    }
+
+    this.stageSingleCell(ed.rowIndex, ed.colIndex, nextValue);
+    return true;
+  }
+
+  private stageAndNavigate(rowDelta: number, colDelta: number): void {
+    const ed = this.editingCell();
+    if (!ed) {
+      return;
+    }
+    const target = this.computeAdjacentCell(ed.rowIndex, ed.colIndex, rowDelta, colDelta) ?? ed;
+    this.stageActiveInlineEdit(target);
+  }
+
+  private stageAndMoveInline(direction: -1 | 1): void {
+    const ed = this.editingCell();
+    if (!ed) {
+      return;
+    }
+    const next = this.computeNextWrappedCell(ed.rowIndex, ed.colIndex, direction, true);
+    const ok = this.stageActiveInlineEdit(next ?? ed);
+    if (ok && next) {
+      this.startInlineEdit(next.rowIndex, next.colIndex, undefined, { focusMode: 'select' });
+    }
+  }
+
+  private stageSingleCell(rowIndex: number, colIndex: number, newValue: string | null): void {
+    this.stageCellEdits([{ rowIndex, colIndex, newValue }]);
+  }
+
+  private stageCellEdits(
+    edits: { rowIndex: number; colIndex: number; newValue: string | null }[]
+  ): void {
+    const pageData = this.rowPage();
+    if (!pageData || edits.length === 0) {
+      return;
+    }
+    const currMap = this.pendingEdits();
+    const nextMap: Record<string, PendingCellEdit> = { ...currMap };
+    let changed = false;
+
+    for (const item of edits) {
+      const col = pageData.columns[item.colIndex];
+      const row = pageData.rows[item.rowIndex];
+      if (!col || !row || col.isBinary) {
+        continue;
+      }
+      const origRaw = row[item.colIndex];
+      const origIsNull = origRaw === null || origRaw === undefined;
+      const origText = origIsNull ? '' : this.formatCell(origRaw);
+      const nextIsNull = item.newValue === null;
+      const key = `${item.rowIndex}:${item.colIndex}`;
+
+      if (origIsNull === nextIsNull && (origIsNull || origText === item.newValue)) {
+        if (key in nextMap) {
+          delete nextMap[key];
+          changed = true;
+        }
+      } else {
+        const prevEntry = nextMap[key];
+        if (!prevEntry || prevEntry.newValue !== item.newValue) {
+          nextMap[key] = {
+            rowIndex: item.rowIndex,
+            colIndex: item.colIndex,
+            columnName: col.name,
+            origValue: origRaw,
+            newValue: item.newValue,
+          };
+          changed = true;
+        }
+      }
+    }
+
+    if (!changed) {
+      return;
+    }
+    this.undoStack.update((stack) => [...stack.slice(-49), currMap]);
+    this.redoStack.set([]);
+    this.pendingEdits.set(nextMap);
+  }
+
+  undoPendingEdit(): void {
+    const stack = this.undoStack();
+    if (stack.length === 0) {
+      return;
+    }
+    const prev = stack[stack.length - 1];
+    this.undoStack.set(stack.slice(0, -1));
+    this.redoStack.update((r) => [...r, this.pendingEdits()]);
+    this.pendingEdits.set(prev);
+  }
+
+  redoPendingEdit(): void {
+    const stack = this.redoStack();
+    if (stack.length === 0) {
+      return;
+    }
+    const next = stack[stack.length - 1];
+    this.redoStack.set(stack.slice(0, -1));
+    this.undoStack.update((u) => [...u, this.pendingEdits()]);
+    this.pendingEdits.set(next);
+  }
+
+  discardPendingEdits(): void {
+    this.editingCell.set(null);
+    this.clearPendingState();
+  }
+
+  private clearPendingState(): void {
+    this.pendingEdits.set({});
+    this.undoStack.set([]);
+    this.redoStack.set([]);
+  }
+
+  private patchRowCellsInPlace(updates: PendingCellEdit[]): void {
+    if (updates.length === 0) {
+      return;
+    }
+    this.rowPage.update((p) => {
+      if (!p) {
+        return p;
+      }
+      const nextRows = p.rows.map((r) => [...r]);
+      for (const u of updates) {
+        if (nextRows[u.rowIndex]) {
+          nextRows[u.rowIndex][u.colIndex] = u.newValue;
+        }
+      }
+      return { ...p, rows: nextRows };
+    });
+  }
+
+  private triggerSavedFlashKeys(keys: string[]): void {
+    if (this.flashTimer) {
+      clearTimeout(this.flashTimer);
+    }
+    this.savedCellsFlash.set(new Set(keys));
+    this.flashTimer = setTimeout(() => {
+      this.savedCellsFlash.set(new Set());
+      this.flashTimer = null;
+    }, 700);
+  }
+
+  async commitPendingEdits(): Promise<boolean> {
+    if (this.editingCell()) {
+      this.stageActiveInlineEdit();
+    }
+    const map = this.pendingEdits();
+    const entries = Object.values(map);
+    if (entries.length === 0 || this.committingBatch()) {
       return true;
     }
 
-    this.committingInline = true;
-    this.saving.set(true);
+    const byRow = new Map<number, PendingCellEdit[]>();
+    for (const item of entries) {
+      const list = byRow.get(item.rowIndex) ?? [];
+      list.push(item);
+      byRow.set(item.rowIndex, list);
+    }
+
+    this.committingBatch.set(true);
     this.error.set(null);
-    try {
-      await this.api.updateRow(
-        this.database(),
-        this.table(),
-        this.buildRowKey(ed.rowIndex),
-        { [col.name]: nextValue }
-      );
-      this.editingCell.set(null);
-      await this.loadRowsOnly();
-      return true;
-    } catch (err: unknown) {
-      this.error.set(extractApiError(err, 'Failed to update cell'));
-      return false;
-    } finally {
-      this.saving.set(false);
-      this.committingInline = false;
-    }
-  }
+    const remaining: Record<string, PendingCellEdit> = { ...map };
+    const committedUpdates: PendingCellEdit[] = [];
+    const flashedKeys: string[] = [];
+    let firstError: string | null = null;
 
-  private async saveAndMoveInline(direction: -1 | 1): Promise<void> {
-    const ed = this.editingCell();
-    const pageData = this.rowPage();
-    if (!ed || !pageData) {
-      return;
-    }
-    const ok = await this.saveInlineEdit();
-    if (!ok) {
-      return;
-    }
-    const cols = pageData.columns;
-    let nextCol = ed.colIndex + direction;
-    while (nextCol >= 0 && nextCol < cols.length && cols[nextCol].isBinary) {
-      nextCol += direction;
-    }
-    if (nextCol >= 0 && nextCol < cols.length) {
-      this.startInlineEdit(ed.rowIndex, nextCol);
+    try {
+      for (const [rowIdx, rowEdits] of byRow.entries()) {
+        const changes: Record<string, string | null> = {};
+        for (const e of rowEdits) {
+          changes[e.columnName] = e.newValue;
+        }
+        try {
+          await this.api.updateRow(
+            this.database(),
+            this.table(),
+            this.buildRowKey(rowIdx),
+            changes
+          );
+          for (const e of rowEdits) {
+            const key = `${e.rowIndex}:${e.colIndex}`;
+            delete remaining[key];
+            committedUpdates.push(e);
+            flashedKeys.push(key);
+          }
+        } catch (err: unknown) {
+          if (!firstError) {
+            firstError = extractApiError(err, 'Failed to commit changes');
+          }
+        }
+      }
+
+      if (committedUpdates.length > 0) {
+        this.patchRowCellsInPlace(committedUpdates);
+        this.triggerSavedFlashKeys(flashedKeys);
+      }
+
+      this.pendingEdits.set(remaining);
+      if (Object.keys(remaining).length === 0) {
+        this.undoStack.set([]);
+        this.redoStack.set([]);
+      }
+      if (firstError) {
+        this.error.set(firstError);
+        return false;
+      }
+      return true;
+    } finally {
+      this.committingBatch.set(false);
     }
   }
 

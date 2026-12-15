@@ -90,7 +90,7 @@ func (s *stubConn) ImportCSV(context.Context, string, string, io.Reader, int64, 
 func (s *stubConn) ExplainQuery(context.Context, string, string) (*db.ExplainResult, error) {
 	return nil, nil
 }
-func (s *stubConn) GlobalSearch(context.Context, string, int) ([]db.SearchResult, error) {
+func (s *stubConn) GlobalSearch(context.Context, string, []string, int) ([]db.SearchResult, error) {
 	return nil, nil
 }
 func (s *stubConn) ListUsers(context.Context) ([]db.UserAccount, error) { return nil, nil }

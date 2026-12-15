@@ -11,6 +11,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { LucideSearch } from '@lucide/angular';
 import { ProgrammableKind, SearchResult } from '../../core/models/database.model';
+import { ConnectionStoreService } from '../../core/services/connection-store.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { ThemeService } from '../../core/services/theme.service';
@@ -47,7 +48,7 @@ interface PaletteItem {
           name="paletteQuery"
           type="search"
           autofocus
-          placeholder="Search tables, columns, routines, or commands..."
+          placeholder="Search databases, tables, views, routines, or commands..."
           class="w-full bg-transparent text-sm outline-none placeholder:text-[var(--text-muted)]"
         />
       </div>
@@ -87,6 +88,7 @@ interface PaletteItem {
 })
 export class CommandPaletteComponent {
   private readonly api = inject(DbApiService);
+  private readonly connectionStore = inject(ConnectionStoreService);
   private readonly schemaStore = inject(SchemaStoreService);
   private readonly workspace = inject(WorkspaceService);
   private readonly themeService = inject(ThemeService);
@@ -103,6 +105,13 @@ export class CommandPaletteComponent {
   readonly items = computed<PaletteItem[]>(() => {
     const q = this.query().trim().toLowerCase();
     const commands: PaletteItem[] = [
+      {
+        id: 'cmd:connections',
+        badge: 'CMD',
+        title: 'Manage Connections...',
+        subtitle: `${this.connectionStore.connections().length} saved`,
+        action: () => this.connectionStore.requestOpenManager(),
+      },
       {
         id: 'cmd:open-db',
         badge: 'CMD',
@@ -150,13 +159,16 @@ export class CommandPaletteComponent {
         )
       : commands;
 
-    const dbItems: PaletteItem[] = this.remoteResults().map((r, idx) => ({
-      id: `res:${r.kind}:${r.database}:${r.table ?? ''}:${r.name}:${idx}`,
-      badge: r.kind.slice(0, 4).toUpperCase(),
-      title: r.table && r.kind === 'column' ? `${r.table}.${r.name}` : r.name,
-      subtitle: r.detail ? `${r.database} • ${r.detail}` : r.database,
-      action: () => this.activateSearchResult(r),
-    }));
+    const openedSet = new Set(this.schemaStore.openedDatabases());
+    const dbItems: PaletteItem[] = this.remoteResults()
+      .filter((r) => r.kind !== 'column' && (r.kind === 'database' || openedSet.has(r.database)))
+      .map((r, idx) => ({
+        id: `res:${r.kind}:${r.database}:${r.table ?? ''}:${r.name}:${idx}`,
+        badge: r.kind.slice(0, 4).toUpperCase(),
+        title: r.name,
+        subtitle: r.detail ? `${r.database} • ${r.detail}` : r.database,
+        action: () => this.activateSearchResult(r),
+      }));
 
     return [...dbItems, ...filteredCmds];
   });
@@ -213,7 +225,7 @@ export class CommandPaletteComponent {
 
   private async fetchSearch(q: string): Promise<void> {
     try {
-      const results = await this.api.globalSearch(q);
+      const results = await this.api.globalSearch(q, this.schemaStore.openedDatabases());
       if (this.query().trim() === q) {
         this.remoteResults.set(results);
       }
@@ -250,17 +262,16 @@ export class CommandPaletteComponent {
   }
 
   private activateSearchResult(r: SearchResult): void {
+    if (r.kind === 'database') {
+      this.schemaStore.openDatabase(r.database);
+      return;
+    }
     this.schemaStore.activeDatabase.set(r.database);
     if (r.kind === 'table' || r.kind === 'view') {
       this.workspace.openTableTab(r.database, r.table || r.name);
-    } else if (r.kind === 'column' && r.table) {
-      this.workspace.openTableTab(r.database, r.table);
     } else if (r.kind === 'routine') {
       const progKind = (r.detail?.toLowerCase() === 'function' ? 'function' : 'procedure') as ProgrammableKind;
       this.workspace.openProgrammableTab(r.database, progKind, r.name);
-    } else {
-      void this.schemaStore.loadObjects(r.database);
-      this.workspace.addSqlTab(r.database);
     }
   }
 }

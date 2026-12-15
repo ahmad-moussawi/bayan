@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"woodb/internal/config"
+	"woodb/internal/connections"
 	"woodb/internal/db"
+	"woodb/internal/secrets"
 	"woodb/internal/session"
 	"woodb/internal/version"
 	"woodb/internal/web"
@@ -19,18 +21,36 @@ type healthResponse struct {
 }
 
 type configResponse struct {
-	Mode             string                `json:"mode"`
-	ReadOnly         bool                  `json:"readOnly"`
-	Version          string                `json:"version"`
-	SupportedEngines []string              `json:"supportedEngines"`
-	Servers          []config.ServerPreset `json:"servers"`
+	Mode               string                `json:"mode"`
+	ReadOnly           bool                  `json:"readOnly"`
+	Version            string                `json:"version"`
+	ConnectionsStorage string                `json:"connectionsStorage"`
+	KeychainAvailable  bool                  `json:"keychainAvailable"`
+	SupportedEngines   []string              `json:"supportedEngines"`
+	Servers            []config.ServerPreset `json:"servers"`
 }
 
-// NewHandler constructs the root HTTP handler for WooDB API + embedded SPA.
+// NewHandler constructs the root HTTP handler for WooDB API + embedded SPA using the OS keychain in local mode.
 func NewHandler(cfg *config.Config, sessions *session.Manager, logger *slog.Logger) http.Handler {
+	return NewHandlerWithSecrets(cfg, sessions, secrets.NewDefaultStore(cfg.Mode == config.ModeLocal), logger)
+}
+
+// NewHandlerWithSecrets constructs the root HTTP handler with an explicit secrets Store (for testing).
+func NewHandlerWithSecrets(cfg *config.Config, sessions *session.Manager, sec secrets.Store, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if sec == nil {
+		sec = secrets.DisabledStore{}
+	}
+
+	var connStore *connections.Store
+	connectionsStorage := "browser"
+	if connPath := cfg.EffectiveConnectionsFile(); connPath != "" {
+		connStore = connections.NewStoreWithSecrets(connPath, sec)
+		connectionsStorage = "file"
+	}
+	keychainAvailable := cfg.Mode == config.ModeLocal && sec.Available()
 
 	loginLimiter := newIPRateLimiter(20, time.Minute)
 	mux := http.NewServeMux()
@@ -48,18 +68,30 @@ func NewHandler(cfg *config.Config, sessions *session.Manager, logger *slog.Logg
 			servers = []config.ServerPreset{}
 		}
 		writeJSON(w, http.StatusOK, configResponse{
-			Mode:             cfg.Mode,
-			ReadOnly:         cfg.ReadOnly,
-			Version:          version.Version,
-			SupportedEngines: db.SupportedEngines(),
-			Servers:          servers,
+			Mode:               cfg.Mode,
+			ReadOnly:           cfg.ReadOnly,
+			Version:            version.Version,
+			ConnectionsStorage: connectionsStorage,
+			KeychainAvailable:  keychainAvailable,
+			SupportedEngines:   db.SupportedEngines(),
+			Servers:            servers,
 		})
 	})
 
 	// Auth & Session
-	mux.HandleFunc("POST /api/v1/auth/login", handleLogin(cfg, sessions, loginLimiter))
+	mux.HandleFunc("POST /api/v1/auth/login", handleLogin(cfg, sessions, sec, loginLimiter))
+	mux.HandleFunc("POST /api/v1/auth/test", handleTestConnection(cfg, sec, loginLimiter))
 	mux.HandleFunc("POST /api/v1/auth/logout", requireSession(sessions, handleLogout(sessions)))
 	mux.HandleFunc("GET /api/v1/auth/me", handleMe(sessions))
+
+	// Saved Connections & Local SSH Discovery
+	mux.HandleFunc("GET /api/v1/connections", handleListConnections(connStore))
+	mux.HandleFunc("POST /api/v1/connections", handleSaveConnection(connStore))
+	mux.HandleFunc("PUT /api/v1/connections/{id}", handleSaveConnection(connStore))
+	mux.HandleFunc("POST /api/v1/connections/{id}/duplicate", handleDuplicateConnection(connStore))
+	mux.HandleFunc("POST /api/v1/connections/{id}/used", handleMarkConnectionUsed(connStore))
+	mux.HandleFunc("DELETE /api/v1/connections/{id}", handleDeleteConnection(connStore))
+	mux.HandleFunc("GET /api/v1/local/ssh", handleLocalSSHInfo(cfg))
 
 	// Schema & Objects
 	mux.HandleFunc("GET /api/v1/charsets", requireSession(sessions, handleListCharsets()))

@@ -24,17 +24,19 @@ import (
 
 func main() {
 	var (
-		modeFlag     string
-		addrFlag     string
-		configFlag   string
-		readOnlyFlag bool
-		openFlag     bool
-		versionFlag  bool
+		modeFlag            string
+		addrFlag            string
+		configFlag          string
+		connectionsFileFlag string
+		readOnlyFlag        bool
+		openFlag            bool
+		versionFlag         bool
 	)
 
 	flag.StringVar(&modeFlag, "mode", "", "hosting mode: local or server")
 	flag.StringVar(&addrFlag, "addr", "", "listen address (e.g. 127.0.0.1:8080)")
 	flag.StringVar(&configFlag, "config", "", "path to YAML config file")
+	flag.StringVar(&connectionsFileFlag, "connections-file", "", "path to YAML saved connections file (default: OS user config dir in local mode)")
 	flag.BoolVar(&readOnlyFlag, "read-only", false, "enforce read-only mode")
 	flag.BoolVar(&openFlag, "open", false, "open browser on startup (local mode)")
 	flag.BoolVar(&versionFlag, "version", false, "print version information and exit")
@@ -62,6 +64,9 @@ func main() {
 	}
 	if setFlags["open"] {
 		overrides.OpenBrowser = &openFlag
+	}
+	if setFlags["connections-file"] {
+		overrides.ConnectionsFile = &connectionsFileFlag
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{

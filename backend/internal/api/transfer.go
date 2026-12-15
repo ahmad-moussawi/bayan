@@ -235,7 +235,14 @@ func handleGlobalSearch() http.HandlerFunc {
 		}
 
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		results, err := sess.Conn.GlobalSearch(r.Context(), q, limit)
+		rawDBs := r.URL.Query()["db"]
+		dbs := make([]string, 0, len(rawDBs))
+		for _, dbName := range rawDBs {
+			if trimmed := strings.TrimSpace(dbName); trimmed != "" {
+				dbs = append(dbs, trimmed)
+			}
+		}
+		results, err := sess.Conn.GlobalSearch(r.Context(), q, dbs, limit)
 		if err != nil {
 			writeDBError(w, err)
 			return

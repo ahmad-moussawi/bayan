@@ -69,7 +69,31 @@ func (c *Conn) ExplainQuery(ctx context.Context, database, sqlText string) (*db.
 	}, nil
 }
 
-func (c *Conn) GlobalSearch(ctx context.Context, query string, limit int) ([]db.SearchResult, error) {
+func normalizeSearchDatabases(dbs []string) []string {
+	out := make([]string, 0, len(dbs))
+	seen := make(map[string]struct{}, len(dbs))
+	for _, dbName := range dbs {
+		trimmed := strings.TrimSpace(dbName)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func buildSearchInPlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
+func (c *Conn) GlobalSearch(ctx context.Context, query string, databases []string, limit int) ([]db.SearchResult, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return []db.SearchResult{}, nil
@@ -101,18 +125,26 @@ func (c *Conn) GlobalSearch(ctx context.Context, query string, limit int) ([]db.
 		_ = rows.Close()
 	}
 
-	if len(results) >= limit {
+	openedDBs := normalizeSearchDatabases(databases)
+	if len(openedDBs) == 0 || len(results) >= limit {
 		return results, nil
 	}
 
-	// 2. Tables and Views (exclude built-in system schemas)
-	const tblQ = `SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, COALESCE(ENGINE, '')
+	inPlaceholders := buildSearchInPlaceholders(len(openedDBs))
+
+	// 2. Tables and Views inside opened databases only
+	tblQ := fmt.Sprintf(`SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, COALESCE(ENGINE, '')
 		FROM INFORMATION_SCHEMA.TABLES
-		WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+		WHERE TABLE_SCHEMA IN (%s)
 		  AND TABLE_NAME LIKE ? ESCAPE '!'
 		ORDER BY TABLE_SCHEMA, TABLE_NAME
-		LIMIT ?`
-	if rows, err := c.db.QueryContext(ctx, tblQ, likePattern, limit-len(results)); err == nil {
+		LIMIT ?`, inPlaceholders)
+	tblArgs := make([]any, 0, len(openedDBs)+2)
+	for _, dbName := range openedDBs {
+		tblArgs = append(tblArgs, dbName)
+	}
+	tblArgs = append(tblArgs, likePattern, limit-len(results))
+	if rows, err := c.db.QueryContext(ctx, tblQ, tblArgs...); err == nil {
 		for rows.Next() && len(results) < limit {
 			var schemaName, tblName, tblType, engine string
 			if rows.Scan(&schemaName, &tblName, &tblType, &engine) == nil {
@@ -136,41 +168,19 @@ func (c *Conn) GlobalSearch(ctx context.Context, query string, limit int) ([]db.
 		return results, nil
 	}
 
-	// 3. Columns
-	const colQ = `SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE
-		FROM INFORMATION_SCHEMA.COLUMNS
-		WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
-		  AND COLUMN_NAME LIKE ? ESCAPE '!'
-		ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
-		LIMIT ?`
-	if rows, err := c.db.QueryContext(ctx, colQ, likePattern, limit-len(results)); err == nil {
-		for rows.Next() && len(results) < limit {
-			var schemaName, tblName, colName, colType string
-			if rows.Scan(&schemaName, &tblName, &colName, &colType) == nil {
-				results = append(results, db.SearchResult{
-					Kind:     "column",
-					Database: schemaName,
-					Table:    tblName,
-					Name:     colName,
-					Detail:   colType,
-				})
-			}
-		}
-		_ = rows.Close()
-	}
-
-	if len(results) >= limit {
-		return results, nil
-	}
-
-	// 4. Routines
-	const routineQ = `SELECT ROUTINE_SCHEMA, ROUTINE_NAME, LOWER(ROUTINE_TYPE)
+	// 3. Routines inside opened databases only (columns are intentionally excluded)
+	routineQ := fmt.Sprintf(`SELECT ROUTINE_SCHEMA, ROUTINE_NAME, LOWER(ROUTINE_TYPE)
 		FROM INFORMATION_SCHEMA.ROUTINES
-		WHERE ROUTINE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+		WHERE ROUTINE_SCHEMA IN (%s)
 		  AND ROUTINE_NAME LIKE ? ESCAPE '!'
 		ORDER BY ROUTINE_SCHEMA, ROUTINE_NAME
-		LIMIT ?`
-	if rows, err := c.db.QueryContext(ctx, routineQ, likePattern, limit-len(results)); err == nil {
+		LIMIT ?`, inPlaceholders)
+	routineArgs := make([]any, 0, len(openedDBs)+2)
+	for _, dbName := range openedDBs {
+		routineArgs = append(routineArgs, dbName)
+	}
+	routineArgs = append(routineArgs, likePattern, limit-len(results))
+	if rows, err := c.db.QueryContext(ctx, routineQ, routineArgs...); err == nil {
 		for rows.Next() && len(results) < limit {
 			var schemaName, rName, rType string
 			if rows.Scan(&schemaName, &rName, &rType) == nil {

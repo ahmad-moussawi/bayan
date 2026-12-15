@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	sshtunnel "woodb/internal/db/ssh"
 )
 
 const (
@@ -28,6 +30,8 @@ type SSHPreset struct {
 	Host               string `yaml:"host" json:"host"`
 	Port               int    `yaml:"port,omitempty" json:"port,omitempty"`
 	User               string `yaml:"user,omitempty" json:"user,omitempty"`
+	PrivateKeyPath     string `yaml:"private_key_path,omitempty" json:"privateKeyPath,omitempty"`
+	UseAgent           bool   `yaml:"use_agent,omitempty" json:"useAgent,omitempty"`
 	HostKeyFingerprint string `yaml:"host_key_fingerprint,omitempty" json:"hostKeyFingerprint,omitempty"`
 }
 
@@ -48,23 +52,25 @@ type ServerPreset struct {
 
 // Config holds runtime configuration for WooDB.
 type Config struct {
-	Mode         string         `yaml:"mode"`
-	Addr         string         `yaml:"addr"`
-	ReadOnly     bool           `yaml:"read_only"`
-	OpenBrowser  bool           `yaml:"open_browser"`
-	AllowedHosts []string       `yaml:"allowed_hosts"`
-	SessionTTL   time.Duration  `yaml:"session_ttl"`
-	MaxOpenConns int            `yaml:"max_open_conns"`
-	MaxIdleConns int            `yaml:"max_idle_conns"`
-	Servers      []ServerPreset `yaml:"servers"`
+	Mode            string         `yaml:"mode"`
+	Addr            string         `yaml:"addr"`
+	ReadOnly        bool           `yaml:"read_only"`
+	OpenBrowser     bool           `yaml:"open_browser"`
+	ConnectionsFile string         `yaml:"connections_file,omitempty"`
+	AllowedHosts    []string       `yaml:"allowed_hosts"`
+	SessionTTL      time.Duration  `yaml:"session_ttl"`
+	MaxOpenConns    int            `yaml:"max_open_conns"`
+	MaxIdleConns    int            `yaml:"max_idle_conns"`
+	Servers         []ServerPreset `yaml:"servers"`
 }
 
 // Overrides carries explicit CLI flag values (nil means flag was not set).
 type Overrides struct {
-	Mode        *string
-	Addr        *string
-	ReadOnly    *bool
-	OpenBrowser *bool
+	Mode            *string
+	Addr            *string
+	ReadOnly        *bool
+	OpenBrowser     *bool
+	ConnectionsFile *string
 }
 
 // DefaultConfig returns baseline configuration values.
@@ -87,6 +93,20 @@ func DefaultConfigDir() string {
 		return filepath.Join(".", ".woodb")
 	}
 	return filepath.Join(base, "woodb")
+}
+
+// EffectiveConnectionsFile returns the YAML connections store path, or "" when browser storage is used.
+func (c *Config) EffectiveConnectionsFile() string {
+	if explicit := strings.TrimSpace(c.ConnectionsFile); explicit != "" {
+		if expanded, err := sshtunnel.ExpandPath(explicit); err == nil && expanded != "" {
+			return expanded
+		}
+		return filepath.Clean(explicit)
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Mode), ModeLocal) {
+		return filepath.Join(DefaultConfigDir(), "connections.yaml")
+	}
+	return ""
 }
 
 // Load reads configuration with precedence:
@@ -232,6 +252,9 @@ func applyEnv(cfg *Config) error {
 		}
 		cfg.OpenBrowser = parsed
 	}
+	if v := strings.TrimSpace(os.Getenv("WOODB_CONNECTIONS_FILE")); v != "" {
+		cfg.ConnectionsFile = v
+	}
 	if v, ok := os.LookupEnv("WOODB_ALLOWED_HOSTS"); ok {
 		cfg.AllowedHosts = splitCommaList(v)
 	}
@@ -250,6 +273,9 @@ func applyOverrides(cfg *Config, o Overrides) {
 	}
 	if o.OpenBrowser != nil {
 		cfg.OpenBrowser = *o.OpenBrowser
+	}
+	if o.ConnectionsFile != nil {
+		cfg.ConnectionsFile = *o.ConnectionsFile
 	}
 }
 

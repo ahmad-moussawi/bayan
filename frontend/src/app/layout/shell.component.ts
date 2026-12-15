@@ -24,6 +24,7 @@ import {
   LucideLogOut,
   LucidePanelLeft,
   LucidePanelRight,
+  LucidePlug,
   LucidePlus,
   LucideSearch,
   LucideShield,
@@ -31,11 +32,19 @@ import {
 } from '@lucide/angular';
 import { AuthService } from '../core/services/auth.service';
 import { ConfigService } from '../core/services/config.service';
+import {
+  CONNECTION_COLOR_CLASSES,
+  ConnectionColor,
+  ConnectionStoreService,
+  SavedConnection,
+  buildLoginRequest,
+} from '../core/services/connection-store.service';
 import { SchemaStoreService } from '../core/services/schema-store.service';
 import { WorkspaceService } from '../core/services/workspace.service';
+import { AdminTabComponent } from '../features/admin/admin-tab.component';
+import { ConnectionManagerDialogComponent } from '../features/connections/connection-manager-dialog.component';
 import { DatabaseDialogsComponent } from '../features/explorer/database-dialogs.component';
 import { SchemaExplorerComponent } from '../features/explorer/schema-explorer.component';
-import { AdminTabComponent } from '../features/admin/admin-tab.component';
 import { LoginComponent } from '../features/login/login.component';
 import { CommandPaletteComponent } from '../features/search/command-palette.component';
 import { SqlTabComponent } from '../features/sql-editor/sql-tab.component';
@@ -67,11 +76,13 @@ import { MenuBarComponent } from './menu-bar.component';
     ProgrammableViewerComponent,
     TransferTabComponent,
     AdminTabComponent,
+    ConnectionManagerDialogComponent,
     CommandPaletteComponent,
     MenuBarComponent,
     SqlTabComponent,
     LucidePanelLeft,
     LucidePanelRight,
+    LucidePlug,
     LucideSearch,
     LucideArrowLeftRight,
     LucideShield,
@@ -169,6 +180,14 @@ import { MenuBarComponent } from './menu-bar.component';
                 <div class="p-1">
                   <button
                     type="button"
+                    (click)="openConnectionManager()"
+                    class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+                  >
+                    <svg lucidePlug [size]="14" class="text-[var(--text-muted)]"></svg>
+                    <span>Manage Connections...</span>
+                  </button>
+                  <button
+                    type="button"
                     (click)="openDbFromMenu()"
                     class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
                   >
@@ -201,6 +220,33 @@ import { MenuBarComponent } from './menu-bar.component';
                   </button>
                 </div>
 
+                @if (connectionStore.connections().length > 0) {
+                  <div class="border-t border-[var(--border-subtle)] p-1">
+                    <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      Switch Connection
+                    </div>
+                    <div class="max-h-40 space-y-0.5 overflow-y-auto">
+                      @for (conn of connectionStore.connections(); track conn.id) {
+                        @let isCurrent = connectionStore.activeConnectionId() === conn.id;
+                        <button
+                          type="button"
+                          (click)="switchConnection(conn)"
+                          [class.bg-[var(--bg-elevated)]]="isCurrent"
+                          class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+                        >
+                          <span class="flex min-w-0 items-center gap-2">
+                            <span [class]="'h-2 w-2 shrink-0 rounded-full ' + connColorClass(conn.color)"></span>
+                            <span class="truncate font-medium">{{ conn.name }}</span>
+                          </span>
+                          <span class="shrink-0 font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                            {{ isCurrent ? 'Active' : conn.engine }}
+                          </span>
+                        </button>
+                      }
+                    </div>
+                  </div>
+                }
+
                 <div class="border-t border-[var(--border-subtle)] p-1">
                   <button
                     type="button"
@@ -225,6 +271,18 @@ import { MenuBarComponent } from './menu-bar.component';
             }
           }
         </div>
+
+        @if (!authService.connected() && !authService.checking()) {
+          <button
+            type="button"
+            ngToolbarWidget
+            (click)="connectionStore.requestOpenManager()"
+            class="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2.5 text-xs font-medium hover:bg-[var(--bg-elevated)]"
+          >
+            <svg lucidePlug [size]="13"></svg>
+            <span>Connections</span>
+          </button>
+        }
 
         <!-- Center: Search Trigger -->
         @if (authService.connected()) {
@@ -559,7 +617,8 @@ import { MenuBarComponent } from './menu-bar.component';
           @if (workspace.rightPanelOpen() && !isActiveTabTable()) {
             <aside
               aria-label="Right row inspector panel"
-              class="flex w-72 shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs xl:w-80"
+              [style.width.px]="workspace.rightPanelWidth()"
+              class="flex shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs"
             >
               <div class="flex items-center justify-between border-b border-[var(--border-subtle)] px-2.5 py-1.5">
                 <span class="font-semibold">Row Inspector</span>
@@ -582,12 +641,14 @@ import { MenuBarComponent } from './menu-bar.component';
         <app-database-dialogs />
         <app-command-palette #palette />
       }
+      <app-connection-manager-dialog />
     </div>
   `,
 })
 export class ShellComponent {
   readonly configService = inject(ConfigService);
   readonly authService = inject(AuthService);
+  readonly connectionStore = inject(ConnectionStoreService);
   readonly schemaStore = inject(SchemaStoreService);
   readonly workspace = inject(WorkspaceService);
 
@@ -618,6 +679,44 @@ export class ShellComponent {
 
   toggleConnMenu(): void {
     this.connMenuOpen.update((open) => !open);
+  }
+
+  connColorClass(color: ConnectionColor): string {
+    return CONNECTION_COLOR_CLASSES[color] ?? CONNECTION_COLOR_CLASSES.blue;
+  }
+
+  openConnectionManager(targetId?: string): void {
+    this.connMenuOpen.set(false);
+    this.connectionStore.requestOpenManager(targetId);
+  }
+
+  async switchConnection(conn: SavedConnection): Promise<void> {
+    this.connMenuOpen.set(false);
+    if (this.connectionStore.activeConnectionId() === conn.id && this.authService.connected()) {
+      return;
+    }
+    const sshQuick =
+      !conn.ssh?.enabled ||
+      conn.ssh.authMethod === 'key_file' ||
+      conn.ssh.authMethod === 'agent' ||
+      conn.ssh.hasSavedSecret === true;
+    const hasPassword = conn.hasSavedPassword === true || conn.rememberPassword === true;
+    const canQuickConnect = sshQuick && hasPassword;
+    if (!canQuickConnect) {
+      this.connectionStore.requestOpenManager(conn.id);
+      return;
+    }
+
+    const ok = await this.authService.login(buildLoginRequest(conn));
+    if (!ok) {
+      this.connectionStore.requestOpenManager(conn.id);
+      return;
+    }
+    await this.connectionStore.markUsed(conn.id);
+    this.schemaStore.reset();
+    this.workspace.resetOnDisconnect();
+    const preferred = this.authService.session()?.database || conn.database || undefined;
+    await this.schemaStore.loadDatabases(preferred);
   }
 
   openDbFromMenu(): void {
@@ -652,6 +751,7 @@ export class ShellComponent {
   async disconnect(): Promise<void> {
     this.connMenuOpen.set(false);
     await this.authService.logout();
+    this.connectionStore.setActiveConnectionId(null);
     this.schemaStore.reset();
     this.workspace.resetOnDisconnect();
   }

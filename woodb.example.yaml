@@ -9,6 +9,9 @@ read_only: false
 # Open default browser automatically on startup (local mode only)
 open_browser: false
 
+# Optional YAML file path for saved connections (defaults to user config dir in local mode)
+# connections_file: ~/.config/woodb/connections.yaml
+
 # Optional host allowlist for server mode (prevents SSRF when users enter custom hosts).
 # Leave empty to allow any reachable host.
 allowed_hosts: []
@@ -51,4 +54,6 @@ servers:
   #     host: bastion.example.com
   #     port: 22
   #     user: deploy
+  #     private_key_path: ~/.ssh/id_ed25519
+  #     use_agent: false
   #     host_key_fingerprint: SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

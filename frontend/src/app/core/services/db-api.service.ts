@@ -248,8 +248,14 @@ export class DbApiService {
     );
   }
 
-  async globalSearch(q: string, limit = 40): Promise<SearchResult[]> {
-    const params = new HttpParams().set('q', q).set('limit', String(limit));
+  async globalSearch(q: string, databases: string[] = [], limit = 40): Promise<SearchResult[]> {
+    let params = new HttpParams().set('q', q).set('limit', String(limit));
+    for (const dbName of databases) {
+      const trimmed = dbName.trim();
+      if (trimmed) {
+        params = params.append('db', trimmed);
+      }
+    }
     const res = await firstValueFrom(
       this.http.get<{ results: SearchResult[] }>('/api/v1/search', { params })
     );

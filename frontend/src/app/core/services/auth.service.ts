@@ -1,7 +1,7 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
-import { AuthResponse, LoginRequest, SessionInfo } from '../models/session.model';
+import { AuthResponse, LoginRequest, SessionInfo, TestConnectionResponse } from '../models/session.model';
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -56,6 +56,12 @@ export class AuthService {
     } finally {
       this.loggingIn.set(false);
     }
+  }
+
+  async testConnection(req: LoginRequest): Promise<TestConnectionResponse> {
+    return firstValueFrom(
+      this.http.post<TestConnectionResponse>('/api/v1/auth/test', req)
+    );
   }
 
   async logout(): Promise<void> {

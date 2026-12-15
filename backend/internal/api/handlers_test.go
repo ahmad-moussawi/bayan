@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"woodb/internal/config"
 	"woodb/internal/db"
+	"woodb/internal/secrets"
 	"woodb/internal/session"
 )
 
@@ -30,9 +32,10 @@ func (f *fakeDriver) Open(_ context.Context, cfg db.ConnectionConfig) (db.Conn, 
 }
 
 type fakeConn struct {
-	lastConfig db.ConnectionConfig
-	killedID   atomic.Uint64
-	blockQuery chan struct{}
+	lastConfig    db.ConnectionConfig
+	lastSearchDBs []string
+	killedID      atomic.Uint64
+	blockQuery    chan struct{}
 }
 
 func (f *fakeConn) Ping(context.Context) error                    { return nil }
@@ -182,7 +185,8 @@ func (f *fakeConn) ExplainQuery(_ context.Context, _, sqlText string) (*db.Expla
 		RawJSON: `{"query_block":{"select_id":1}}`,
 	}, nil
 }
-func (f *fakeConn) GlobalSearch(_ context.Context, query string, _ int) ([]db.SearchResult, error) {
+func (f *fakeConn) GlobalSearch(_ context.Context, query string, databases []string, _ int) ([]db.SearchResult, error) {
+	f.lastSearchDBs = append([]string(nil), databases...)
 	return []db.SearchResult{
 		{Kind: "table", Database: "woodb_dev", Table: "users", Name: "users", Detail: "InnoDB"},
 	}, nil
@@ -579,7 +583,7 @@ func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
 
 	// 4. Global search
 	{
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=users", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=users&db=woodb_dev&db=analytics", nil)
 		req.Host = "127.0.0.1:8080"
 		req.AddCookie(cookie)
 		rec := httptest.NewRecorder()
@@ -589,6 +593,12 @@ func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
 		}
 		if !strings.Contains(rec.Body.String(), `"users"`) {
 			t.Errorf("expected users in search results: %s", rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), `"column"`) {
+			t.Errorf("did not expect column search results: %s", rec.Body.String())
+		}
+		if len(fc.lastSearchDBs) != 2 || fc.lastSearchDBs[0] != "woodb_dev" || fc.lastSearchDBs[1] != "analytics" {
+			t.Errorf("expected search db filters [woodb_dev analytics], got %#v", fc.lastSearchDBs)
 		}
 	}
 }
@@ -655,4 +665,230 @@ func TestPhase4AdminHandlers(t *testing.T) {
 	if rec := doReq(http.MethodDelete, "/api/v1/admin/users", `{"user":"dev","host":"%"}`); rec.Code != http.StatusOK {
 		t.Fatalf("DELETE /admin/users = %d", rec.Code)
 	}
+}
+
+func TestCustomLabelAndTestConnection(t *testing.T) {
+	fc := &fakeConn{}
+	db.Register("mysql", &fakeDriver{conn: fc})
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeLocal
+
+	sessions := session.NewManager(time.Minute, time.Minute)
+	defer sessions.CloseAll()
+
+	h := NewHandler(&cfg, sessions, testLogger())
+
+	t.Run("POST /api/v1/auth/test verifies connection without setting session cookie", func(t *testing.T) {
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/v1/auth/test",
+			bytes.NewBufferString(`{"engine":"mysql","host":"127.0.0.1","port":3306,"username":"root"}`),
+		)
+		req.Host = "127.0.0.1:8080"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+		}
+		if len(rec.Result().Cookies()) != 0 {
+			t.Errorf("expected no session cookie on /auth/test, got %v", rec.Result().Cookies())
+		}
+
+		var body testConnectionResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if !body.OK || body.Engine != "mysql" || body.ServerVersion != "8.4.3" {
+			t.Errorf("unexpected test response: %+v", body)
+		}
+	})
+
+	t.Run("POST /api/v1/auth/login preserves custom connection label", func(t *testing.T) {
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/v1/auth/login",
+			bytes.NewBufferString(`{"label":"Staging DB","engine":"mysql","host":"127.0.0.1","port":3306,"username":"root"}`),
+		)
+		req.Host = "127.0.0.1:8080"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+		}
+
+		var body authResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Session == nil || body.Session.Label != "Staging DB" {
+			t.Errorf("session.Label = %+v, want Staging DB", body.Session)
+		}
+	})
+}
+
+func TestConnectionsAPIAndLocalSSHGuardrails(t *testing.T) {
+	t.Run("local mode file-backed connections CRUD and local SSH discovery", func(t *testing.T) {
+		fc := &fakeConn{}
+		db.Register("mysql", &fakeDriver{conn: fc})
+
+		cfg := config.DefaultConfig()
+		cfg.Mode = config.ModeLocal
+		cfg.ConnectionsFile = filepath.Join(t.TempDir(), "connections.yaml")
+		memSec := secrets.NewMemoryStore()
+
+		sessions := session.NewManager(time.Minute, time.Minute)
+		defer sessions.CloseAll()
+		h := NewHandlerWithSecrets(&cfg, sessions, memSec, testLogger())
+
+		// /config reports connectionsStorage="file" and keychainAvailable=true
+		cfgReq := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+		cfgReq.Host = "127.0.0.1:8080"
+		cfgRec := httptest.NewRecorder()
+		h.ServeHTTP(cfgRec, cfgReq)
+		if cfgRec.Code != http.StatusOK ||
+			!strings.Contains(cfgRec.Body.String(), `"connectionsStorage":"file"`) ||
+			!strings.Contains(cfgRec.Body.String(), `"keychainAvailable":true`) {
+			t.Fatalf("unexpected /config response: code=%d body=%s", cfgRec.Code, cfgRec.Body.String())
+		}
+
+		// GET /api/v1/local/ssh returns 200 in local mode
+		sshReq := httptest.NewRequest(http.MethodGet, "/api/v1/local/ssh", nil)
+		sshReq.Host = "127.0.0.1:8080"
+		sshRec := httptest.NewRecorder()
+		h.ServeHTTP(sshRec, sshReq)
+		if sshRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/local/ssh = %d, body=%s", sshRec.Code, sshRec.Body.String())
+		}
+
+		// POST create connection with DB + SSH secrets stored in keychain
+		createBody := `{"name":"Local Box","color":"emerald","engine":"mysql","transport":"tcp","host":"127.0.0.1","port":3306,"username":"root","password":"db-keychain-secret","rememberPassword":true,"ssh":{"enabled":true,"host":"bastion","port":22,"user":"deploy","authMethod":"key_file","privateKeyPath":"~/.ssh/id_ed25519","rememberSecret":true,"secret":"ssh-passphrase-secret"}}`
+		createReq := httptest.NewRequest(http.MethodPost, "/api/v1/connections", bytes.NewBufferString(createBody))
+		createReq.Host = "127.0.0.1:8080"
+		createRec := httptest.NewRecorder()
+		h.ServeHTTP(createRec, createReq)
+		if createRec.Code != http.StatusOK {
+			t.Fatalf("POST /api/v1/connections = %d, body=%s", createRec.Code, createRec.Body.String())
+		}
+		if strings.Contains(createRec.Body.String(), "db-keychain-secret") || strings.Contains(createRec.Body.String(), "ssh-passphrase-secret") {
+			t.Fatalf("POST /api/v1/connections must never echo secrets: %s", createRec.Body.String())
+		}
+		var created struct {
+			ID               string `json:"id"`
+			Name             string `json:"name"`
+			HasSavedPassword bool   `json:"hasSavedPassword"`
+			SSH              *struct {
+				HasSavedSecret bool `json:"hasSavedSecret"`
+			} `json:"ssh"`
+		}
+		if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil || created.ID == "" {
+			t.Fatalf("unexpected created connection: err=%v body=%s", err, createRec.Body.String())
+		}
+		if !created.HasSavedPassword || created.SSH == nil || !created.SSH.HasSavedSecret {
+			t.Fatalf("expected hasSavedPassword & hasSavedSecret = true, got %+v", created)
+		}
+
+		// POST /api/v1/auth/login with connectionId and empty passwords resolves keychain secrets
+		loginBody := `{"connectionId":"` + created.ID + `","label":"Local Box","engine":"mysql","host":"127.0.0.1","port":3306,"username":"root","password":"","ssh":{"enabled":true,"host":"bastion","port":22,"user":"deploy","privateKeyPath":"~/.ssh/id_ed25519"}}`
+		loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(loginBody))
+		loginReq.Host = "127.0.0.1:8080"
+		loginRec := httptest.NewRecorder()
+		h.ServeHTTP(loginRec, loginReq)
+		if loginRec.Code != http.StatusOK {
+			t.Fatalf("POST /api/v1/auth/login = %d, body=%s", loginRec.Code, loginRec.Body.String())
+		}
+		if fc.lastConfig.Password != "db-keychain-secret" {
+			t.Errorf("resolved DB password = %q, want db-keychain-secret", fc.lastConfig.Password)
+		}
+		if fc.lastConfig.SSH == nil || fc.lastConfig.SSH.Passphrase != "ssh-passphrase-secret" {
+			t.Errorf("resolved SSH passphrase = %+v, want ssh-passphrase-secret", fc.lastConfig.SSH)
+		}
+
+		// PUT update connection preserves keychain password when blank
+		putBody := `{"name":"Local Box Renamed","color":"blue","engine":"mysql","transport":"tcp","host":"127.0.0.1","port":3306,"username":"root","rememberPassword":true}`
+		putReq := httptest.NewRequest(http.MethodPut, "/api/v1/connections/"+created.ID, bytes.NewBufferString(putBody))
+		putReq.Host = "127.0.0.1:8080"
+		putRec := httptest.NewRecorder()
+		h.ServeHTTP(putRec, putReq)
+		if putRec.Code != http.StatusOK || !strings.Contains(putRec.Body.String(), "Local Box Renamed") {
+			t.Fatalf("PUT /api/v1/connections = %d, body=%s", putRec.Code, putRec.Body.String())
+		}
+		if val, err := memSec.Get(secrets.DBPasswordKey(created.ID)); err != nil || val != "db-keychain-secret" {
+			t.Errorf("DB secret lost on PUT: (%q, %v)", val, err)
+		}
+
+		// POST duplicate
+		dupReq := httptest.NewRequest(http.MethodPost, "/api/v1/connections/"+created.ID+"/duplicate", nil)
+		dupReq.Host = "127.0.0.1:8080"
+		dupRec := httptest.NewRecorder()
+		h.ServeHTTP(dupRec, dupReq)
+		if dupRec.Code != http.StatusOK || !strings.Contains(dupRec.Body.String(), "(Copy)") {
+			t.Fatalf("POST /duplicate = %d, body=%s", dupRec.Code, dupRec.Body.String())
+		}
+
+		// POST used
+		usedReq := httptest.NewRequest(http.MethodPost, "/api/v1/connections/"+created.ID+"/used", nil)
+		usedReq.Host = "127.0.0.1:8080"
+		usedRec := httptest.NewRecorder()
+		h.ServeHTTP(usedRec, usedReq)
+		if usedRec.Code != http.StatusOK || !strings.Contains(usedRec.Body.String(), `"lastUsedAt"`) {
+			t.Fatalf("POST /used = %d, body=%s", usedRec.Code, usedRec.Body.String())
+		}
+
+		// GET list
+		listReq := httptest.NewRequest(http.MethodGet, "/api/v1/connections", nil)
+		listReq.Host = "127.0.0.1:8080"
+		listRec := httptest.NewRecorder()
+		h.ServeHTTP(listRec, listReq)
+		if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"Local Box Renamed"`) {
+			t.Fatalf("GET /connections = %d, body=%s", listRec.Code, listRec.Body.String())
+		}
+
+		// DELETE created
+		delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/connections/"+created.ID, nil)
+		delReq.Host = "127.0.0.1:8080"
+		delRec := httptest.NewRecorder()
+		h.ServeHTTP(delRec, delReq)
+		if delRec.Code != http.StatusOK {
+			t.Fatalf("DELETE /connections = %d, body=%s", delRec.Code, delRec.Body.String())
+		}
+	})
+
+	t.Run("server mode rejects local SSH discovery and client key paths", func(t *testing.T) {
+		fc := &fakeConn{}
+		db.Register("mysql", &fakeDriver{conn: fc})
+
+		cfg := config.DefaultConfig()
+		cfg.Mode = config.ModeServer
+
+		sessions := session.NewManager(time.Minute, time.Minute)
+		defer sessions.CloseAll()
+		h := NewHandler(&cfg, sessions, testLogger())
+
+		cfgReq := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+		cfgRec := httptest.NewRecorder()
+		h.ServeHTTP(cfgRec, cfgReq)
+		if cfgRec.Code != http.StatusOK ||
+			!strings.Contains(cfgRec.Body.String(), `"connectionsStorage":"browser"`) ||
+			!strings.Contains(cfgRec.Body.String(), `"keychainAvailable":false`) {
+			t.Fatalf("unexpected /config response: code=%d body=%s", cfgRec.Code, cfgRec.Body.String())
+		}
+
+		sshReq := httptest.NewRequest(http.MethodGet, "/api/v1/local/ssh", nil)
+		sshRec := httptest.NewRecorder()
+		h.ServeHTTP(sshRec, sshReq)
+		if sshRec.Code != http.StatusForbidden {
+			t.Fatalf("GET /api/v1/local/ssh in server mode = %d, want 403", sshRec.Code)
+		}
+
+		testBody := `{"engine":"mysql","host":"127.0.0.1","username":"root","ssh":{"enabled":true,"host":"bastion","user":"deploy","privateKeyPath":"~/.ssh/id_ed25519"}}`
+		testReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/test", bytes.NewBufferString(testBody))
+		testRec := httptest.NewRecorder()
+		h.ServeHTTP(testRec, testReq)
+		if testRec.Code != http.StatusForbidden {
+			t.Fatalf("POST /api/v1/auth/test with privateKeyPath in server mode = %d, want 403 (body=%s)", testRec.Code, testRec.Body.String())
+		}
+	})
 }

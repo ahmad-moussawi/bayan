@@ -13,6 +13,7 @@ import {
 import { LucideCheck, LucideDatabase, LucideKeyboard } from '@lucide/angular';
 import { AuthService } from '../core/services/auth.service';
 import { ConfigService } from '../core/services/config.service';
+import { ConnectionStoreService } from '../core/services/connection-store.service';
 import { SchemaStoreService } from '../core/services/schema-store.service';
 import { ThemeService } from '../core/services/theme.service';
 import { WorkspaceService } from '../core/services/workspace.service';
@@ -49,6 +50,14 @@ import { WorkspaceService } from '../core/services/workspace.service';
             [hidden]="!fileMenu.visible()"
             class="absolute left-0 top-full z-50 mt-0.5 min-w-52 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-1 shadow-lg"
           >
+            <button
+              type="button"
+              ngMenuItem
+              value="file:connections"
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+            >
+              <span>Manage Connections...</span>
+            </button>
             <button
               type="button"
               ngMenuItem
@@ -439,6 +448,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
 export class MenuBarComponent {
   readonly authService = inject(AuthService);
   readonly configService = inject(ConfigService);
+  readonly connectionStore = inject(ConnectionStoreService);
   readonly schemaStore = inject(SchemaStoreService);
   readonly themeService = inject(ThemeService);
   readonly workspace = inject(WorkspaceService);
@@ -473,6 +483,9 @@ export class MenuBarComponent {
     }
 
     switch (action) {
+      case 'file:connections':
+        this.connectionStore.requestOpenManager();
+        break;
       case 'file:open-db':
       case 'db:open-db':
         this.schemaStore.requestOpenDbDialog();

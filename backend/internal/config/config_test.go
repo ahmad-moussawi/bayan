@@ -96,4 +96,21 @@ func TestDefaultConfigDir(t *testing.T) {
 	if !strings.HasSuffix(dir, "woodb") {
 		t.Errorf("DefaultConfigDir() = %q, expected suffix 'woodb'", dir)
 	}
+
+	localCfg := DefaultConfig()
+	localCfg.Mode = ModeLocal
+	if got := localCfg.EffectiveConnectionsFile(); !strings.HasSuffix(got, filepath.Join("woodb", "connections.yaml")) {
+		t.Errorf("local EffectiveConnectionsFile() = %q", got)
+	}
+
+	serverCfg := DefaultConfig()
+	serverCfg.Mode = ModeServer
+	if got := serverCfg.EffectiveConnectionsFile(); got != "" {
+		t.Errorf("server EffectiveConnectionsFile() = %q, want empty", got)
+	}
+
+	serverCfg.ConnectionsFile = "/tmp/woodb-custom.yaml"
+	if got := serverCfg.EffectiveConnectionsFile(); got != "/tmp/woodb-custom.yaml" {
+		t.Errorf("explicit EffectiveConnectionsFile() = %q", got)
+	}
 }

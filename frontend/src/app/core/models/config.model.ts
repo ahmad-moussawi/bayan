@@ -2,7 +2,30 @@ export interface SSHPreset {
   host: string;
   port?: number;
   user?: string;
+  privateKeyPath?: string;
+  useAgent?: boolean;
   hostKeyFingerprint?: string;
+}
+
+export interface LocalSSHKey {
+  name: string;
+  path: string;
+  displayPath: string;
+}
+
+export interface LocalSSHConfigHost {
+  alias: string;
+  hostName?: string;
+  port?: number;
+  user?: string;
+  identityFile?: string;
+}
+
+export interface LocalSSHInfo {
+  sshDir: string;
+  agentAvailable: boolean;
+  keys: LocalSSHKey[];
+  hosts: LocalSSHConfigHost[];
 }
 
 export interface ServerPreset {
@@ -22,6 +45,8 @@ export interface AppConfig {
   mode: 'local' | 'server';
   readOnly: boolean;
   version: string;
+  connectionsStorage?: 'file' | 'browser';
+  keychainAvailable?: boolean;
   supportedEngines: string[];
   servers: ServerPreset[];
 }
