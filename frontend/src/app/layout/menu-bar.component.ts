@@ -61,6 +61,16 @@ import { WorkspaceService } from '../core/services/workspace.service';
             <button
               type="button"
               ngMenuItem
+              value="file:switch-connection"
+              [disabled]="!authService.connected()"
+              class="flex w-full items-center justify-between gap-4 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+            >
+              <span>Switch Connection...</span>
+              <span class="font-mono text-[10px] text-[var(--text-muted)]">⌘/Ctrl+Shift+K</span>
+            </button>
+            <button
+              type="button"
+              ngMenuItem
               value="file:open-db"
               [disabled]="!authService.connected()"
               class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
@@ -405,6 +415,10 @@ import { WorkspaceService } from '../core/services/workspace.service';
         } @else {
           <ul class="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
             <li class="flex justify-between gap-4">
+              <span class="text-[var(--text-muted)]">Switch Connection</span>
+              <kbd class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono">Cmd / Ctrl + Shift + K</kbd>
+            </li>
+            <li class="flex justify-between gap-4">
               <span class="text-[var(--text-muted)]">Quick Search</span>
               <kbd class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono">Cmd / Ctrl + K</kbd>
             </li>
@@ -455,6 +469,7 @@ export class MenuBarComponent {
   private readonly hostEl = inject(ElementRef<HTMLElement>);
 
   readonly openSearch = output<void>();
+  readonly openConnectionSwitcher = output<void>();
   readonly disconnect = output<void>();
 
   private readonly menuBarRef = viewChild<MenuBar<string>>('menuBar');
@@ -485,6 +500,9 @@ export class MenuBarComponent {
     switch (action) {
       case 'file:connections':
         this.connectionStore.requestOpenManager();
+        break;
+      case 'file:switch-connection':
+        this.openConnectionSwitcher.emit();
         break;
       case 'file:open-db':
       case 'db:open-db':

@@ -83,6 +83,8 @@ func NewHandlerWithSecrets(cfg *config.Config, sessions *session.Manager, sec se
 	mux.HandleFunc("POST /api/v1/auth/test", handleTestConnection(cfg, sec, loginLimiter))
 	mux.HandleFunc("POST /api/v1/auth/logout", requireSession(sessions, handleLogout(sessions)))
 	mux.HandleFunc("GET /api/v1/auth/me", handleMe(sessions))
+	mux.HandleFunc("POST /api/v1/auth/sessions/{id}/activate", requireSession(sessions, handleActivateSession(sessions)))
+	mux.HandleFunc("DELETE /api/v1/auth/sessions/{id}", requireSession(sessions, handleDeleteSession(sessions)))
 
 	// Saved Connections & Local SSH Discovery
 	mux.HandleFunc("GET /api/v1/connections", handleListConnections(connStore))

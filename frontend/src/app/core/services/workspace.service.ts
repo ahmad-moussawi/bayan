@@ -57,11 +57,15 @@ function writeStoredDimension(key: string, value: number): void {
   }
 }
 
-@Injectable({ providedIn: 'root' })
-export class WorkspaceService {
-  private nextSqlCounter = 2;
+interface WorkspaceSessionSnapshot {
+  tabs: WorkspaceTab[];
+  activeTabId: string | undefined;
+  nextSqlCounter: number;
+  rightPanelOpen: boolean;
+}
 
-  readonly tabs = signal<WorkspaceTab[]>([
+function createDefaultTabs(): WorkspaceTab[] {
+  return [
     {
       id: 'overview',
       title: 'Overview',
@@ -75,7 +79,16 @@ export class WorkspaceService {
       closable: true,
       sql: DEFAULT_SQL,
     },
-  ]);
+  ];
+}
+
+@Injectable({ providedIn: 'root' })
+export class WorkspaceService {
+  private nextSqlCounter = 2;
+  private activeSessionId: string | null = null;
+  private readonly snapshots = new Map<string, WorkspaceSessionSnapshot>();
+
+  readonly tabs = signal<WorkspaceTab[]>(createDefaultTabs());
 
   readonly activeTabId = signal<string | undefined>('overview');
   readonly leftPanelOpen = signal(true);
@@ -300,11 +313,64 @@ export class WorkspaceService {
     );
   }
 
-  resetOnDisconnect(): void {
-    this.tabs.update((list) =>
-      list.filter((t) => t.kind === 'overview' || t.kind === 'sql')
-    );
+  activateSession(sessionId: string): void {
+    if (this.activeSessionId && this.activeSessionId !== sessionId) {
+      this.snapshots.set(this.activeSessionId, {
+        tabs: this.tabs(),
+        activeTabId: this.activeTabId(),
+        nextSqlCounter: this.nextSqlCounter,
+        rightPanelOpen: this.rightPanelOpen(),
+      });
+    }
+
+    this.activeSessionId = sessionId;
+    const snap = this.snapshots.get(sessionId);
+    if (snap) {
+      this.tabs.set(snap.tabs);
+      this.activeTabId.set(snap.activeTabId);
+      this.nextSqlCounter = snap.nextSqlCounter;
+      this.rightPanelOpen.set(snap.rightPanelOpen);
+      return;
+    }
+
+    this.tabs.set(createDefaultTabs());
     this.activeTabId.set('overview');
+    this.nextSqlCounter = 2;
+    this.rightPanelOpen.set(false);
+  }
+
+  removeSession(sessionId: string): void {
+    this.snapshots.delete(sessionId);
+    if (this.activeSessionId === sessionId) {
+      this.activeSessionId = null;
+      this.tabs.set(createDefaultTabs());
+      this.activeTabId.set('overview');
+      this.nextSqlCounter = 2;
+      this.rightPanelOpen.set(false);
+    }
+  }
+
+  pruneSessions(validSessionIds: ReadonlySet<string>): void {
+    for (const id of this.snapshots.keys()) {
+      if (!validSessionIds.has(id)) {
+        this.snapshots.delete(id);
+      }
+    }
+  }
+
+  clearAllSessions(): void {
+    this.snapshots.clear();
+    this.activeSessionId = null;
+    this.tabs.set(createDefaultTabs());
+    this.activeTabId.set('overview');
+    this.nextSqlCounter = 2;
+    this.rightPanelOpen.set(false);
+  }
+
+  resetOnDisconnect(): void {
+    this.tabs.set(createDefaultTabs());
+    this.activeTabId.set('overview');
+    this.nextSqlCounter = 2;
     this.rightPanelOpen.set(false);
   }
 }

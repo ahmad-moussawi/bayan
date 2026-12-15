@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 
 const (
 	sessionCookieName = "woodb_session"
+	clientCookieName  = "woodb_client"
 	csrfHeaderName    = "X-WooDB-CSRF"
 )
 
@@ -118,6 +121,48 @@ func sessionFromRequest(r *http.Request, sessions *session.Manager) (*session.Se
 		return nil, false
 	}
 	return sessions.Get(cookie.Value)
+}
+
+func clientIDFromRequest(r *http.Request) string {
+	cookie, err := r.Cookie(clientCookieName)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cookie.Value)
+}
+
+func ensureClientID(r *http.Request) (id string, created bool) {
+	if existing := clientIDFromRequest(r); existing != "" {
+		return existing, false
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", false
+	}
+	return hex.EncodeToString(buf), true
+}
+
+func setCookie(w http.ResponseWriter, r *http.Request, name, value string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		Secure:   isHTTPS(r),
+	})
+}
+
+func clearCookie(w http.ResponseWriter, r *http.Request, name string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		Secure:   isHTTPS(r),
+	})
 }
 
 func requireSession(sessions *session.Manager, next http.HandlerFunc) http.HandlerFunc {

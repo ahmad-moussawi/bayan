@@ -337,7 +337,7 @@ export class SchemaExplorerComponent {
   onDbExpanded(dbName: string, expanded: boolean): void {
     this.expandedDbs.update((m) => ({ ...m, [dbName]: expanded }));
     if (expanded) {
-      this.schemaStore.activeDatabase.set(dbName);
+      this.schemaStore.setActiveDatabase(dbName);
       void this.schemaStore.loadObjects(dbName);
       void this.schemaStore.loadProgrammables(dbName);
     }
@@ -381,12 +381,12 @@ export class SchemaExplorerComponent {
   }
 
   openObject(dbName: string, obj: ObjectSummary): void {
-    this.schemaStore.activeDatabase.set(dbName);
+    this.schemaStore.setActiveDatabase(dbName);
     this.workspace.openTableTab(dbName, obj.name);
   }
 
   openProgrammable(dbName: string, prog: ProgrammableSummary): void {
-    this.schemaStore.activeDatabase.set(dbName);
+    this.schemaStore.setActiveDatabase(dbName);
     this.workspace.openProgrammableTab(
       dbName,
       prog.kind as ProgrammableKind,
@@ -396,14 +396,14 @@ export class SchemaExplorerComponent {
 
   openCreateTable(event: MouseEvent, dbName: string): void {
     event.stopPropagation();
-    this.schemaStore.activeDatabase.set(dbName);
+    this.schemaStore.setActiveDatabase(dbName);
     void this.schemaStore.loadObjects(dbName);
     this.workspace.openCreateTableTab(dbName);
   }
 
   openSqlForDb(event: MouseEvent, dbName: string): void {
     event.stopPropagation();
-    this.schemaStore.activeDatabase.set(dbName);
+    this.schemaStore.setActiveDatabase(dbName);
     void this.schemaStore.loadObjects(dbName);
     this.workspace.addSqlTab(dbName);
   }

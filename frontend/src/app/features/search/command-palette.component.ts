@@ -266,7 +266,7 @@ export class CommandPaletteComponent {
       this.schemaStore.openDatabase(r.database);
       return;
     }
-    this.schemaStore.activeDatabase.set(r.database);
+    this.schemaStore.setActiveDatabase(r.database);
     if (r.kind === 'table' || r.kind === 'view') {
       this.workspace.openTableTab(r.database, r.table || r.name);
     } else if (r.kind === 'routine') {

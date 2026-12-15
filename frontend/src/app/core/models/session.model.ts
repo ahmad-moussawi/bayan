@@ -8,6 +8,8 @@ export interface Capabilities {
 }
 
 export interface SessionInfo {
+  id: string;
+  connectionId?: string;
   label: string;
   engine: string;
   host?: string;
@@ -16,8 +18,23 @@ export interface SessionInfo {
   username: string;
   database?: string;
   readOnly: boolean;
+  sshEnabled?: boolean;
   capabilities: Capabilities;
   serverVersion: string;
+}
+
+export function savedConnectionPersistenceKey(connectionId: string): string {
+  return `conn:${connectionId.trim()}`;
+}
+
+export function sessionPersistenceKey(sess: SessionInfo): string {
+  if (sess.connectionId?.trim()) {
+    return savedConnectionPersistenceKey(sess.connectionId);
+  }
+  const target = sess.socket?.trim()
+    ? `socket:${sess.socket.trim()}`
+    : `${(sess.host ?? 'localhost').trim()}:${sess.port ?? 3306}`;
+  return `adhoc:${(sess.engine || 'mysql').toLowerCase()}:${sess.username.trim().toLowerCase()}@${target.toLowerCase()}`;
 }
 
 export interface SSHLoginConfig {
@@ -59,5 +76,6 @@ export interface TestConnectionResponse {
 export interface AuthResponse {
   connected: boolean;
   session?: SessionInfo;
+  sessions?: SessionInfo[];
   csrfToken?: string;
 }

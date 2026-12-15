@@ -2,8 +2,9 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { LocalSSHInfo } from '../models/config.model';
-import { LoginRequest } from '../models/session.model';
+import { LoginRequest, savedConnectionPersistenceKey } from '../models/session.model';
 import { ConfigService } from './config.service';
+import { removePersistedConnectionDatabases } from './schema-store.service';
 
 export type ConnectionColor = 'slate' | 'emerald' | 'blue' | 'amber' | 'rose' | 'purple';
 export type SSHAuthMethod = 'key_file' | 'agent' | 'key' | 'password';
@@ -446,6 +447,7 @@ export class ConnectionStoreService {
       if (this.activeConnectionId() === id) {
         this.setActiveConnectionId(null);
       }
+      removePersistedConnectionDatabases(savedConnectionPersistenceKey(id));
       return;
     }
 
@@ -455,6 +457,7 @@ export class ConnectionStoreService {
     if (this.activeConnectionId() === id) {
       this.setActiveConnectionId(null);
     }
+    removePersistedConnectionDatabases(savedConnectionPersistenceKey(id));
   }
 
   async markUsed(id: string): Promise<void> {

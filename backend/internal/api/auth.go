@@ -46,9 +46,18 @@ type loginRequest struct {
 }
 
 type authResponse struct {
-	Connected bool          `json:"connected"`
-	Session   *session.Meta `json:"session,omitempty"`
-	CSRFToken string        `json:"csrfToken,omitempty"`
+	Connected bool           `json:"connected"`
+	Session   *session.Meta  `json:"session,omitempty"`
+	Sessions  []session.Meta `json:"sessions,omitempty"`
+	CSRFToken string         `json:"csrfToken,omitempty"`
+}
+
+type logoutResponse struct {
+	OK        bool           `json:"ok"`
+	Connected bool           `json:"connected"`
+	Session   *session.Meta  `json:"session,omitempty"`
+	Sessions  []session.Meta `json:"sessions,omitempty"`
+	CSRFToken string         `json:"csrfToken,omitempty"`
 }
 
 type testConnectionResponse struct {
@@ -58,6 +67,14 @@ type testConnectionResponse struct {
 	LatencyMs     int64  `json:"latencyMs"`
 }
 
+type dialedConnection struct {
+	connectionID string
+	connCfg      db.ConnectionConfig
+	label        string
+	conn         db.Conn
+	version      string
+}
+
 func dialConnectionFromRequest(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -65,18 +82,18 @@ func dialConnectionFromRequest(
 	sec secrets.Store,
 	limiter *ipRateLimiter,
 	timeout time.Duration,
-) (db.ConnectionConfig, string, db.Conn, string, bool) {
+) (dialedConnection, bool) {
 	if cfg.Mode == config.ModeServer && limiter != nil {
 		if !limiter.allow(clientIP(r), time.Now()) {
 			writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts, please try again shortly")
-			return db.ConnectionConfig{}, "", nil, "", false
+			return dialedConnection{}, false
 		}
 	}
 
 	var req loginRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return db.ConnectionConfig{}, "", nil, "", false
+		return dialedConnection{}, false
 	}
 
 	if cfg.Mode == config.ModeLocal && sec != nil && sec.Available() {
@@ -110,13 +127,13 @@ func dialConnectionFromRequest(
 			code = "forbidden_local_feature"
 		}
 		writeJSONError(w, status, code, err.Error())
-		return db.ConnectionConfig{}, "", nil, "", false
+		return dialedConnection{}, false
 	}
 
 	drv, err := db.Get(connCfg.Engine)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "unsupported_engine", err.Error())
-		return db.ConnectionConfig{}, "", nil, "", false
+		return dialedConnection{}, false
 	}
 
 	dialCtx, cancel := context.WithTimeout(r.Context(), timeout)
@@ -125,26 +142,35 @@ func dialConnectionFromRequest(
 	conn, err := drv.Open(dialCtx, connCfg)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "connection_failed", err.Error())
-		return db.ConnectionConfig{}, "", nil, "", false
+		return dialedConnection{}, false
 	}
 
 	ver, err := conn.ServerVersion(dialCtx)
 	if err != nil {
 		ver = ""
 	}
-	return connCfg, label, conn, ver, true
+	return dialedConnection{
+		connectionID: strings.TrimSpace(req.ConnectionID),
+		connCfg:      connCfg,
+		label:        label,
+		conn:         conn,
+		version:      ver,
+	}, true
 }
 
 func handleLogin(cfg *config.Config, sessions *session.Manager, sec secrets.Store, limiter *ipRateLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		connCfg, label, conn, ver, ok := dialConnectionFromRequest(w, r, cfg, sec, limiter, 15*time.Second)
+		dialed, ok := dialConnectionFromRequest(w, r, cfg, sec, limiter, 15*time.Second)
 		if !ok {
 			return
 		}
+		conn := dialed.conn
+		connCfg := dialed.connCfg
 		conn.SetPoolLimits(cfg.MaxOpenConns, cfg.MaxIdleConns)
 
 		meta := session.Meta{
-			Label:         label,
+			ConnectionID:  dialed.connectionID,
+			Label:         dialed.label,
 			Engine:        conn.Capabilities().Engine,
 			Host:          connCfg.Host,
 			Port:          connCfg.Port,
@@ -152,34 +178,29 @@ func handleLogin(cfg *config.Config, sessions *session.Manager, sec secrets.Stor
 			Username:      connCfg.Username,
 			Database:      connCfg.Database,
 			ReadOnly:      connCfg.ReadOnly,
+			SSHEnabled:    connCfg.SSH != nil && connCfg.SSH.Enabled,
 			Capabilities:  conn.Capabilities(),
-			ServerVersion: ver,
+			ServerVersion: dialed.version,
 		}
 
-		// Close any previous session cookie cleanly before issuing a new one.
-		if prev, hasPrev := sessionFromRequest(r, sessions); hasPrev {
-			sessions.Delete(prev.ID)
-		}
-
-		sess, err := sessions.Create(meta, conn)
+		clientID, newClient := ensureClientID(r)
+		sess, err := sessions.CreateForClient(clientID, meta, conn)
 		if err != nil {
 			_ = conn.Close()
 			writeJSONError(w, http.StatusInternalServerError, "session_error", "failed to create session")
 			return
 		}
 
-		http.SetCookie(w, &http.Cookie{
-			Name:     sessionCookieName,
-			Value:    sess.ID,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-			Secure:   isHTTPS(r),
-		})
+		// Set woodb_session first so callers indexing Cookies()[0] receive the session cookie.
+		setCookie(w, r, sessionCookieName, sess.ID)
+		if newClient && clientID != "" {
+			setCookie(w, r, clientCookieName, clientID)
+		}
 
 		writeJSON(w, http.StatusOK, authResponse{
 			Connected: true,
 			Session:   &sess.Meta,
+			Sessions:  metasFromSessions(sessions.ListByClient(clientID)),
 			CSRFToken: sess.CSRFToken,
 		})
 	}
@@ -188,17 +209,17 @@ func handleLogin(cfg *config.Config, sessions *session.Manager, sec secrets.Stor
 func handleTestConnection(cfg *config.Config, sec secrets.Store, limiter *ipRateLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		_, _, conn, ver, ok := dialConnectionFromRequest(w, r, cfg, sec, limiter, 15*time.Second)
+		dialed, ok := dialConnectionFromRequest(w, r, cfg, sec, limiter, 15*time.Second)
 		if !ok {
 			return
 		}
-		engine := conn.Capabilities().Engine
-		_ = conn.Close()
+		engine := dialed.conn.Capabilities().Engine
+		_ = dialed.conn.Close()
 
 		writeJSON(w, http.StatusOK, testConnectionResponse{
 			OK:            true,
 			Engine:        engine,
-			ServerVersion: ver,
+			ServerVersion: dialed.version,
 			LatencyMs:     time.Since(start).Milliseconds(),
 		})
 	}
@@ -207,35 +228,181 @@ func handleTestConnection(cfg *config.Config, sec secrets.Store, limiter *ipRate
 func handleLogout(sessions *session.Manager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
-		if sess != nil {
-			sessions.Delete(sess.ID)
+		if sess == nil {
+			clearCookie(w, r, sessionCookieName)
+			clearCookie(w, r, clientCookieName)
+			writeJSON(w, http.StatusOK, logoutResponse{
+				OK:        true,
+				Connected: false,
+				Sessions:  []session.Meta{},
+			})
+			return
 		}
-		http.SetCookie(w, &http.Cookie{
-			Name:     sessionCookieName,
-			Value:    "",
-			Path:     "/",
-			MaxAge:   -1,
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-			Secure:   isHTTPS(r),
+
+		clientID := sess.ClientID
+		if strings.EqualFold(r.URL.Query().Get("all"), "true") {
+			if clientID != "" {
+				sessions.DeleteByClient(clientID)
+			} else {
+				sessions.Delete(sess.ID)
+			}
+			clearCookie(w, r, sessionCookieName)
+			clearCookie(w, r, clientCookieName)
+			writeJSON(w, http.StatusOK, logoutResponse{
+				OK:        true,
+				Connected: false,
+				Sessions:  []session.Meta{},
+			})
+			return
+		}
+
+		sessions.Delete(sess.ID)
+		if clientID != "" {
+			if live := sessions.ListByClient(clientID); len(live) > 0 {
+				next := mostRecentlyUsed(live)
+				setCookie(w, r, sessionCookieName, next.ID)
+				writeJSON(w, http.StatusOK, logoutResponse{
+					OK:        true,
+					Connected: true,
+					Session:   &next.Meta,
+					Sessions:  metasFromSessions(live),
+					CSRFToken: next.CSRFToken,
+				})
+				return
+			}
+		}
+
+		clearCookie(w, r, sessionCookieName)
+		clearCookie(w, r, clientCookieName)
+		writeJSON(w, http.StatusOK, logoutResponse{
+			OK:        true,
+			Connected: false,
+			Sessions:  []session.Meta{},
 		})
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }
 
 func handleMe(sessions *session.Manager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess, ok := sessionFromRequest(r, sessions)
-		if !ok {
-			writeJSON(w, http.StatusOK, authResponse{Connected: false})
+		clientID := clientIDFromRequest(r)
+		if !ok && clientID == "" {
+			writeJSON(w, http.StatusOK, authResponse{Connected: false, Sessions: []session.Meta{}})
 			return
+		}
+
+		var live []*session.Session
+		if clientID != "" {
+			live = sessions.ListByClient(clientID)
+		}
+		if !ok && len(live) > 0 {
+			next := mostRecentlyUsed(live)
+			setCookie(w, r, sessionCookieName, next.ID)
+			sess = next
+			ok = true
+		}
+		if !ok {
+			writeJSON(w, http.StatusOK, authResponse{Connected: false, Sessions: []session.Meta{}})
+			return
+		}
+
+		metas := metasFromSessions(live)
+		if len(metas) == 0 {
+			metas = []session.Meta{sess.Meta}
 		}
 		writeJSON(w, http.StatusOK, authResponse{
 			Connected: true,
 			Session:   &sess.Meta,
+			Sessions:  metas,
 			CSRFToken: sess.CSRFToken,
 		})
 	}
+}
+
+func handleActivateSession(sessions *session.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		publicID := strings.TrimSpace(r.PathValue("id"))
+		target, ok := sessions.GetByPublicID(sess.ClientID, publicID)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "session_not_found", "target connection session not found or expired")
+			return
+		}
+
+		setCookie(w, r, sessionCookieName, target.ID)
+		writeJSON(w, http.StatusOK, authResponse{
+			Connected: true,
+			Session:   &target.Meta,
+			Sessions:  metasFromSessions(sessions.ListByClient(sess.ClientID)),
+			CSRFToken: target.CSRFToken,
+		})
+	}
+}
+
+func handleDeleteSession(sessions *session.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		publicID := strings.TrimSpace(r.PathValue("id"))
+		target, ok := sessions.GetByPublicID(sess.ClientID, publicID)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "session_not_found", "target connection session not found or expired")
+			return
+		}
+
+		sessions.Delete(target.ID)
+		live := sessions.ListByClient(sess.ClientID)
+		if target.ID != sess.ID {
+			writeJSON(w, http.StatusOK, authResponse{
+				Connected: true,
+				Session:   &sess.Meta,
+				Sessions:  metasFromSessions(live),
+				CSRFToken: sess.CSRFToken,
+			})
+			return
+		}
+
+		if len(live) > 0 {
+			next := mostRecentlyUsed(live)
+			setCookie(w, r, sessionCookieName, next.ID)
+			writeJSON(w, http.StatusOK, authResponse{
+				Connected: true,
+				Session:   &next.Meta,
+				Sessions:  metasFromSessions(live),
+				CSRFToken: next.CSRFToken,
+			})
+			return
+		}
+
+		clearCookie(w, r, sessionCookieName)
+		clearCookie(w, r, clientCookieName)
+		writeJSON(w, http.StatusOK, authResponse{
+			Connected: false,
+			Sessions:  []session.Meta{},
+		})
+	}
+}
+
+func metasFromSessions(list []*session.Session) []session.Meta {
+	out := make([]session.Meta, 0, len(list))
+	for _, s := range list {
+		if s != nil {
+			out = append(out, s.Meta)
+		}
+	}
+	return out
+}
+
+func mostRecentlyUsed(list []*session.Session) *session.Session {
+	if len(list) == 0 {
+		return nil
+	}
+	best := list[0]
+	for _, s := range list[1:] {
+		if s.LastUsedAt.After(best.LastUsedAt) {
+			best = s
+		}
+	}
+	return best
 }
 
 func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.ConnectionConfig, string, error) {

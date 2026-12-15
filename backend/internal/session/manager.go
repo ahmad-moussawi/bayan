@@ -1,15 +1,19 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
 	"woodb/internal/db"
 )
+
+const MaxSessionsPerClient = 16
 
 var (
 	ErrSessionNotFound = errors.New("session not found or expired")
@@ -18,6 +22,8 @@ var (
 
 // Meta stores non-secret connection details for a session.
 type Meta struct {
+	ID            string          `json:"id"`
+	ConnectionID  string          `json:"connectionId,omitempty"`
 	Label         string          `json:"label"`
 	Engine        string          `json:"engine"`
 	Host          string          `json:"host,omitempty"`
@@ -26,6 +32,7 @@ type Meta struct {
 	Username      string          `json:"username"`
 	Database      string          `json:"database,omitempty"`
 	ReadOnly      bool            `json:"readOnly"`
+	SSHEnabled    bool            `json:"sshEnabled,omitempty"`
 	Capabilities  db.Capabilities `json:"capabilities"`
 	ServerVersion string          `json:"serverVersion"`
 }
@@ -39,6 +46,8 @@ type ActiveQuery struct {
 // Session represents an authenticated database connection pool.
 type Session struct {
 	ID         string
+	PublicID   string
+	ClientID   string
 	CSRFToken  string
 	Meta       Meta
 	Conn       db.Conn
@@ -79,10 +88,22 @@ func NewManager(ttl, reaperInterval time.Duration) *Manager {
 
 // Create registers a new session with cryptographically random ID and CSRF token.
 func (m *Manager) Create(meta Meta, conn db.Conn) (*Session, error) {
+	return m.CreateForClient("", meta, conn)
+}
+
+// CreateForClient registers a new session bound to clientID (a browser client cookie scope).
+// If clientID and meta.ConnectionID are non-empty, any previous session for the same saved
+// connection is replaced cleanly. When a client exceeds MaxSessionsPerClient, the oldest-used
+// session is evicted.
+func (m *Manager) CreateForClient(clientID string, meta Meta, conn db.Conn) (*Session, error) {
 	if conn == nil {
 		return nil, errors.New("session: conn is nil")
 	}
 	id, err := randomToken(32)
+	if err != nil {
+		return nil, err
+	}
+	publicID, err := randomToken(16)
 	if err != nil {
 		return nil, err
 	}
@@ -92,8 +113,11 @@ func (m *Manager) Create(meta Meta, conn db.Conn) (*Session, error) {
 	}
 
 	now := time.Now()
+	meta.ID = publicID
 	sess := &Session{
 		ID:            id,
+		PublicID:      publicID,
+		ClientID:      clientID,
 		CSRFToken:     csrf,
 		Meta:          meta,
 		Conn:          conn,
@@ -102,18 +126,55 @@ func (m *Manager) Create(meta Meta, conn db.Conn) (*Session, error) {
 		activeQueries: make(map[string]*ActiveQuery),
 	}
 
+	var toClose []*Session
 	m.mu.Lock()
+	if clientID != "" {
+		if meta.ConnectionID != "" {
+			for existingID, existing := range m.items {
+				if existing.ClientID == clientID && existing.Meta.ConnectionID == meta.ConnectionID {
+					delete(m.items, existingID)
+					toClose = append(toClose, existing)
+				}
+			}
+		}
+
+		// Evict oldest-used sessions if this client is at or above MaxSessionsPerClient.
+		for {
+			var clientSessions []*Session
+			for _, existing := range m.items {
+				if existing.ClientID == clientID {
+					clientSessions = append(clientSessions, existing)
+				}
+			}
+			if len(clientSessions) < MaxSessionsPerClient {
+				break
+			}
+			oldest := clientSessions[0]
+			for _, candidate := range clientSessions[1:] {
+				if candidate.LastUsedAt.Before(oldest.LastUsedAt) {
+					oldest = candidate
+				}
+			}
+			delete(m.items, oldest.ID)
+			toClose = append(toClose, oldest)
+		}
+	}
 	m.items[id] = sess
 	m.mu.Unlock()
+
+	closeSessions(toClose)
 	return sess, nil
 }
 
-// Get retrieves an active session and refreshes its LastUsedAt timestamp.
+// Get retrieves an active session and refreshes its LastUsedAt timestamp (plus live siblings
+// sharing the same client scope so background connections stay warm).
 func (m *Manager) Get(id string) (*Session, bool) {
 	if id == "" {
 		return nil, false
 	}
 	now := time.Now()
+	var expired []*Session
+
 	m.mu.Lock()
 	sess, ok := m.items[id]
 	if !ok {
@@ -123,13 +184,125 @@ func (m *Manager) Get(id string) (*Session, bool) {
 	if now.Sub(sess.LastUsedAt) > m.ttl {
 		delete(m.items, id)
 		m.mu.Unlock()
-		sess.cancelAllQueries()
-		_ = sess.Conn.Close()
+		closeSessions([]*Session{sess})
 		return nil, false
 	}
 	sess.LastUsedAt = now
+	if sess.ClientID != "" {
+		for otherID, other := range m.items {
+			if otherID == id || other.ClientID != sess.ClientID {
+				continue
+			}
+			if now.Sub(other.LastUsedAt) > m.ttl {
+				delete(m.items, otherID)
+				expired = append(expired, other)
+				continue
+			}
+			other.LastUsedAt = now
+		}
+	}
 	m.mu.Unlock()
+
+	closeSessions(expired)
 	return sess, true
+}
+
+// ListByClient returns all non-expired sessions owned by clientID, ordered stably by CreatedAt.
+func (m *Manager) ListByClient(clientID string) []*Session {
+	if clientID == "" {
+		return nil
+	}
+	now := time.Now()
+	var (
+		live    []*Session
+		expired []*Session
+	)
+
+	m.mu.Lock()
+	for id, sess := range m.items {
+		if now.Sub(sess.LastUsedAt) > m.ttl {
+			delete(m.items, id)
+			expired = append(expired, sess)
+			continue
+		}
+		if sess.ClientID == clientID {
+			live = append(live, sess)
+		}
+	}
+	m.mu.Unlock()
+
+	closeSessions(expired)
+	slices.SortFunc(live, func(a, b *Session) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.PublicID, b.PublicID)
+	})
+	return live
+}
+
+// GetByPublicID resolves a non-expired session by clientID and publicID.
+func (m *Manager) GetByPublicID(clientID, publicID string) (*Session, bool) {
+	if clientID == "" || publicID == "" {
+		return nil, false
+	}
+	now := time.Now()
+	var (
+		match   *Session
+		expired []*Session
+	)
+
+	m.mu.Lock()
+	for id, sess := range m.items {
+		if sess.ClientID == clientID && sess.PublicID == publicID {
+			if now.Sub(sess.LastUsedAt) > m.ttl {
+				delete(m.items, id)
+				expired = append(expired, sess)
+				m.mu.Unlock()
+				closeSessions(expired)
+				return nil, false
+			}
+			match = sess
+			break
+		}
+	}
+	if match != nil {
+		match.LastUsedAt = now
+		for otherID, other := range m.items {
+			if otherID == match.ID || other.ClientID != clientID {
+				continue
+			}
+			if now.Sub(other.LastUsedAt) > m.ttl {
+				delete(m.items, otherID)
+				expired = append(expired, other)
+				continue
+			}
+			other.LastUsedAt = now
+		}
+	}
+	m.mu.Unlock()
+
+	closeSessions(expired)
+	return match, match != nil
+}
+
+// DeleteByClient closes and removes all sessions belonging to clientID.
+func (m *Manager) DeleteByClient(clientID string) int {
+	if clientID == "" {
+		return 0
+	}
+	var removed []*Session
+	m.mu.Lock()
+	for id, sess := range m.items {
+		if sess.ClientID == clientID {
+			delete(m.items, id)
+			removed = append(removed, sess)
+		}
+	}
+	m.mu.Unlock()
+
+	closeSessions(removed)
+	return len(removed)
 }
 
 // Delete closes and removes a session.
@@ -226,11 +399,18 @@ func (m *Manager) CloseAll() {
 		}
 		m.mu.Unlock()
 
-		for _, s := range all {
-			s.cancelAllQueries()
-			_ = s.Conn.Close()
-		}
+		closeSessions(all)
 	})
+}
+
+func closeSessions(list []*Session) {
+	for _, sess := range list {
+		if sess == nil {
+			continue
+		}
+		sess.cancelAllQueries()
+		_ = sess.Conn.Close()
+	}
 }
 
 func (m *Manager) reapLoop(interval time.Duration) {
@@ -261,10 +441,7 @@ func (m *Manager) reapExpired() {
 	}
 	m.mu.Unlock()
 
-	for _, sess := range expired {
-		sess.cancelAllQueries()
-		_ = sess.Conn.Close()
-	}
+	closeSessions(expired)
 }
 
 func (s *Session) cancelAllQueries() {

@@ -40,8 +40,6 @@ import {
   SavedConnection,
   buildLoginRequest,
 } from '../../core/services/connection-store.service';
-import { SchemaStoreService } from '../../core/services/schema-store.service';
-import { WorkspaceService } from '../../core/services/workspace.service';
 
 @Component({
   selector: 'app-connection-manager-dialog',
@@ -156,6 +154,7 @@ import { WorkspaceService } from '../../core/services/workspace.service';
                     @for (conn of filteredSaved(); track conn.id) {
                       @let selected = mode() === 'saved' && editingId() === conn.id;
                       @let active = authService.connected() && connectionStore.activeConnectionId() === conn.id;
+                      @let live = !active && isLiveConnection(conn.id);
                       <div
                         (click)="selectSaved(conn)"
                         [class.border-[var(--accent)]]="selected"
@@ -174,6 +173,10 @@ import { WorkspaceService } from '../../core/services/workspace.service';
                               @if (active) {
                                 <span class="shrink-0 rounded bg-emerald-500/15 px-1 py-0.2 text-[9px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
                                   Active
+                                </span>
+                              } @else if (live) {
+                                <span class="shrink-0 rounded bg-sky-500/15 px-1 py-0.2 text-[9px] font-bold uppercase text-sky-700 dark:text-sky-300">
+                                  Live
                                 </span>
                               }
                               @if (conn.ssh?.enabled) {
@@ -753,8 +756,6 @@ export class ConnectionManagerDialogComponent {
   readonly authService = inject(AuthService);
   readonly configService = inject(ConfigService);
   readonly connectionStore = inject(ConnectionStoreService);
-  private readonly schemaStore = inject(SchemaStoreService);
-  private readonly workspace = inject(WorkspaceService);
 
   private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('connDialog');
 
@@ -821,6 +822,10 @@ export class ConnectionManagerDialogComponent {
 
   colorClass(color: ConnectionColor): string {
     return CONNECTION_COLOR_CLASSES[color] ?? CONNECTION_COLOR_CLASSES.blue;
+  }
+
+  isLiveConnection(connectionId: string): boolean {
+    return this.authService.sessions().some((s) => s.connectionId === connectionId);
   }
 
   private emptyForm() {
@@ -1168,7 +1173,6 @@ export class ConnectionManagerDialogComponent {
     if (this.connecting() || this.testing()) {
       return;
     }
-    const wasConnected = this.authService.connected();
     this.connecting.set(true);
     this.statusNotice.set(null);
 
@@ -1211,13 +1215,6 @@ export class ConnectionManagerDialogComponent {
         this.connectionStore.setActiveConnectionId(null);
       }
 
-      if (wasConnected) {
-        this.schemaStore.reset();
-        this.workspace.resetOnDisconnect();
-      }
-      const preferred =
-        this.authService.session()?.database || this.form.database.trim() || undefined;
-      await this.schemaStore.loadDatabases(preferred);
       this.close();
     } finally {
       this.connecting.set(false);

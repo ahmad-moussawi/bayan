@@ -22,7 +22,6 @@ import {
   SavedConnection,
   buildLoginRequest,
 } from '../../core/services/connection-store.service';
-import { SchemaStoreService } from '../../core/services/schema-store.service';
 
 @Component({
   selector: 'app-login',
@@ -642,7 +641,6 @@ export class LoginComponent {
   readonly configService = inject(ConfigService);
   readonly authService = inject(AuthService);
   readonly connectionStore = inject(ConnectionStoreService);
-  private readonly schemaStore = inject(SchemaStoreService);
 
   readonly selectedSavedId = signal<string | null>(null);
   readonly selectedPresetId = signal<string | null>(null);
@@ -998,14 +996,10 @@ export class LoginComponent {
     const savedId = this.selectedSavedId();
     const ok = await this.authService.login(this.buildPayload());
 
-    if (ok) {
-      if (savedId) {
-        await this.connectionStore.markUsed(savedId);
-      } else {
-        this.connectionStore.setActiveConnectionId(null);
-      }
-      const preferred = this.authService.session()?.database || this.database || undefined;
-      await this.schemaStore.loadDatabases(preferred);
+    if (ok && savedId) {
+      await this.connectionStore.markUsed(savedId);
+    } else if (ok) {
+      this.connectionStore.setActiveConnectionId(null);
     }
   }
 }
