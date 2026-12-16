@@ -55,7 +55,6 @@ import { AdminTabComponent } from '../features/admin/admin-tab.component';
 import { ConnectionManagerDialogComponent } from '../features/connections/connection-manager-dialog.component';
 import { DatabaseDialogsComponent } from '../features/explorer/database-dialogs.component';
 import { SchemaExplorerComponent } from '../features/explorer/schema-explorer.component';
-import { LoginComponent } from '../features/login/login.component';
 import { CommandPaletteComponent } from '../features/search/command-palette.component';
 import { SqlTabComponent } from '../features/sql-editor/sql-tab.component';
 import { ProgrammableViewerComponent } from '../features/structure/programmable-viewer.component';
@@ -79,7 +78,6 @@ import { MenuBarComponent } from './menu-bar.component';
     CdkOverlayOrigin,
     CdkConnectedOverlay,
     FormsModule,
-    LoginComponent,
     SchemaExplorerComponent,
     DatabaseDialogsComponent,
     TableBrowserComponent,
@@ -513,8 +511,24 @@ import { MenuBarComponent } from './menu-bar.component';
           Checking session...
         </div>
       } @else if (!authService.connected()) {
-        <main class="min-h-0 flex-1 overflow-hidden">
-          <app-login />
+        <main class="flex min-h-0 flex-1 items-center justify-center p-6">
+          <div class="flex max-w-sm flex-col items-center text-center">
+            <span class="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--accent)] text-base font-bold text-white shadow-sm dark:text-slate-950">
+              W
+            </span>
+            <h1 class="text-base font-semibold tracking-tight">Not connected to a database</h1>
+            <p class="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
+              Open the Connection Manager to connect to a MySQL or MariaDB server.
+            </p>
+            <button
+              type="button"
+              (click)="connectionStore.requestOpenManager()"
+              class="mt-4 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 dark:text-slate-950"
+            >
+              <svg lucidePlug [size]="14"></svg>
+              <span>Connect to Database</span>
+            </button>
+          </div>
         </main>
       } @else {
         @for (activeSid of workspaceSessionIds(); track activeSid) {
@@ -771,6 +785,7 @@ export class ShellComponent {
   private readonly paletteRef = viewChild<CommandPaletteComponent>('palette');
   private readonly connFilterInputRef = viewChild<ElementRef<HTMLInputElement>>('connFilterInput');
   private readonly syncedSessionId = signal<string | null>(null);
+  private hasAutoOpenedModal = false;
 
   readonly workspaceSessionIds = computed(() => {
     const id = this.syncedSessionId();
@@ -812,10 +827,18 @@ export class ShellComponent {
 
   constructor() {
     effect(() => {
+      const checking = this.authService.checking();
       const sess = this.authService.session();
       const cfgLoading = this.configService.loading();
 
       untracked(() => {
+        if (sess) {
+          this.hasAutoOpenedModal = false;
+        } else if (!checking && !this.hasAutoOpenedModal) {
+          this.hasAutoOpenedModal = true;
+          this.connectionStore.requestOpenManager();
+        }
+
         if (!sess) {
           if (this.syncedSessionId() !== null) {
             this.syncedSessionId.set(null);
