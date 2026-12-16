@@ -1,9 +1,11 @@
 bin/
+desktop/build/bin/
 backend/internal/web/dist/*
 !backend/internal/web/dist/.gitkeep
 frontend/node_modules/
 frontend/dist/
 frontend/.angular/
+frontend/wailsjs/
 woodb.local.yaml
 .env
 .DS_Store

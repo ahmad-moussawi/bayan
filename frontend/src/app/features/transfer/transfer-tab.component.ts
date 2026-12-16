@@ -11,7 +11,8 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ImportProgressEvent } from '../../core/models/database.model';
-import { AuthService } from '../../core/services/auth.service';
+import { AuthService, extractApiError } from '../../core/services/auth.service';
+import { ConfigService } from '../../core/services/config.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 
@@ -179,14 +180,25 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
               </label>
             </div>
 
+            @if (exportMessage(); as msg) {
+              <div class="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-700 dark:text-emerald-300">
+                {{ msg }}
+              </div>
+            }
+            @if (exportError(); as err) {
+              <div class="rounded-md border border-red-500/30 bg-red-500/10 p-2.5 text-red-700 dark:text-red-300">
+                {{ err }}
+              </div>
+            }
+
             <div class="flex justify-end">
               <button
                 type="button"
                 (click)="downloadExport()"
-                [disabled]="!canDownloadExport()"
+                [disabled]="!canDownloadExport() || exporting()"
                 class="rounded-md bg-[var(--accent)] px-4 py-2 font-semibold text-white hover:opacity-90 disabled:opacity-40 dark:text-slate-950"
               >
-                Download Export
+                {{ exporting() ? 'Exporting...' : (isDesktop() ? 'Save Export As...' : 'Download Export') }}
               </button>
             </div>
           </div>
@@ -262,15 +274,34 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
                 </label>
               }
 
-              <label class="block">
+              <div class="block">
                 <span class="mb-1 block font-medium text-[var(--text-muted)]">Source File</span>
-                <input
-                  type="file"
-                  accept=".sql,.gz,.csv,.txt"
-                  (change)="onFileSelected($event)"
-                  class="block w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 text-xs file:mr-3 file:rounded file:border-0 file:bg-[var(--bg-elevated)] file:px-3 file:py-1 file:text-xs file:font-medium"
-                />
-              </label>
+                @if (isDesktop()) {
+                  <div class="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 text-xs">
+                    <span class="min-w-0 flex-1 truncate font-mono text-[var(--text-muted)]">
+                      @if (pickedDesktopFile(); as picked) {
+                        <strong class="text-[var(--text-primary)]">{{ picked.name }}</strong> ({{ picked.size }} bytes)
+                      } @else {
+                        No file selected
+                      }
+                    </span>
+                    <button
+                      type="button"
+                      (click)="pickDesktopImportFile()"
+                      class="shrink-0 rounded bg-[var(--bg-elevated)] px-3 py-1 font-medium hover:opacity-85"
+                    >
+                      Choose File...
+                    </button>
+                  </div>
+                } @else {
+                  <input
+                    type="file"
+                    accept=".sql,.gz,.csv,.txt"
+                    (change)="onFileSelected($event)"
+                    class="block w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 text-xs file:mr-3 file:rounded file:border-0 file:bg-[var(--bg-elevated)] file:px-3 file:py-1 file:text-xs file:font-medium"
+                  />
+                }
+              </div>
 
               @if (importProgress(); as p) {
                 <div class="space-y-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
@@ -334,6 +365,7 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
 export class TransferTabComponent {
   private readonly api = inject(DbApiService);
   private readonly auth = inject(AuthService);
+  private readonly configService = inject(ConfigService);
   private readonly destroyRef = inject(DestroyRef);
   readonly schemaStore = inject(SchemaStoreService);
   private destroyed = false;
@@ -343,11 +375,15 @@ export class TransferTabComponent {
 
   readonly mode = signal<'export' | 'import'>('export');
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
+  readonly isDesktop = computed(() => this.configService.config()?.desktop === true);
 
   // Export state
   readonly exportDb = signal('');
   readonly exportFormat = signal<'sql' | 'csv' | 'json'>('sql');
   readonly selectedSqlTables = signal<Set<string>>(new Set());
+  readonly exporting = signal(false);
+  readonly exportMessage = signal<string | null>(null);
+  readonly exportError = signal<string | null>(null);
   singleExportTable = '';
   includeStructure = true;
   includeData = true;
@@ -362,6 +398,7 @@ export class TransferTabComponent {
   csvHasHeader = true;
   stopOnError = true;
   readonly selectedFile = signal<File | null>(null);
+  readonly pickedDesktopFile = signal<{ token: string; name: string; size: number } | null>(null);
   readonly importing = signal(false);
   readonly importPaused = signal(false);
   readonly activeImportId = signal<string | null>(null);
@@ -456,8 +493,8 @@ export class TransferTabComponent {
     return true;
   }
 
-  downloadExport(): void {
-    if (!this.canDownloadExport()) {
+  async downloadExport(): Promise<void> {
+    if (!this.canDownloadExport() || this.exporting()) {
       return;
     }
     const fmt = this.exportFormat();
@@ -465,6 +502,33 @@ export class TransferTabComponent {
       fmt === 'sql'
         ? Array.from(this.selectedSqlTables())
         : [this.singleExportTable];
+
+    this.exportMessage.set(null);
+    this.exportError.set(null);
+
+    if (this.isDesktop()) {
+      this.exporting.set(true);
+      try {
+        const res = await this.api.desktopExport({
+          database: this.exportDb(),
+          tables,
+          format: fmt,
+          includeStructure: this.includeStructure,
+          includeData: this.includeData,
+          batchSize: this.batchSize,
+          lineEnding: this.lineEnding,
+          gzip: this.exportGzip,
+        });
+        if (!res.cancelled && res.savedPath) {
+          this.exportMessage.set(`Saved export to ${res.savedPath}`);
+        }
+      } catch (err: unknown) {
+        this.exportError.set(extractApiError(err, 'Export failed'));
+      } finally {
+        this.exporting.set(false);
+      }
+      return;
+    }
 
     const url = this.api.buildExportUrl({
       database: this.exportDb(),
@@ -492,8 +556,28 @@ export class TransferTabComponent {
     this.importProgress.set(null);
   }
 
+  async pickDesktopImportFile(): Promise<void> {
+    this.importError.set(null);
+    try {
+      const res = await this.api.desktopPickImportFile();
+      if (!res.cancelled && res.fileToken && res.name !== undefined) {
+        this.pickedDesktopFile.set({
+          token: res.fileToken,
+          name: res.name,
+          size: res.size ?? 0,
+        });
+        this.importProgress.set(null);
+      }
+    } catch (err: unknown) {
+      this.importError.set(extractApiError(err, 'Failed to select file'));
+    }
+  }
+
   canStartImport(): boolean {
-    if (!this.importDb() || !this.selectedFile()) {
+    if (!this.importDb()) {
+      return false;
+    }
+    if (this.isDesktop() ? !this.pickedDesktopFile() : !this.selectedFile()) {
       return false;
     }
     if (this.importFormat() === 'csv' && !this.importTable) {
@@ -503,28 +587,18 @@ export class TransferTabComponent {
   }
 
   async startImport(): Promise<void> {
-    const file = this.selectedFile();
-    if (!file || !this.canStartImport()) {
+    if (!this.canStartImport()) {
       return;
     }
+
+    const desktopPicked = this.pickedDesktopFile();
+    const browserFile = this.selectedFile();
+    const totalBytes = this.isDesktop() ? (desktopPicked?.size ?? 0) : (browserFile?.size ?? 0);
 
     const importId =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `imp-${Date.now()}`;
-
-    const form = new FormData();
-    form.append('importId', importId);
-    form.append('database', this.importDb());
-    form.append('format', this.importFormat());
-    if (this.importFormat() === 'csv') {
-      form.append('table', this.importTable);
-      form.append('hasHeader', String(this.csvHasHeader));
-    } else {
-      form.append('stopOnError', String(this.stopOnError));
-    }
-    form.append('totalBytes', String(file.size));
-    form.append('file', file, file.name);
 
     this.activeImportId.set(importId);
     this.importPaused.set(false);
@@ -536,24 +610,57 @@ export class TransferTabComponent {
       processed: 0,
       rowsAffected: 0,
       bytesRead: 0,
-      totalBytes: file.size,
+      totalBytes,
     });
 
     this.abortController = new AbortController();
+    const onEvent = (ev: ImportProgressEvent) => {
+      this.importProgress.set(ev);
+      this.importPaused.set(ev.phase === 'paused');
+      if (ev.phase === 'error' && ev.error) {
+        this.importError.set(ev.error);
+      }
+    };
+
     try {
-      await this.api.importStream(
-        form,
-        this.auth.csrfToken(),
-        (ev) => {
-          this.importProgress.set(ev);
-          this.importPaused.set(ev.phase === 'paused');
-          if (ev.phase === 'error' && ev.error) {
-            this.importError.set(ev.error);
-          }
-        },
-        this.abortController.signal,
-        this.auth.session()?.id ?? null
-      );
+      if (this.isDesktop() && desktopPicked) {
+        await this.api.desktopImportStream(
+          {
+            importId,
+            fileToken: desktopPicked.token,
+            database: this.importDb(),
+            table: this.importFormat() === 'csv' ? this.importTable : undefined,
+            format: this.importFormat(),
+            hasHeader: this.csvHasHeader,
+            stopOnError: this.stopOnError,
+          },
+          this.auth.csrfToken(),
+          onEvent,
+          this.abortController.signal,
+          this.auth.session()?.id ?? null
+        );
+      } else if (browserFile) {
+        const form = new FormData();
+        form.append('importId', importId);
+        form.append('database', this.importDb());
+        form.append('format', this.importFormat());
+        if (this.importFormat() === 'csv') {
+          form.append('table', this.importTable);
+          form.append('hasHeader', String(this.csvHasHeader));
+        } else {
+          form.append('stopOnError', String(this.stopOnError));
+        }
+        form.append('totalBytes', String(browserFile.size));
+        form.append('file', browserFile, browserFile.name);
+
+        await this.api.importStream(
+          form,
+          this.auth.csrfToken(),
+          onEvent,
+          this.abortController.signal,
+          this.auth.session()?.id ?? null
+        );
+      }
       if (!this.destroyed) {
         await this.schemaStore.refreshDatabase(this.importDb());
       }

@@ -378,6 +378,75 @@ export class DbApiService {
     return `/api/v1/transfer/export?${params.toString()}`;
   }
 
+  async desktopExport(opts: {
+    database: string;
+    tables?: string[];
+    format: 'sql' | 'csv' | 'json';
+    includeStructure?: boolean;
+    includeData?: boolean;
+    batchSize?: number;
+    lineEnding?: 'lf' | 'crlf';
+    gzip?: boolean;
+  }): Promise<{ cancelled?: boolean; savedPath?: string }> {
+    return firstValueFrom(
+      this.http.post<{ cancelled?: boolean; savedPath?: string }>(
+        '/api/v1/desktop/export',
+        opts
+      )
+    );
+  }
+
+  async desktopPickImportFile(): Promise<{
+    cancelled?: boolean;
+    fileToken?: string;
+    name?: string;
+    size?: number;
+  }> {
+    return firstValueFrom(
+      this.http.post<{
+        cancelled?: boolean;
+        fileToken?: string;
+        name?: string;
+        size?: number;
+      }>('/api/v1/desktop/pick-import-file', {})
+    );
+  }
+
+  async desktopImportStream(
+    payload: {
+      importId: string;
+      fileToken: string;
+      database: string;
+      table?: string;
+      format: 'sql' | 'csv';
+      hasHeader?: boolean;
+      stopOnError?: boolean;
+    },
+    csrfToken: string | null,
+    onEvent: (ev: ImportProgressEvent) => void,
+    signal?: AbortSignal,
+    sessionId?: string | null
+  ): Promise<void> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (csrfToken) {
+      headers['X-WooDB-CSRF'] = csrfToken;
+    }
+    if (sessionId) {
+      headers['X-WooDB-Session-ID'] = sessionId;
+    }
+
+    const response = await fetch('/api/v1/desktop/import', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      credentials: 'same-origin',
+      signal,
+    });
+    await this.readSSEStream(response, onEvent);
+  }
+
   async importStream(
     formData: FormData,
     csrfToken: string | null,
@@ -400,7 +469,13 @@ export class DbApiService {
       credentials: 'same-origin',
       signal,
     });
+    await this.readSSEStream(response, onEvent);
+  }
 
+  private async readSSEStream(
+    response: Response,
+    onEvent: (ev: ImportProgressEvent) => void
+  ): Promise<void> {
     if (!response.ok) {
       let msg = `Import failed (HTTP ${response.status})`;
       try {

@@ -45,6 +45,7 @@ export interface AppConfig {
   mode: 'local' | 'server';
   readOnly: boolean;
   version: string;
+  desktop?: boolean;
   connectionsStorage?: 'file' | 'browser';
   keychainAvailable?: boolean;
   supportedEngines: string[];

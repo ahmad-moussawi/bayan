@@ -71,3 +71,95 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
+
+  desktop-release:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build and sync frontend assets (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          find backend/internal/web/dist -mindepth 1 ! -name '.gitkeep' -delete
+          cp -R frontend/dist/woodb/browser/. backend/internal/web/dist/
+
+      - name: Build and sync frontend assets (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          Get-ChildItem backend/internal/web/dist -Force | Where-Object { $_.Name -ne '.gitkeep' } | Remove-Item -Recurse -Force
+          Copy-Item -Path frontend/dist/woodb/browser/* -Destination backend/internal/web/dist/ -Recurse -Force
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Install NSIS (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install nsis -y
+
+      - name: Install Wails CLI
+        shell: bash
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Package Linux desktop app
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: |
+          wails build -s -skipbindings -tags webkit2_41 -ldflags="-s -w -X woodb/internal/version.Version=${{ github.ref_name }}"
+          mkdir -p dist-pkg
+          cp build/bin/WooDB dist-pkg/woodb-desktop
+          cp build/linux/woodb.desktop dist-pkg/woodb.desktop
+          cp build/appicon.png dist-pkg/woodb.png
+          tar -czf "../woodb-desktop_${{ github.ref_name }}_linux_amd64.tar.gz" -C dist-pkg .
+
+      - name: Package Windows desktop app & installer
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          wails build -s -skipbindings -nsis -ldflags="-s -w -X woodb/internal/version.Version=${{ github.ref_name }}"
+          Copy-Item build/bin/WooDB.exe "../woodb-desktop_${{ github.ref_name }}_windows_amd64.exe"
+          Copy-Item build/bin/WooDB-amd64-installer.exe "../woodb-desktop_${{ github.ref_name }}_windows_amd64-setup.exe"
+
+      - name: Package macOS universal app
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          wails build -s -skipbindings -platform darwin/universal -ldflags="-s -w -X woodb/internal/version.Version=${{ github.ref_name }}"
+          ditto -c -k --sequesterRsrc --keepParent build/bin/WooDB.app "../WooDB_${{ github.ref_name }}_darwin_universal.zip"
+
+      - name: Upload desktop artifacts to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          files=(woodb-desktop_* WooDB_*)
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload "${{ github.ref_name }}" "${files[@]}" --clobber
+          fi

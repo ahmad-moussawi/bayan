@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	_ "embed"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"runtime"
+	"sync"
+
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/menu"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/linux"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"woodb/pkg/woodbapp"
+)
+
+//go:embed build/appicon.png
+var appIcon []byte
+
+func main() {
+	configPath := flag.String("config", "", "path to YAML config file")
+	flag.Parse()
+
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
+
+	var (
+		ctxMu      sync.RWMutex
+		runtimeCtx context.Context
+	)
+	getCtx := func() context.Context {
+		ctxMu.RLock()
+		defer ctxMu.RUnlock()
+		return runtimeCtx
+	}
+
+	desktopApp, err := woodbapp.NewDesktop(*configPath, woodbapp.DesktopHooks{
+		SaveFile: func(defaultFilename string) (string, error) {
+			ctx := getCtx()
+			if ctx == nil {
+				return "", fmt.Errorf("desktop window is not ready")
+			}
+			return wailsruntime.SaveFileDialog(ctx, wailsruntime.SaveDialogOptions{
+				Title:           "Save Export",
+				DefaultFilename: defaultFilename,
+			})
+		},
+		OpenFile: func(title string) (string, error) {
+			ctx := getCtx()
+			if ctx == nil {
+				return "", fmt.Errorf("desktop window is not ready")
+			}
+			return wailsruntime.OpenFileDialog(ctx, wailsruntime.OpenDialogOptions{
+				Title: title,
+				Filters: []wailsruntime.FileFilter{
+					{DisplayName: "SQL & CSV Files (*.sql, *.gz, *.csv)", Pattern: "*.sql;*.gz;*.csv;*.txt"},
+					{DisplayName: "All Files (*.*)", Pattern: "*"},
+				},
+			})
+		},
+	}, logger)
+	if err != nil {
+		logger.Error("failed to initialize WooDB desktop", "error", err)
+		os.Exit(1)
+	}
+
+	var appMenu *menu.Menu
+	if runtime.GOOS == "darwin" {
+		appMenu = menu.NewMenu()
+		appMenu.Append(menu.AppMenu())
+		appMenu.Append(menu.EditMenu())
+		appMenu.Append(menu.WindowMenu())
+	}
+
+	err = wails.Run(&options.App{
+		Title:     "WooDB",
+		Width:     1320,
+		Height:    840,
+		MinWidth:  960,
+		MinHeight: 620,
+		Menu:      appMenu,
+		AssetServer: &assetserver.Options{
+			Assets:  desktopApp.FrontendFS(),
+			Handler: desktopApp.Handler(),
+		},
+		OnStartup: func(ctx context.Context) {
+			ctxMu.Lock()
+			runtimeCtx = ctx
+			ctxMu.Unlock()
+		},
+		OnShutdown: func(_ context.Context) {
+			desktopApp.Close()
+		},
+		Mac: &mac.Options{
+			TitleBar:                     mac.TitleBarDefault(),
+			DisableEscapeExitsFullscreen: true,
+			About: &mac.AboutInfo{
+				Title:   "WooDB",
+				Message: fmt.Sprintf("Modern MySQL & MariaDB IDE\nVersion %s", desktopApp.Version()),
+				Icon:    appIcon,
+			},
+		},
+		Windows: &windows.Options{
+			Theme: windows.SystemDefault,
+		},
+		Linux: &linux.Options{
+			Icon:        appIcon,
+			ProgramName: "WooDB",
+		},
+	})
+	if err != nil {
+		desktopApp.Close()
+		logger.Error("wails desktop runtime exited with error", "error", err)
+		os.Exit(1)
+	}
+}

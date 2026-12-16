@@ -6,13 +6,16 @@ LDFLAGS := -s -w -X woodb/internal/version.Version=$(VERSION) -X woodb/internal/
 FRONTEND_DIST := frontend/dist/woodb/browser
 EMBED_DIST := backend/internal/web/dist
 
-.PHONY: dev-backend dev-frontend build-frontend build build-all test test-integration clean
+.PHONY: dev-backend dev-frontend dev-desktop build-frontend build build-desktop build-all test test-integration clean
 
 dev-backend:
 	cd backend && go run ./cmd/woodb --mode=local --addr=127.0.0.1:8080
 
 dev-frontend:
 	cd frontend && npm start
+
+dev-desktop:
+	cd desktop && wails dev
 
 build-frontend:
 	cd frontend && npm run build
@@ -22,6 +25,9 @@ build-frontend:
 build: build-frontend
 	mkdir -p bin
 	cd backend && CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o ../bin/woodb ./cmd/woodb
+
+build-desktop: build-frontend
+	cd desktop && wails build -s -skipbindings -ldflags="$(LDFLAGS)"
 
 build-all: build-frontend
 	mkdir -p bin

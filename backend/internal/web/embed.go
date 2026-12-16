@@ -14,13 +14,19 @@ const placeholderHTML = `<!doctype html><html lang="en"><head><meta charset="utf
 //go:embed all:dist
 var embeddedFS embed.FS
 
-// SPAHandler serves the embedded Angular single-page application, falling back
-// to index.html for client-side routes.
-func SPAHandler() http.Handler {
+// DistFS returns the embedded frontend build filesystem rooted at dist.
+func DistFS() fs.FS {
 	sub, err := fs.Sub(embeddedFS, "dist")
 	if err != nil {
 		panic("web: missing embedded dist directory: " + err.Error())
 	}
+	return sub
+}
+
+// SPAHandler serves the embedded Angular single-page application, falling back
+// to index.html for client-side routes.
+func SPAHandler() http.Handler {
+	sub := DistFS()
 
 	fileServer := http.FileServer(http.FS(sub))
 

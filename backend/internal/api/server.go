@@ -24,22 +24,37 @@ type configResponse struct {
 	Mode               string                `json:"mode"`
 	ReadOnly           bool                  `json:"readOnly"`
 	Version            string                `json:"version"`
+	Desktop            bool                  `json:"desktop,omitempty"`
 	ConnectionsStorage string                `json:"connectionsStorage"`
 	KeychainAvailable  bool                  `json:"keychainAvailable"`
 	SupportedEngines   []string              `json:"supportedEngines"`
 	Servers            []config.ServerPreset `json:"servers"`
 }
 
+// HandlerOptions configures optional integrations for NewHandlerWithOptions.
+type HandlerOptions struct {
+	Secrets secrets.Store
+	Desktop *DesktopHooks
+}
+
 // NewHandler constructs the root HTTP handler for WooDB API + embedded SPA using the OS keychain in local mode.
 func NewHandler(cfg *config.Config, sessions *session.Manager, logger *slog.Logger) http.Handler {
-	return NewHandlerWithSecrets(cfg, sessions, secrets.NewDefaultStore(cfg.Mode == config.ModeLocal), logger)
+	return NewHandlerWithOptions(cfg, sessions, HandlerOptions{
+		Secrets: secrets.NewDefaultStore(cfg.Mode == config.ModeLocal),
+	}, logger)
 }
 
 // NewHandlerWithSecrets constructs the root HTTP handler with an explicit secrets Store (for testing).
 func NewHandlerWithSecrets(cfg *config.Config, sessions *session.Manager, sec secrets.Store, logger *slog.Logger) http.Handler {
+	return NewHandlerWithOptions(cfg, sessions, HandlerOptions{Secrets: sec}, logger)
+}
+
+// NewHandlerWithOptions constructs the root HTTP handler with explicit secrets and optional desktop hooks.
+func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts HandlerOptions, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	sec := opts.Secrets
 	if sec == nil {
 		sec = secrets.DisabledStore{}
 	}
@@ -71,6 +86,7 @@ func NewHandlerWithSecrets(cfg *config.Config, sessions *session.Manager, sec se
 			Mode:               cfg.Mode,
 			ReadOnly:           cfg.ReadOnly,
 			Version:            version.Version,
+			Desktop:            opts.Desktop != nil,
 			ConnectionsStorage: connectionsStorage,
 			KeychainAvailable:  keychainAvailable,
 			SupportedEngines:   db.SupportedEngines(),
@@ -125,6 +141,13 @@ func NewHandlerWithSecrets(cfg *config.Config, sessions *session.Manager, sec se
 	mux.HandleFunc("POST /api/v1/transfer/import/{importId}/pause", requireSession(sessions, handlePauseImport(sessions)))
 	mux.HandleFunc("POST /api/v1/transfer/import/{importId}/resume", requireSession(sessions, handleResumeImport(sessions)))
 	mux.HandleFunc("GET /api/v1/search", requireSession(sessions, handleGlobalSearch()))
+
+	if opts.Desktop != nil {
+		pickedStore := newPickedFileStore()
+		mux.HandleFunc("POST /api/v1/desktop/export", requireSession(sessions, handleDesktopExport(opts.Desktop)))
+		mux.HandleFunc("POST /api/v1/desktop/pick-import-file", requireSession(sessions, handleDesktopPickImportFile(opts.Desktop, pickedStore)))
+		mux.HandleFunc("POST /api/v1/desktop/import", requireSession(sessions, handleDesktopImport(sessions, pickedStore)))
+	}
 
 	// Server Administration & Users
 	mux.HandleFunc("GET /api/v1/admin/status", requireSession(sessions, handleServerStatus()))

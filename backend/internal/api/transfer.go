@@ -181,69 +181,79 @@ func handleImport(sessions *session.Manager) http.HandlerFunc {
 			totalBytes = r.ContentLength
 		}
 
-		if importID == "" {
-			importID = "imp-" + newQueryID()
+		executeStreamingImport(w, r, sessions, sess, importID, database, table, format, hasHeader, stopOnError, totalBytes, filePart)
+	}
+}
+
+func executeStreamingImport(
+	w http.ResponseWriter,
+	r *http.Request,
+	sessions *session.Manager,
+	sess *session.Session,
+	importID string,
+	database string,
+	table string,
+	format string,
+	hasHeader bool,
+	stopOnError bool,
+	totalBytes int64,
+	filePart io.Reader,
+) {
+	if importID == "" {
+		importID = "imp-" + newQueryID()
+	}
+	ctrl := db.NewImportController()
+	if err := sessions.RegisterImport(sess.ID, importID, ctrl); err != nil {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+		return
+	}
+	defer sessions.UnregisterImport(sess.ID, importID)
+	impCtx := db.WithImportController(r.Context(), ctrl)
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	flusher, _ := w.(http.Flusher)
+	var writeMu sync.Mutex
+	sendSSE := func(event string, payload db.ImportProgress) {
+		payload.ImportID = importID
+		data, _ := json.Marshal(payload)
+		writeMu.Lock()
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+		if flusher != nil {
+			flusher.Flush()
 		}
-		ctrl := db.NewImportController()
-		if err := sessions.RegisterImport(sess.ID, importID, ctrl); err != nil {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+		writeMu.Unlock()
+	}
+
+	onProgress := func(p db.ImportProgress) {
+		ev := "progress"
+		switch p.Phase {
+		case "done":
+			ev = "complete"
+		case "error":
+			ev = "error"
+		}
+		sendSSE(ev, p)
+	}
+
+	sendSSE("progress", db.ImportProgress{
+		Phase:      "running",
+		TotalBytes: totalBytes,
+	})
+
+	switch format {
+	case "sql":
+		_ = sess.Conn.ImportSQL(impCtx, database, filePart, totalBytes, stopOnError, onProgress)
+	case "csv":
+		if table == "" {
+			sendSSE("error", db.ImportProgress{Phase: "error", Error: "table is required for CSV import"})
 			return
 		}
-		defer sessions.UnregisterImport(sess.ID, importID)
-		impCtx := db.WithImportController(r.Context(), ctrl)
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("X-Accel-Buffering", "no")
-
-		flusher, _ := w.(http.Flusher)
-		var writeMu sync.Mutex
-		sendSSE := func(event string, payload db.ImportProgress) {
-			payload.ImportID = importID
-			data, _ := json.Marshal(payload)
-			writeMu.Lock()
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
-			if flusher != nil {
-				flusher.Flush()
-			}
-			writeMu.Unlock()
-		}
-
-		onProgress := func(p db.ImportProgress) {
-			ev := "progress"
-			switch p.Phase {
-			case "done":
-				ev = "complete"
-			case "error":
-				ev = "error"
-			}
-			sendSSE(ev, p)
-		}
-
-		sendSSE("progress", db.ImportProgress{
-			Phase:      "running",
-			TotalBytes: totalBytes,
-		})
-
-		var impErr error
-		switch format {
-		case "sql":
-			impErr = sess.Conn.ImportSQL(impCtx, database, filePart, totalBytes, stopOnError, onProgress)
-		case "csv":
-			if table == "" {
-				sendSSE("error", db.ImportProgress{Phase: "error", Error: "table is required for CSV import"})
-				return
-			}
-			impErr = sess.Conn.ImportCSV(impCtx, database, table, filePart, totalBytes, hasHeader, onProgress)
-		default:
-			sendSSE("error", db.ImportProgress{Phase: "error", Error: fmt.Sprintf("unsupported import format %q", format)})
-			return
-		}
-
-		if impErr != nil {
-			// Ensure an error event was emitted even if driver returned before emitting.
-			return
-		}
+		_ = sess.Conn.ImportCSV(impCtx, database, table, filePart, totalBytes, hasHeader, onProgress)
+	default:
+		sendSSE("error", db.ImportProgress{Phase: "error", Error: fmt.Sprintf("unsupported import format %q", format)})
 	}
 }
 
