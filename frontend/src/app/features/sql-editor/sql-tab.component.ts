@@ -1,4 +1,9 @@
-import { CdkScrollable } from '@angular/cdk/scrolling';
+import {
+  CdkFixedSizeVirtualScroll,
+  CdkScrollable,
+  CdkVirtualForOf,
+  CdkVirtualScrollViewport,
+} from '@angular/cdk/scrolling';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -39,6 +44,9 @@ import { SqlEditorComponent } from './sql-editor.component';
   imports: [
     SqlEditorComponent,
     CdkScrollable,
+    CdkVirtualScrollViewport,
+    CdkFixedSizeVirtualScroll,
+    CdkVirtualForOf,
     FormsModule,
     LucidePlay,
     LucideSquare,
@@ -365,50 +373,55 @@ import { SqlEditorComponent } from './sql-editor.component';
                   Results truncated to {{ active.rows?.length ?? 0 }} rows. Add a LIMIT clause to narrow results.
                 </div>
               }
-              <div cdkScrollable class="min-h-0 flex-1 overflow-auto">
-                <table
+              <div
+                #resultHeader
+                class="shrink-0 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] shadow-[0_1px_0_var(--border-subtle)]"
+              >
+                <div
                   [style.width.px]="resultTableWidth()"
-                  class="table-fixed border-collapse text-left text-xs"
+                  class="flex text-left text-xs font-semibold"
                 >
-                  <colgroup>
-                    @for (col of active.columns; track $index) {
-                      <col [style.width.px]="getResultColumnWidth(col)" />
-                    }
-                  </colgroup>
-                  <thead class="sticky top-0 bg-[var(--bg-panel)] shadow-[0_1px_0_var(--border-subtle)]">
-                    <tr>
-                      @for (col of active.columns; track $index) {
-                        <th
-                          [style.max-width.px]="getResultColumnWidth(col)"
-                          [title]="col.name"
-                          class="overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-3 py-1.5 font-semibold"
-                        >
-                          {{ col.name }}
-                        </th>
-                      }
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-[var(--border-subtle)]">
-                    @for (row of active.rows ?? []; track $index) {
-                      <tr class="hover:bg-[var(--bg-elevated)]/60">
-                        @for (cell of row; track $index; let colIdx = $index) {
-                          <td
-                            [style.max-width.px]="getResultColumnWidth(active.columns[colIdx])"
-                            [title]="cell === null || cell === undefined ? 'NULL' : formatCell(cell)"
-                            class="overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-3 py-1 font-mono"
-                          >
-                            @if (cell === null || cell === undefined) {
-                              <span class="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] italic text-[var(--text-muted)]">NULL</span>
-                            } @else {
-                              {{ formatCell(cell) }}
-                            }
-                          </td>
-                        }
-                      </tr>
-                    }
-                  </tbody>
-                </table>
+                  @for (col of active.columns; track $index) {
+                    <div
+                      [style.width.px]="getResultColumnWidth(col)"
+                      [title]="col.name"
+                      class="shrink-0 overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-3 py-1.5"
+                    >
+                      {{ col.name }}
+                    </div>
+                  }
+                </div>
               </div>
+              <cdk-virtual-scroll-viewport
+                #resultViewport
+                [itemSize]="28"
+                [minBufferPx]="280"
+                [maxBufferPx]="560"
+                (scroll)="onResultScroll($event)"
+                class="min-h-0 flex-1 overflow-auto"
+              >
+                <div
+                  *cdkVirtualFor="let row of active.rows ?? []; let rowIdx = index; trackBy: trackResultRow"
+                  [style.width.px]="resultTableWidth()"
+                  [class.bg-[var(--bg-panel)]]="rowIdx % 2 === 0"
+                  [class.bg-[var(--bg-row-alt)]]="rowIdx % 2 === 1"
+                  class="flex h-[28px] items-center border-b border-[var(--border-subtle)] text-xs hover:bg-[var(--bg-elevated)]/60"
+                >
+                  @for (cell of row; track $index; let colIdx = $index) {
+                    <div
+                      [style.width.px]="getResultColumnWidth(active.columns[colIdx])"
+                      [title]="cell === null || cell === undefined ? 'NULL' : formatCell(cell)"
+                      class="shrink-0 overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-3 py-1 font-mono"
+                    >
+                      @if (cell === null || cell === undefined) {
+                        <span class="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] italic text-[var(--text-muted)]">NULL</span>
+                      } @else {
+                        {{ formatCell(cell) }}
+                      }
+                    </div>
+                  }
+                </div>
+              </cdk-virtual-scroll-viewport>
             } @else {
               <div class="p-3 text-xs text-[var(--text-muted)]">
                 Statement executed in {{ active.durationMs }} ms. Rows affected: <strong>{{ active.rowsAffected ?? 0 }}</strong>.
@@ -435,6 +448,8 @@ export class SqlTabComponent {
   readonly workspace = inject(WorkspaceService);
 
   private readonly splitContainerRef = viewChild<ElementRef<HTMLDivElement>>('splitContainer');
+  private readonly resultHeaderRef = viewChild<ElementRef<HTMLDivElement>>('resultHeader');
+  private readonly resultViewportRef = viewChild<CdkVirtualScrollViewport>('resultViewport');
   readonly resizingResults = signal(false);
   private dragStartY = 0;
   private dragStartHeight = 260;
@@ -491,6 +506,42 @@ export class SqlTabComponent {
         void this.schemaStore.loadObjects(target);
       }
     });
+
+    effect(() => {
+      this.workspace.sqlResultHeight();
+      this.selectedResultIndex();
+      this.response();
+      queueMicrotask(() => {
+        this.resultViewportRef()?.checkViewportSize();
+      });
+    });
+
+    effect(() => {
+      this.selectedResultIndex();
+      this.response();
+      queueMicrotask(() => {
+        const vp = this.resultViewportRef();
+        if (vp) {
+          vp.scrollToOffset(0);
+        }
+        const headerEl = this.resultHeaderRef()?.nativeElement;
+        if (headerEl) {
+          headerEl.scrollLeft = 0;
+        }
+      });
+    });
+  }
+
+  trackResultRow(index: number): number {
+    return index;
+  }
+
+  onResultScroll(event: Event): void {
+    const headerEl = this.resultHeaderRef()?.nativeElement;
+    const scroller = event.target as HTMLElement | null;
+    if (headerEl && scroller) {
+      headerEl.scrollLeft = scroller.scrollLeft;
+    }
   }
 
   private clampResultHeight(height: number): number {

@@ -36,6 +36,8 @@ type fakeConn struct {
 	lastSearchDBs []string
 	killedID      atomic.Uint64
 	blockQuery    chan struct{}
+	importEntered chan struct{}
+	importRelease chan struct{}
 }
 
 func (f *fakeConn) Ping(context.Context) error                    { return nil }
@@ -162,8 +164,32 @@ func (f *fakeConn) Export(_ context.Context, req db.ExportRequest, w io.Writer) 
 	}
 	return nil
 }
-func (f *fakeConn) ImportSQL(_ context.Context, _ string, r io.Reader, totalBytes int64, _ bool, onProgress func(db.ImportProgress)) error {
+func (f *fakeConn) ImportSQL(ctx context.Context, _ string, r io.Reader, totalBytes int64, _ bool, onProgress func(db.ImportProgress)) error {
 	n, _ := io.Copy(io.Discard, r)
+	if f.importEntered != nil {
+		close(f.importEntered)
+	}
+	ctrl := db.ImportControllerFromContext(ctx)
+	if f.importRelease != nil {
+		select {
+		case <-f.importRelease:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if ctrl != nil {
+		if err := ctrl.Wait(ctx, func() {
+			if onProgress != nil {
+				onProgress(db.ImportProgress{Phase: "paused", Processed: 1, BytesRead: n, TotalBytes: totalBytes})
+			}
+		}, func() {
+			if onProgress != nil {
+				onProgress(db.ImportProgress{Phase: "running", Processed: 1, BytesRead: n, TotalBytes: totalBytes})
+			}
+		}); err != nil {
+			return err
+		}
+	}
 	if onProgress != nil {
 		onProgress(db.ImportProgress{Phase: "running", Processed: 1, RowsAffected: 2, BytesRead: n, TotalBytes: totalBytes})
 		onProgress(db.ImportProgress{Phase: "done", Processed: 2, RowsAffected: 4, BytesRead: n, TotalBytes: totalBytes})
@@ -1013,5 +1039,101 @@ func TestSingleSessionSwitchAndSecurityGuards(t *testing.T) {
 	h.ServeHTTP(plainCtRec, plainCtReq)
 	if plainCtRec.Code != http.StatusBadRequest {
 		t.Fatalf("text/plain POST /connections status = %d, want 400", plainCtRec.Code)
+	}
+}
+
+func TestImportPauseAndResumeEndpoints(t *testing.T) {
+	fc := &fakeConn{
+		importEntered: make(chan struct{}),
+		importRelease: make(chan struct{}),
+	}
+	db.Register("mysql", &fakeDriver{conn: fc})
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeLocal
+
+	sessions := session.NewManager(time.Minute, time.Minute)
+	defer sessions.CloseAll()
+	h := NewHandler(&cfg, sessions, testLogger())
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+		bytes.NewBufferString(`{"label":"Local","engine":"mysql","host":"127.0.0.1","port":3306,"username":"root","password":"pw"}`))
+	loginReq.Host = "127.0.0.1:8080"
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+
+	var sessCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			sessCookie = c
+			break
+		}
+	}
+	var authResp authResponse
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &authResp); err != nil {
+		t.Fatal(err)
+	}
+
+	authPost := func(path string, contentType string, body io.Reader) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, body)
+		req.Host = "127.0.0.1:8080"
+		req.AddCookie(sessCookie)
+		req.Header.Set("X-WooDB-CSRF", authResp.CSRFToken)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Unknown importId returns 404.
+	if rec := authPost("/api/v1/transfer/import/missing-id/pause", "application/json", bytes.NewBufferString(`{}`)); rec.Code != http.StatusNotFound {
+		t.Fatalf("pause missing import = %d, want 404", rec.Code)
+	}
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("importId", "imp-test-1")
+	_ = mw.WriteField("database", "woodb_dev")
+	_ = mw.WriteField("format", "sql")
+	fw, _ := mw.CreateFormFile("file", "dump.sql")
+	_, _ = fw.Write([]byte("SELECT 1;"))
+	_ = mw.Close()
+
+	impDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		impDone <- authPost("/api/v1/transfer/import", mw.FormDataContentType(), &body)
+	}()
+
+	select {
+	case <-fc.importEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for import to start")
+	}
+
+	pauseRec := authPost("/api/v1/transfer/import/imp-test-1/pause", "application/json", bytes.NewBufferString(`{}`))
+	if pauseRec.Code != http.StatusOK || !strings.Contains(pauseRec.Body.String(), `"paused":true`) {
+		t.Fatalf("pause import = %d body=%s", pauseRec.Code, pauseRec.Body.String())
+	}
+
+	close(fc.importRelease)
+	time.Sleep(25 * time.Millisecond)
+
+	resumeRec := authPost("/api/v1/transfer/import/imp-test-1/resume", "application/json", bytes.NewBufferString(`{}`))
+	if resumeRec.Code != http.StatusOK || !strings.Contains(resumeRec.Body.String(), `"resumed":true`) {
+		t.Fatalf("resume import = %d body=%s", resumeRec.Code, resumeRec.Body.String())
+	}
+
+	impRec := <-impDone
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("import status = %d body=%s", impRec.Code, impRec.Body.String())
+	}
+	sse := impRec.Body.String()
+	if !strings.Contains(sse, `"phase":"paused"`) || !strings.Contains(sse, `"phase":"done"`) {
+		t.Fatalf("expected paused and done SSE events, got:\n%s", sse)
 	}
 }

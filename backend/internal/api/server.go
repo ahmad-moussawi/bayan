@@ -121,7 +121,9 @@ func NewHandlerWithSecrets(cfg *config.Config, sessions *session.Manager, sec se
 
 	// Streaming Import / Export & Search
 	mux.HandleFunc("GET /api/v1/transfer/export", requireSession(sessions, handleExport()))
-	mux.HandleFunc("POST /api/v1/transfer/import", requireSession(sessions, handleImport()))
+	mux.HandleFunc("POST /api/v1/transfer/import", requireSession(sessions, handleImport(sessions)))
+	mux.HandleFunc("POST /api/v1/transfer/import/{importId}/pause", requireSession(sessions, handlePauseImport(sessions)))
+	mux.HandleFunc("POST /api/v1/transfer/import/{importId}/resume", requireSession(sessions, handleResumeImport(sessions)))
 	mux.HandleFunc("GET /api/v1/search", requireSession(sessions, handleGlobalSearch()))
 
 	// Server Administration & Users

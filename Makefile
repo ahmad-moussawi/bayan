@@ -6,7 +6,7 @@ LDFLAGS := -s -w -X woodb/internal/version.Version=$(VERSION) -X woodb/internal/
 FRONTEND_DIST := frontend/dist/woodb/browser
 EMBED_DIST := backend/internal/web/dist
 
-.PHONY: dev-backend dev-frontend build-frontend build build-all test clean
+.PHONY: dev-backend dev-frontend build-frontend build build-all test test-integration clean
 
 dev-backend:
 	cd backend && go run ./cmd/woodb --mode=local --addr=127.0.0.1:8080
@@ -34,6 +34,9 @@ build-all: build-frontend
 test:
 	cd backend && go test -v ./...
 	cd frontend && npm run build
+
+test-integration:
+	cd backend && go test -tags=integration -race -v ./internal/db/mysql/...
 
 clean:
 	rm -rf bin

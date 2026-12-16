@@ -16,6 +16,7 @@ const DefaultMaxTotalSessions = 256
 var (
 	ErrSessionNotFound = errors.New("session not found or expired")
 	ErrQueryNotFound   = errors.New("query not found")
+	ErrImportNotFound  = errors.New("import not found")
 )
 
 // Meta stores non-secret connection details for a session.
@@ -54,6 +55,7 @@ type Session struct {
 
 	qmu           sync.Mutex
 	activeQueries map[string]*ActiveQuery
+	activeImports map[string]*db.ImportController
 }
 
 // Manager manages active database sessions, idle reaping, and query cancellation.
@@ -122,6 +124,7 @@ func (m *Manager) Create(meta Meta, conn db.Conn) (*Session, error) {
 		CreatedAt:     now,
 		LastUsedAt:    now,
 		activeQueries: make(map[string]*ActiveQuery),
+		activeImports: make(map[string]*db.ImportController),
 	}
 
 	var toClose []*Session
@@ -267,6 +270,64 @@ func (m *Manager) CancelQuery(ctx context.Context, sessionID, queryID string) er
 	return nil
 }
 
+// RegisterImport tracks a controllable streaming import for a session.
+func (m *Manager) RegisterImport(sessionID, importID string, ctrl *db.ImportController) error {
+	if ctrl == nil {
+		return errors.New("session: import controller is nil")
+	}
+	sess, ok := m.Get(sessionID)
+	if !ok {
+		return ErrSessionNotFound
+	}
+	sess.qmu.Lock()
+	sess.activeImports[importID] = ctrl
+	sess.qmu.Unlock()
+	return nil
+}
+
+// UnregisterImport removes a finished streaming import from session tracking.
+func (m *Manager) UnregisterImport(sessionID, importID string) {
+	m.mu.RLock()
+	sess, ok := m.items[sessionID]
+	m.mu.RUnlock()
+	if !ok {
+		return
+	}
+	sess.qmu.Lock()
+	delete(sess.activeImports, importID)
+	sess.qmu.Unlock()
+}
+
+// PauseImport pauses an active streaming import belonging to sessionID.
+func (m *Manager) PauseImport(sessionID, importID string) (bool, error) {
+	sess, ok := m.Get(sessionID)
+	if !ok {
+		return false, ErrSessionNotFound
+	}
+	sess.qmu.Lock()
+	ctrl, exists := sess.activeImports[importID]
+	sess.qmu.Unlock()
+	if !exists {
+		return false, ErrImportNotFound
+	}
+	return ctrl.Pause(), nil
+}
+
+// ResumeImport resumes a paused streaming import belonging to sessionID.
+func (m *Manager) ResumeImport(sessionID, importID string) (bool, error) {
+	sess, ok := m.Get(sessionID)
+	if !ok {
+		return false, ErrSessionNotFound
+	}
+	sess.qmu.Lock()
+	ctrl, exists := sess.activeImports[importID]
+	sess.qmu.Unlock()
+	if !exists {
+		return false, ErrImportNotFound
+	}
+	return ctrl.Resume(), nil
+}
+
 // CloseAll stops the reaper and closes every active session pool.
 func (m *Manager) CloseAll() {
 	m.once.Do(func() {
@@ -334,6 +395,12 @@ func (s *Session) cancelAllQueries() {
 			q.Cancel()
 		}
 		delete(s.activeQueries, id)
+	}
+	for id, imp := range s.activeImports {
+		if imp != nil {
+			imp.Resume()
+		}
+		delete(s.activeImports, id)
 	}
 }
 

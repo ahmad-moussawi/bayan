@@ -212,7 +212,8 @@ export interface ExecuteQueryResponse {
 }
 
 export interface ImportProgressEvent {
-  phase: 'running' | 'done' | 'error';
+  importId?: string;
+  phase: 'running' | 'paused' | 'done' | 'error';
   processed: number;
   rowsAffected: number;
   bytesRead: number;

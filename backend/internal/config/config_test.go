@@ -114,3 +114,27 @@ func TestDefaultConfigDir(t *testing.T) {
 		t.Errorf("explicit EffectiveConnectionsFile() = %q", got)
 	}
 }
+
+func TestNativeHTTPSConfig(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+
+	certOnly := "/tmp/cert.pem"
+	if _, err := Load("", Overrides{TLSCert: &certOnly}); err == nil {
+		t.Fatal("expected error when only tls_cert is provided")
+	}
+
+	t.Setenv("WOODB_TLS_CERT", "/env/cert.pem")
+	t.Setenv("WOODB_TLS_KEY", "/env/key.pem")
+	flagCert := "/flag/cert.pem"
+	cfg, err := Load("", Overrides{TLSCert: &flagCert})
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if !cfg.TLSEnabled() {
+		t.Fatal("TLSEnabled() = false, want true")
+	}
+	if cfg.TLSCert != flagCert || cfg.TLSKey != "/env/key.pem" {
+		t.Fatalf("unexpected TLS fields: cert=%q key=%q", cfg.TLSCert, cfg.TLSKey)
+	}
+}

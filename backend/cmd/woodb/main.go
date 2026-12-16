@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,6 +29,8 @@ func main() {
 		addrFlag            string
 		configFlag          string
 		connectionsFileFlag string
+		tlsCertFlag         string
+		tlsKeyFlag          string
 		readOnlyFlag        bool
 		openFlag            bool
 		versionFlag         bool
@@ -37,6 +40,8 @@ func main() {
 	flag.StringVar(&addrFlag, "addr", "", "listen address (e.g. 127.0.0.1:8080)")
 	flag.StringVar(&configFlag, "config", "", "path to YAML config file")
 	flag.StringVar(&connectionsFileFlag, "connections-file", "", "path to YAML saved connections file (default: OS user config dir in local mode)")
+	flag.StringVar(&tlsCertFlag, "tls-cert", "", "path to TLS certificate PEM file to enable native HTTPS")
+	flag.StringVar(&tlsKeyFlag, "tls-key", "", "path to TLS private key PEM file to enable native HTTPS")
 	flag.BoolVar(&readOnlyFlag, "read-only", false, "enforce read-only mode")
 	flag.BoolVar(&openFlag, "open", false, "open browser on startup (local mode)")
 	flag.BoolVar(&versionFlag, "version", false, "print version information and exit")
@@ -68,6 +73,12 @@ func main() {
 	if setFlags["connections-file"] {
 		overrides.ConnectionsFile = &connectionsFileFlag
 	}
+	if setFlags["tls-cert"] {
+		overrides.TLSCert = &tlsCertFlag
+	}
+	if setFlags["tls-key"] {
+		overrides.TLSKey = &tlsKeyFlag
+	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
@@ -79,13 +90,30 @@ func main() {
 		os.Exit(1)
 	}
 
+	if handled, svcErr := maybeRunAsService(cfg, logger); handled {
+		if svcErr != nil {
+			logger.Error("windows service failed", "error", svcErr)
+			os.Exit(1)
+		}
+		return
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := runServer(ctx, cfg, logger); err != nil {
+		logger.Error("server exited with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	sessions := session.NewManager(cfg.SessionTTL, time.Minute)
 	defer sessions.CloseAll()
 
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
-		logger.Error("failed to bind address", "addr", cfg.Addr, "error", err)
-		os.Exit(1)
+		return fmt.Errorf("bind %s: %w", cfg.Addr, err)
 	}
 
 	srv := &http.Server{
@@ -93,37 +121,53 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	if cfg.TLSEnabled() {
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
+	serveErrCh := make(chan error, 1)
 	go func() {
 		logger.Info("woodb listening",
 			"addr", ln.Addr().String(),
 			"mode", cfg.Mode,
 			"readOnly", cfg.ReadOnly,
+			"tls", cfg.TLSEnabled(),
 			"version", version.Version,
 		)
 		if cfg.Mode == config.ModeLocal && cfg.OpenBrowser {
-			url := fmt.Sprintf("http://%s", ln.Addr().String())
+			scheme := "http"
+			if cfg.TLSEnabled() {
+				scheme = "https"
+			}
+			url := fmt.Sprintf("%s://%s", scheme, ln.Addr().String())
 			if openErr := openBrowser(url); openErr != nil {
 				logger.Warn("unable to open browser automatically", "url", url, "error", openErr)
 			}
 		}
-		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			logger.Error("http server error", "error", serveErr)
-			stop()
+		var serveErr error
+		if cfg.TLSEnabled() {
+			serveErr = srv.ServeTLS(ln, cfg.TLSCert, cfg.TLSKey)
+		} else {
+			serveErr = srv.Serve(ln)
 		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			serveErrCh <- serveErr
+			return
+		}
+		serveErrCh <- nil
 	}()
 
-	<-ctx.Done()
-	logger.Info("shutting down gracefully")
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown failed", "error", err)
-		os.Exit(1)
+	select {
+	case <-ctx.Done():
+		logger.Info("shutting down gracefully")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("graceful shutdown: %w", err)
+		}
+		return <-serveErrCh
+	case err := <-serveErrCh:
+		return err
 	}
 }
 

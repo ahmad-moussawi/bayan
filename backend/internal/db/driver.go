@@ -239,7 +239,8 @@ type ExportRequest struct {
 
 // ImportProgress reports streaming SQL or CSV import progress.
 type ImportProgress struct {
-	Phase        string `json:"phase"` // running | done | error
+	ImportID     string `json:"importId,omitempty"`
+	Phase        string `json:"phase"` // running | paused | done | error
 	Processed    int    `json:"processed"`
 	RowsAffected int64  `json:"rowsAffected"`
 	BytesRead    int64  `json:"bytesRead"`

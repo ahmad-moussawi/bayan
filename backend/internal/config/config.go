@@ -57,6 +57,8 @@ type Config struct {
 	ReadOnly        bool           `yaml:"read_only"`
 	OpenBrowser     bool           `yaml:"open_browser"`
 	ConnectionsFile string         `yaml:"connections_file,omitempty"`
+	TLSCert         string         `yaml:"tls_cert,omitempty"`
+	TLSKey          string         `yaml:"tls_key,omitempty"`
 	AllowedHosts    []string       `yaml:"allowed_hosts"`
 	SessionTTL      time.Duration  `yaml:"session_ttl"`
 	MaxOpenConns    int            `yaml:"max_open_conns"`
@@ -71,6 +73,8 @@ type Overrides struct {
 	ReadOnly        *bool
 	OpenBrowser     *bool
 	ConnectionsFile *string
+	TLSCert         *string
+	TLSKey          *string
 }
 
 // DefaultConfig returns baseline configuration values.
@@ -145,6 +149,11 @@ func Load(configPath string, overrides Overrides) (*Config, error) {
 	return &cfg, nil
 }
 
+// TLSEnabled reports whether native HTTPS listener certificates are configured.
+func (c *Config) TLSEnabled() bool {
+	return strings.TrimSpace(c.TLSCert) != "" && strings.TrimSpace(c.TLSKey) != ""
+}
+
 // Validate checks configuration values and normalizes server preset fields.
 func (c *Config) Validate() error {
 	if c.Mode != ModeLocal && c.Mode != ModeServer {
@@ -152,6 +161,11 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Addr) == "" {
 		return errors.New("addr must not be empty")
+	}
+	hasCert := strings.TrimSpace(c.TLSCert) != ""
+	hasKey := strings.TrimSpace(c.TLSKey) != ""
+	if hasCert != hasKey {
+		return errors.New("both tls_cert and tls_key must be set together")
 	}
 	if c.SessionTTL <= 0 {
 		return errors.New("session_ttl must be positive")
@@ -255,6 +269,12 @@ func applyEnv(cfg *Config) error {
 	if v := strings.TrimSpace(os.Getenv("WOODB_CONNECTIONS_FILE")); v != "" {
 		cfg.ConnectionsFile = v
 	}
+	if v := strings.TrimSpace(os.Getenv("WOODB_TLS_CERT")); v != "" {
+		cfg.TLSCert = v
+	}
+	if v := strings.TrimSpace(os.Getenv("WOODB_TLS_KEY")); v != "" {
+		cfg.TLSKey = v
+	}
 	if v, ok := os.LookupEnv("WOODB_ALLOWED_HOSTS"); ok {
 		cfg.AllowedHosts = splitCommaList(v)
 	}
@@ -276,6 +296,12 @@ func applyOverrides(cfg *Config, o Overrides) {
 	}
 	if o.ConnectionsFile != nil {
 		cfg.ConnectionsFile = *o.ConnectionsFile
+	}
+	if o.TLSCert != nil {
+		cfg.TLSCert = *o.TLSCert
+	}
+	if o.TLSKey != nil {
+		cfg.TLSKey = *o.TLSKey
 	}
 }
 

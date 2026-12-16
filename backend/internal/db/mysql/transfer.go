@@ -631,8 +631,13 @@ func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, tota
 		})
 	}
 
+	ctrl := db.ImportControllerFromContext(ctx)
 	err = readStatements(stream, func(stmt string) error {
-		if err := ctx.Err(); err != nil {
+		if ctrl != nil {
+			if waitErr := ctrl.Wait(ctx, func() { emit("paused", "") }, func() { emit("running", "") }); waitErr != nil {
+				return waitErr
+			}
+		} else if err := ctx.Err(); err != nil {
 			return err
 		}
 		res, execErr := pinned.ExecContext(ctx, stmt)
@@ -755,7 +760,17 @@ func (c *Conn) ImportCSV(ctx context.Context, database, table string, r io.Reade
 		return nil
 	}
 
+	ctrl := db.ImportControllerFromContext(ctx)
 	for {
+		if ctrl != nil {
+			if waitErr := ctrl.Wait(ctx, func() { emit("paused", "") }, func() { emit("running", "") }); waitErr != nil {
+				emit("error", waitErr.Error())
+				return waitErr
+			}
+		} else if err := ctx.Err(); err != nil {
+			emit("error", err.Error())
+			return err
+		}
 		rec, readErr := csvReader.Read()
 		if errors.Is(readErr, io.EOF) {
 			break

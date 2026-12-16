@@ -9,6 +9,10 @@ read_only: false
 # Open default browser automatically on startup (local mode only)
 open_browser: false
 
+# Optional native HTTPS server certificate and private key paths
+# tls_cert: /etc/woodb/server.crt
+# tls_key: /etc/woodb/server.key
+
 # Optional YAML file path for saved connections (defaults to user config dir in local mode)
 # connections_file: ~/.config/woodb/connections.yaml
 

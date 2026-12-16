@@ -282,7 +282,9 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
                   </div>
                   <div class="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
                     <div
-                      class="h-full bg-[var(--accent)] transition-all"
+                      class="h-full transition-all"
+                      [class.bg-[var(--accent)]]="!importPaused()"
+                      [class.bg-amber-500]="importPaused()"
                       [style.width.%]="progressPercent()"
                     ></div>
                   </div>
@@ -297,6 +299,14 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
 
               <div class="flex justify-end gap-2">
                 @if (importing()) {
+                  <button
+                    type="button"
+                    (click)="togglePauseImport()"
+                    [disabled]="!activeImportId()"
+                    class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2 font-semibold hover:opacity-85 disabled:opacity-40"
+                  >
+                    {{ importPaused() ? 'Resume' : 'Pause' }}
+                  </button>
                   <button
                     type="button"
                     (click)="abortImport()"
@@ -353,6 +363,8 @@ export class TransferTabComponent {
   stopOnError = true;
   readonly selectedFile = signal<File | null>(null);
   readonly importing = signal(false);
+  readonly importPaused = signal(false);
+  readonly activeImportId = signal<string | null>(null);
   readonly importProgress = signal<ImportProgressEvent | null>(null);
   readonly importError = signal<string | null>(null);
   private abortController: AbortController | null = null;
@@ -496,7 +508,13 @@ export class TransferTabComponent {
       return;
     }
 
+    const importId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `imp-${Date.now()}`;
+
     const form = new FormData();
+    form.append('importId', importId);
     form.append('database', this.importDb());
     form.append('format', this.importFormat());
     if (this.importFormat() === 'csv') {
@@ -508,9 +526,12 @@ export class TransferTabComponent {
     form.append('totalBytes', String(file.size));
     form.append('file', file, file.name);
 
+    this.activeImportId.set(importId);
+    this.importPaused.set(false);
     this.importing.set(true);
     this.importError.set(null);
     this.importProgress.set({
+      importId,
       phase: 'running',
       processed: 0,
       rowsAffected: 0,
@@ -525,6 +546,7 @@ export class TransferTabComponent {
         this.auth.csrfToken(),
         (ev) => {
           this.importProgress.set(ev);
+          this.importPaused.set(ev.phase === 'paused');
           if (ev.phase === 'error' && ev.error) {
             this.importError.set(ev.error);
           }
@@ -545,7 +567,27 @@ export class TransferTabComponent {
       }
     } finally {
       this.importing.set(false);
+      this.importPaused.set(false);
+      this.activeImportId.set(null);
       this.abortController = null;
+    }
+  }
+
+  async togglePauseImport(): Promise<void> {
+    const importId = this.activeImportId();
+    if (!importId || !this.importing()) {
+      return;
+    }
+    try {
+      if (this.importPaused()) {
+        await this.api.resumeImport(importId);
+        this.importPaused.set(false);
+      } else {
+        await this.api.pauseImport(importId);
+        this.importPaused.set(true);
+      }
+    } catch (err: unknown) {
+      this.importError.set(err instanceof Error ? err.message : 'Unable to toggle pause state');
     }
   }
 

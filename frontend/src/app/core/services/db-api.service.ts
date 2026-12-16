@@ -443,6 +443,24 @@ export class DbApiService {
     }
   }
 
+  async pauseImport(importId: string): Promise<{ paused: boolean }> {
+    return firstValueFrom(
+      this.http.post<{ paused: boolean }>(
+        `/api/v1/transfer/import/${enc(importId)}/pause`,
+        {}
+      )
+    );
+  }
+
+  async resumeImport(importId: string): Promise<{ resumed: boolean }> {
+    return firstValueFrom(
+      this.http.post<{ resumed: boolean }>(
+        `/api/v1/transfer/import/${enc(importId)}/resume`,
+        {}
+      )
+    );
+  }
+
   private dispatchSSEFrame(
     frame: string,
     onEvent: (ev: ImportProgressEvent) => void

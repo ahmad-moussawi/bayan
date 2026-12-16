@@ -3,6 +3,7 @@ package api
 import (
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"sync"
 
 	"woodb/internal/db"
+	"woodb/internal/session"
 )
 
 func handleExport() http.HandlerFunc {
@@ -99,7 +101,7 @@ func handleExport() http.HandlerFunc {
 	}
 }
 
-func handleImport() http.HandlerFunc {
+func handleImport(sessions *session.Manager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
 		if !requireWritable(w, sess) {
@@ -113,6 +115,7 @@ func handleImport() http.HandlerFunc {
 		}
 
 		var (
+			importID    string
 			database    string
 			table       string
 			format      = "sql"
@@ -146,6 +149,8 @@ func handleImport() http.HandlerFunc {
 			}
 			val := strings.TrimSpace(string(valBytes))
 			switch name {
+			case "importId":
+				importID = val
 			case "database":
 				database = val
 			case "table":
@@ -176,6 +181,17 @@ func handleImport() http.HandlerFunc {
 			totalBytes = r.ContentLength
 		}
 
+		if importID == "" {
+			importID = "imp-" + newQueryID()
+		}
+		ctrl := db.NewImportController()
+		if err := sessions.RegisterImport(sess.ID, importID, ctrl); err != nil {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+		defer sessions.UnregisterImport(sess.ID, importID)
+		impCtx := db.WithImportController(r.Context(), ctrl)
+
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no")
@@ -183,6 +199,7 @@ func handleImport() http.HandlerFunc {
 		flusher, _ := w.(http.Flusher)
 		var writeMu sync.Mutex
 		sendSSE := func(event string, payload db.ImportProgress) {
+			payload.ImportID = importID
 			data, _ := json.Marshal(payload)
 			writeMu.Lock()
 			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
@@ -203,16 +220,21 @@ func handleImport() http.HandlerFunc {
 			sendSSE(ev, p)
 		}
 
+		sendSSE("progress", db.ImportProgress{
+			Phase:      "running",
+			TotalBytes: totalBytes,
+		})
+
 		var impErr error
 		switch format {
 		case "sql":
-			impErr = sess.Conn.ImportSQL(r.Context(), database, filePart, totalBytes, stopOnError, onProgress)
+			impErr = sess.Conn.ImportSQL(impCtx, database, filePart, totalBytes, stopOnError, onProgress)
 		case "csv":
 			if table == "" {
 				sendSSE("error", db.ImportProgress{Phase: "error", Error: "table is required for CSV import"})
 				return
 			}
-			impErr = sess.Conn.ImportCSV(r.Context(), database, table, filePart, totalBytes, hasHeader, onProgress)
+			impErr = sess.Conn.ImportCSV(impCtx, database, table, filePart, totalBytes, hasHeader, onProgress)
 		default:
 			sendSSE("error", db.ImportProgress{Phase: "error", Error: fmt.Sprintf("unsupported import format %q", format)})
 			return
@@ -222,6 +244,48 @@ func handleImport() http.HandlerFunc {
 			// Ensure an error event was emitted even if driver returned before emitting.
 			return
 		}
+	}
+}
+
+func handlePauseImport(sessions *session.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		importID := strings.TrimSpace(r.PathValue("importId"))
+		if importID == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "importId is required")
+			return
+		}
+		paused, err := sessions.PauseImport(sess.ID, importID)
+		if err != nil {
+			if errors.Is(err, session.ErrImportNotFound) {
+				writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
+				return
+			}
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"paused": paused})
+	}
+}
+
+func handleResumeImport(sessions *session.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		importID := strings.TrimSpace(r.PathValue("importId"))
+		if importID == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "importId is required")
+			return
+		}
+		resumed, err := sessions.ResumeImport(sess.ID, importID)
+		if err != nil {
+			if errors.Is(err, session.ErrImportNotFound) {
+				writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
+				return
+			}
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"resumed": resumed})
 	}
 }
 
