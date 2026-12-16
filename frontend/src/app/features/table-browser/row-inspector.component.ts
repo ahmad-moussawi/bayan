@@ -48,7 +48,7 @@ interface FieldDraft {
     <aside
       aria-label="Vertical row inspector"
       [style.width.px]="width()"
-      class="relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs"
+      class="relative z-10 flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs shadow-[var(--shadow-sidebar-left)]"
     >
       <!-- Left-Edge Resize Handle -->
       <div

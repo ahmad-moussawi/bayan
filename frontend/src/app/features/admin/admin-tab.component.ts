@@ -56,6 +56,7 @@ const PRIVILEGE_LIST = [
               (click)="switchView('metrics')"
               [class.bg-[var(--bg-panel)]]="subView() === 'metrics'"
               [class.font-semibold]="subView() === 'metrics'"
+              [class.shadow-[var(--shadow-xs)]]="subView() === 'metrics'"
               class="rounded px-2.5 py-1"
             >
               Metrics
@@ -65,6 +66,7 @@ const PRIVILEGE_LIST = [
               (click)="switchView('processes')"
               [class.bg-[var(--bg-panel)]]="subView() === 'processes'"
               [class.font-semibold]="subView() === 'processes'"
+              [class.shadow-[var(--shadow-xs)]]="subView() === 'processes'"
               class="rounded px-2.5 py-1"
             >
               Process List
@@ -74,6 +76,7 @@ const PRIVILEGE_LIST = [
               (click)="switchView('users')"
               [class.bg-[var(--bg-panel)]]="subView() === 'users'"
               [class.font-semibold]="subView() === 'users'"
+              [class.shadow-[var(--shadow-xs)]]="subView() === 'users'"
               class="rounded px-2.5 py-1"
             >
               Users &amp; Privileges
@@ -83,6 +86,7 @@ const PRIVILEGE_LIST = [
               (click)="switchView('variables')"
               [class.bg-[var(--bg-panel)]]="subView() === 'variables'"
               [class.font-semibold]="subView() === 'variables'"
+              [class.shadow-[var(--shadow-xs)]]="subView() === 'variables'"
               class="rounded px-2.5 py-1"
             >
               Variables

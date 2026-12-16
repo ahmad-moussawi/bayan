@@ -96,14 +96,43 @@ describe('TableBrowserComponent', () => {
     return fixture;
   }
 
-  it('centers the table name after the view switcher and persists applied multi-value filter pills', async () => {
+  it('renders the merged view switcher and status controls in a bottom bar and persists applied multi-value filter pills', async () => {
     const fixture = await mountBrowser();
     const comp = fixture.componentInstance;
     const hostEl: HTMLElement = fixture.nativeElement;
 
-    const barText = hostEl.querySelector('.sm\\:grid')?.textContent ?? '';
-    expect(barText.indexOf('Operations')).toBeLessThan(barText.indexOf('app.orders'));
-    expect(barText.indexOf('app.orders')).toBeLessThan(barText.indexOf('Refresh'));
+    const filterBar = hostEl.querySelector('app-table-filter-bar');
+    const statusBar = hostEl.querySelector('[data-testid="table-status-bar"]');
+    expect(filterBar).toBeTruthy();
+    expect(statusBar).toBeTruthy();
+    expect(
+      (filterBar!.compareDocumentPosition(statusBar!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    ).toBe(true);
+
+    const barText = statusBar?.textContent ?? '';
+    expect(barText).toContain('Data');
+    expect(barText).toContain('Structure');
+    expect(barText).toContain('Operations');
+    expect(barText).toContain('Refresh');
+    expect(barText).toContain('Insert Row');
+    expect(barText).toContain('app.orders');
+    expect(barText).toContain('Showing');
+    expect(barText).toContain('Page 1 / 3');
+
+    comp.subView.set('structure');
+    fixture.detectChanges();
+    const structureBarText =
+      hostEl.querySelector('[data-testid="table-status-bar"]')?.textContent ?? '';
+    expect(structureBarText).toContain('Data');
+    expect(structureBarText).toContain('Structure');
+    expect(structureBarText).toContain('Operations');
+    expect(structureBarText).toContain('app.orders');
+    expect(structureBarText).toContain('Refresh');
+    expect(structureBarText).not.toContain('Insert Row');
+    expect(structureBarText).not.toContain('Page 1 / 3');
+
+    comp.subView.set('data');
+    fixture.detectChanges();
 
     comp.onFiltersChange([
       {

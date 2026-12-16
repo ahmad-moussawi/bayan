@@ -10,6 +10,7 @@ import {
   output,
   viewChild,
 } from '@angular/core';
+import { indentLess, insertTab } from '@codemirror/commands';
 import { MariaSQL, MySQL, sql } from '@codemirror/lang-sql';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
@@ -91,6 +92,14 @@ export class SqlEditorComponent {
             ])
           ),
           basicSetup,
+          keymap.of([
+            {
+              key: 'Tab',
+              preventDefault: true,
+              run: insertTab,
+              shift: indentLess,
+            },
+          ]),
           this.sqlCompartment.of(this.buildSqlExtension()),
           this.themeCompartment.of(this.dark() ? oneDark : lightEditorTheme),
           EditorView.updateListener.of((update) => {

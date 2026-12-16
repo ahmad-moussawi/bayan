@@ -31,6 +31,7 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
               (click)="mode.set('export')"
               [class.bg-[var(--bg-panel)]]="mode() === 'export'"
               [class.font-semibold]="mode() === 'export'"
+              [class.shadow-[var(--shadow-xs)]]="mode() === 'export'"
               class="rounded px-3 py-1"
             >
               Export
@@ -40,6 +41,7 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
               (click)="mode.set('import')"
               [class.bg-[var(--bg-panel)]]="mode() === 'import'"
               [class.font-semibold]="mode() === 'import'"
+              [class.shadow-[var(--shadow-xs)]]="mode() === 'import'"
               class="rounded px-3 py-1"
             >
               Import

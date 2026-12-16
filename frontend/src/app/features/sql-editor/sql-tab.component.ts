@@ -48,7 +48,7 @@ import { SqlEditorComponent } from './sql-editor.component';
   template: `
     <div class="flex h-full flex-col gap-3 overflow-hidden p-3">
       <!-- Toolbar -->
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2">
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2 shadow-[var(--shadow-xs)]">
         <div class="flex flex-wrap items-center gap-2">
           <select
             [ngModel]="selectedDb()"
@@ -124,7 +124,7 @@ import { SqlEditorComponent } from './sql-editor.component';
       <div #splitContainer class="flex min-h-0 flex-1 flex-col overflow-hidden">
         <!-- Editor + Optional Library Side Drawer -->
         <div class="flex min-h-28 flex-1 gap-3 overflow-hidden">
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 flex-1 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] shadow-[var(--shadow-xs)]">
           <app-sql-editor
             [value]="sql()"
             [dark]="themeService.isDark()"
@@ -136,13 +136,14 @@ import { SqlEditorComponent } from './sql-editor.component';
         </div>
 
         @if (libraryOpen()) {
-          <aside class="flex w-72 shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs">
+          <aside class="flex w-72 shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs shadow-[var(--shadow-xs)]">
             <div class="flex border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1">
               <button
                 type="button"
                 (click)="libraryTab.set('history')"
                 [class.bg-[var(--bg-panel)]]="libraryTab() === 'history'"
                 [class.font-semibold]="libraryTab() === 'history'"
+                [class.shadow-[var(--shadow-xs)]]="libraryTab() === 'history'"
                 class="flex-1 rounded py-1"
               >
                 History ({{ queryLibrary.history().length }})
@@ -152,6 +153,7 @@ import { SqlEditorComponent } from './sql-editor.component';
                 (click)="libraryTab.set('snippets')"
                 [class.bg-[var(--bg-panel)]]="libraryTab() === 'snippets'"
                 [class.font-semibold]="libraryTab() === 'snippets'"
+                [class.shadow-[var(--shadow-xs)]]="libraryTab() === 'snippets'"
                 class="flex-1 rounded py-1"
               >
                 Snippets ({{ queryLibrary.snippets().length }})
@@ -269,7 +271,7 @@ import { SqlEditorComponent } from './sql-editor.component';
       <!-- Results / EXPLAIN Area -->
       <div
         [style.height.px]="workspace.sqlResultHeight()"
-        class="flex shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+        class="flex shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] shadow-[var(--shadow-xs)]"
       >
         @if (error(); as err) {
           <div class="p-3 text-xs text-red-600 dark:text-red-400">{{ err }}</div>
@@ -337,6 +339,7 @@ import { SqlEditorComponent } from './sql-editor.component';
                 (click)="selectedResultIndex.set(stmtRes.index)"
                 [class.bg-[var(--bg-panel)]]="selectedResultIndex() === stmtRes.index"
                 [class.font-semibold]="selectedResultIndex() === stmtRes.index"
+                [class.shadow-[var(--shadow-xs)]]="selectedResultIndex() === stmtRes.index"
                 class="flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1"
               >
                 <span>Result {{ stmtRes.index + 1 }}</span>

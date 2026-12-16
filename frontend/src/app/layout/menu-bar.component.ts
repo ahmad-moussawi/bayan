@@ -21,11 +21,12 @@ import { WorkspaceService } from '../core/services/workspace.service';
 @Component({
   selector: 'app-menu-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'flex shrink-0 items-center' },
   imports: [MenuBar, Menu, MenuItem, LucideCheck, LucideDatabase, LucideKeyboard],
   template: `
     <nav
       aria-label="Application menu bar"
-      class="flex h-8 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-xs select-none"
+      class="flex items-center text-xs select-none"
     >
       <div
         ngMenuBar
@@ -40,7 +41,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenuItem
             value="menu:file"
             [submenu]="fileMenu"
-            class="rounded px-2.5 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
+            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
           >
             File
           </button>
@@ -48,7 +49,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenu
             #fileMenu="ngMenu"
             [hidden]="!fileMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-52 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-1 shadow-lg"
+            class="absolute left-0 top-full z-50 mt-0.5 min-w-52 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
           >
             <button
               type="button"
@@ -133,7 +134,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenuItem
             value="menu:edit"
             [submenu]="editMenu"
-            class="rounded px-2.5 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
+            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
           >
             Edit
           </button>
@@ -141,7 +142,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenu
             #editMenu="ngMenu"
             [hidden]="!editMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-52 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-1 shadow-lg"
+            class="absolute left-0 top-full z-50 mt-0.5 min-w-52 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
           >
             <button
               type="button"
@@ -172,7 +173,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenuItem
             value="menu:view"
             [submenu]="viewMenu"
-            class="rounded px-2.5 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
+            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
           >
             View
           </button>
@@ -180,7 +181,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenu
             #viewMenu="ngMenu"
             [hidden]="!viewMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-56 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-1 shadow-lg"
+            class="absolute left-0 top-full z-50 mt-0.5 min-w-56 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
           >
             <button
               type="button"
@@ -243,7 +244,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenuItem
             value="menu:database"
             [submenu]="dbMenu"
-            class="rounded px-2.5 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
+            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
           >
             Database
           </button>
@@ -251,7 +252,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenu
             #dbMenu="ngMenu"
             [hidden]="!dbMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-56 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-1 shadow-lg"
+            class="absolute left-0 top-full z-50 mt-0.5 min-w-56 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
           >
             <button
               type="button"
@@ -328,7 +329,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenuItem
             value="menu:help"
             [submenu]="helpMenu"
-            class="rounded px-2.5 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
+            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
           >
             Help
           </button>
@@ -336,7 +337,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             ngMenu
             #helpMenu="ngMenu"
             [hidden]="!helpMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-48 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-1 shadow-lg"
+            class="absolute left-0 top-full z-50 mt-0.5 min-w-48 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
           >
             <button
               type="button"
@@ -357,12 +358,6 @@ import { WorkspaceService } from '../core/services/workspace.service';
           </div>
         </div>
       </div>
-
-      @if (configService.config(); as cfg) {
-        <span class="hidden text-[11px] text-[var(--text-muted)] sm:inline font-mono">
-          v{{ cfg.version }}
-        </span>
-      }
     </nav>
 
     <!-- About / Shortcuts Dialog -->
@@ -479,8 +474,7 @@ export class MenuBarComponent {
   readonly isReadOnly = computed(() => this.authService.session()?.readOnly ?? true);
   readonly canCloseActiveTab = computed(() => {
     const id = this.workspace.activeTabId();
-    const tab = this.workspace.tabs().find((t) => t.id === id);
-    return !!tab?.closable;
+    return !!id && this.workspace.canCloseTab(id);
   });
 
   @HostListener('document:pointerdown', ['$event'])

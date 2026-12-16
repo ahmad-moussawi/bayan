@@ -113,79 +113,6 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
   ],
   template: `
     <div (keydown)="onHostKeydown($event)" class="flex h-full flex-col overflow-hidden">
-      <!-- Top Action Bar -->
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2 sm:grid sm:grid-cols-[1fr_auto_1fr]">
-        <div class="justify-self-start">
-          <div class="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
-            <button
-              type="button"
-              (click)="subView.set('data')"
-              [class.bg-[var(--bg-panel)]]="subView() === 'data'"
-              [class.font-semibold]="subView() === 'data'"
-              class="rounded px-2.5 py-1 transition-colors"
-            >
-              Data
-            </button>
-            <button
-              type="button"
-              (click)="subView.set('structure')"
-              [class.bg-[var(--bg-panel)]]="subView() === 'structure'"
-              [class.font-semibold]="subView() === 'structure'"
-              class="rounded px-2.5 py-1 transition-colors"
-            >
-              Structure
-            </button>
-            <button
-              type="button"
-              (click)="subView.set('operations')"
-              [class.bg-[var(--bg-panel)]]="subView() === 'operations'"
-              [class.font-semibold]="subView() === 'operations'"
-              class="rounded px-2.5 py-1 transition-colors"
-            >
-              Operations
-            </button>
-          </div>
-        </div>
-
-        <div class="min-w-0 max-w-full justify-self-center truncate font-mono text-xs font-semibold">
-          <span class="text-[var(--text-muted)]">{{ database() }}.</span><span>{{ table() }}</span>
-        </div>
-
-        <div class="flex items-center gap-2 justify-self-end">
-          <button
-            type="button"
-            (click)="refresh()"
-            [disabled]="loading()"
-            class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85 disabled:opacity-50"
-          >
-            <svg lucideRefreshCw [size]="13"></svg>
-            <span>Refresh</span>
-          </button>
-
-          @if (subView() === 'data' && !isReadOnly()) {
-            <button
-              type="button"
-              (click)="openInsertDialog()"
-              class="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90 dark:text-slate-950"
-            >
-              <svg lucidePlus [size]="13"></svg>
-              <span>Insert Row</span>
-            </button>
-
-            @if (selectedCount() > 0) {
-              <button
-                type="button"
-                (click)="openDeleteDialog()"
-                class="inline-flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-              >
-                <svg lucideTrash2 [size]="13"></svg>
-                <span>Delete ({{ selectedCount() }})</span>
-              </button>
-            }
-          }
-        </div>
-      </div>
-
       @if (error(); as err) {
         <div class="border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
           {{ err }}
@@ -218,7 +145,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                       <col [style.width.px]="getColumnWidth(col)" />
                     }
                   </colgroup>
-                  <thead class="sticky top-0 z-10 bg-[var(--bg-panel)] shadow-[0_1px_0_var(--border-subtle)]">
+                  <thead class="sticky top-0 z-10 bg-[var(--bg-subtle)] shadow-[0_2px_6px_-2px_rgb(15_23_42/0.16),0_1px_0_var(--border-strong)]">
                     <tr>
                       @if (!isReadOnly()) {
                         <th class="border-r border-[var(--border-subtle)] px-2 py-2 text-center">
@@ -274,7 +201,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                       @for (row of displayRows(); track $index; let rowIdx = $index) {
                         <tr
                           [class.bg-[var(--accent)]/8]="inspectedRowIndex() === rowIdx"
-                          class="h-7 cursor-pointer hover:bg-[var(--bg-elevated)]/60"
+                          class="h-7 cursor-pointer bg-[var(--bg-panel)] even:bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-elevated)]/70"
                         >
                           @if (!isReadOnly()) {
                             <td
@@ -507,60 +434,6 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                 </div>
               </div>
             }
-
-            <!-- Pagination Footer -->
-            @if (rowPage(); as pageData) {
-              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2 text-xs text-[var(--text-muted)]">
-                <div class="flex items-center gap-3">
-                  <span>
-                    Showing <strong class="text-[var(--text-primary)]">{{ rangeStart() }}–{{ rangeEnd() }}</strong>
-                    of <strong class="text-[var(--text-primary)]">{{ pageData.totalRows }}</strong> rows
-                  </span>
-                  @if (!isReadOnly()) {
-                    <span class="hidden text-[11px] text-[var(--text-muted)] xl:inline">
-                      Type / F2 / Dbl-click: Edit · Enter: Stage · ⌘S: Commit · ⌘Z: Undo · Esc: Cancel · Alt+0: NULL
-                    </span>
-                  }
-                </div>
-
-                <div class="flex items-center gap-2">
-                  <label class="flex items-center gap-1">
-                    <span>Rows:</span>
-                    <select
-                      [ngModel]="pageSize()"
-                      (ngModelChange)="changePageSize($event)"
-                      name="pageSize"
-                      class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[var(--text-primary)]"
-                    >
-                      <option [ngValue]="25">25</option>
-                      <option [ngValue]="50">50</option>
-                      <option [ngValue]="100">100</option>
-                      <option [ngValue]="250">250</option>
-                    </select>
-                  </label>
-
-                  <button
-                    type="button"
-                    (click)="goToPage(page() - 1)"
-                    [disabled]="page() <= 1 || loading()"
-                    class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 font-medium text-[var(--text-primary)] disabled:opacity-40"
-                  >
-                    <svg lucideChevronLeft [size]="13"></svg>
-                    <span>Prev</span>
-                  </button>
-                  <span>Page {{ page() }} / {{ totalPages() }}</span>
-                  <button
-                    type="button"
-                    (click)="goToPage(page() + 1)"
-                    [disabled]="page() >= totalPages() || loading()"
-                    class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 font-medium text-[var(--text-primary)] disabled:opacity-40"
-                  >
-                    <span>Next</span>
-                    <svg lucideChevronRight [size]="13"></svg>
-                  </button>
-                </div>
-              </div>
-            }
           } @else if (subView() === 'structure') {
         <!-- Editable Structure Sub-view -->
         <div cdkScrollable class="min-h-0 flex-1 space-y-6 overflow-y-auto p-4 text-xs">
@@ -788,6 +661,146 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             (widthChange)="workspace.setRightPanelWidth($event)"
             (widthReset)="workspace.resetRightPanelWidth()"
           />
+        }
+      </div>
+
+      <!-- Unified Bottom Toolbar & Status Bar -->
+      <div
+        data-testid="table-status-bar"
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-xs text-[var(--text-muted)] shadow-[0_-1px_3px_rgb(15_23_42/0.06)] dark:shadow-[0_-1px_4px_rgb(0_0_0/0.25)]"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
+            <button
+              type="button"
+              (click)="subView.set('data')"
+              [class.bg-[var(--bg-panel)]]="subView() === 'data'"
+              [class.font-semibold]="subView() === 'data'"
+              [class.shadow-[var(--shadow-xs)]]="subView() === 'data'"
+              [class.text-[var(--text-primary)]]="subView() === 'data'"
+              [class.text-[var(--text-muted)]]="subView() !== 'data'"
+              class="rounded px-2.5 py-0.5 transition-colors hover:text-[var(--text-primary)]"
+            >
+              Data
+            </button>
+            <button
+              type="button"
+              (click)="subView.set('structure')"
+              [class.bg-[var(--bg-panel)]]="subView() === 'structure'"
+              [class.font-semibold]="subView() === 'structure'"
+              [class.shadow-[var(--shadow-xs)]]="subView() === 'structure'"
+              [class.text-[var(--text-primary)]]="subView() === 'structure'"
+              [class.text-[var(--text-muted)]]="subView() !== 'structure'"
+              class="rounded px-2.5 py-0.5 transition-colors hover:text-[var(--text-primary)]"
+            >
+              Structure
+            </button>
+            <button
+              type="button"
+              (click)="subView.set('operations')"
+              [class.bg-[var(--bg-panel)]]="subView() === 'operations'"
+              [class.font-semibold]="subView() === 'operations'"
+              [class.shadow-[var(--shadow-xs)]]="subView() === 'operations'"
+              [class.text-[var(--text-primary)]]="subView() === 'operations'"
+              [class.text-[var(--text-muted)]]="subView() !== 'operations'"
+              class="rounded px-2.5 py-0.5 transition-colors hover:text-[var(--text-primary)]"
+            >
+              Operations
+            </button>
+          </div>
+
+          <span class="h-4 w-px bg-[var(--border-subtle)]" aria-hidden="true"></span>
+
+          <button
+            type="button"
+            (click)="refresh()"
+            [disabled]="loading()"
+            class="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-xs font-medium text-[var(--text-primary)] hover:opacity-85 disabled:opacity-50"
+          >
+            <svg lucideRefreshCw [size]="12"></svg>
+            <span>Refresh</span>
+          </button>
+
+          @if (subView() === 'data' && !isReadOnly()) {
+            <button
+              type="button"
+              (click)="openInsertDialog()"
+              class="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2 py-1 text-xs font-semibold text-white hover:opacity-90 dark:text-slate-950"
+            >
+              <svg lucidePlus [size]="12"></svg>
+              <span>Insert Row</span>
+            </button>
+
+            @if (selectedCount() > 0) {
+              <button
+                type="button"
+                (click)="openDeleteDialog()"
+                class="inline-flex items-center gap-1 rounded-md bg-red-600 px-2 py-1 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                <svg lucideTrash2 [size]="12"></svg>
+                <span>Delete ({{ selectedCount() }})</span>
+              </button>
+            }
+          }
+        </div>
+
+        <div class="flex min-w-0 items-center gap-2.5">
+          <span
+            [title]="database() + '.' + table()"
+            class="max-w-52 truncate font-mono text-xs font-semibold text-[var(--text-primary)]"
+          >
+            <span class="text-[var(--text-muted)]">{{ database() }}.</span><span>{{ table() }}</span>
+          </span>
+
+          @if (subView() === 'data' && rowPage(); as pageData) {
+            <span class="h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true"></span>
+            <span
+              [title]="!isReadOnly() ? 'Type / F2 / Dbl-click: Edit · Enter: Stage · ⌘S: Commit · ⌘Z: Undo · Esc: Cancel · Alt+0: NULL' : ''"
+              class="whitespace-nowrap"
+            >
+              Showing <strong class="text-[var(--text-primary)]">{{ rangeStart() }}–{{ rangeEnd() }}</strong>
+              of <strong class="text-[var(--text-primary)]">{{ pageData.totalRows }}</strong> rows
+            </span>
+          }
+        </div>
+
+        @if (subView() === 'data' && rowPage(); as pageData) {
+          <div class="flex items-center gap-2">
+            <label class="flex items-center gap-1">
+              <span>Rows:</span>
+              <select
+                [ngModel]="pageSize()"
+                (ngModelChange)="changePageSize($event)"
+                name="pageSize"
+                class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[var(--text-primary)]"
+              >
+                <option [ngValue]="25">25</option>
+                <option [ngValue]="50">50</option>
+                <option [ngValue]="100">100</option>
+                <option [ngValue]="250">250</option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              (click)="goToPage(page() - 1)"
+              [disabled]="page() <= 1 || loading()"
+              class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 font-medium text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <svg lucideChevronLeft [size]="12"></svg>
+              <span>Prev</span>
+            </button>
+            <span class="whitespace-nowrap">Page {{ page() }} / {{ totalPages() }}</span>
+            <button
+              type="button"
+              (click)="goToPage(page() + 1)"
+              [disabled]="page() >= totalPages() || loading()"
+              class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 font-medium text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <span>Next</span>
+              <svg lucideChevronRight [size]="12"></svg>
+            </button>
+          </div>
         }
       </div>
 

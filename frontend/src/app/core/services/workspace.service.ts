@@ -6,6 +6,7 @@ export interface WorkspaceTab {
   title: string;
   kind: 'overview' | 'table' | 'sql' | 'create-table' | 'programmable' | 'transfer' | 'admin';
   closable: boolean;
+  pinned?: boolean;
   database?: string;
   table?: string;
   sql?: string;
@@ -245,10 +246,112 @@ export class WorkspaceService {
     this.activeTabId.set(id);
   }
 
+  canCloseTab(id: string): boolean {
+    const tab = this.tabs().find((t) => t.id === id);
+    return !!tab && tab.closable && !tab.pinned;
+  }
+
+  canCloseOtherTabs(id: string): boolean {
+    return this.tabs().some((t) => t.id !== id && t.closable && !t.pinned);
+  }
+
+  canCloseTabsToRight(id: string): boolean {
+    const current = this.tabs();
+    const idx = current.findIndex((t) => t.id === id);
+    if (idx === -1) {
+      return false;
+    }
+    return current.some((t, i) => i > idx && t.closable && !t.pinned);
+  }
+
+  canCloseTabsToLeft(id: string): boolean {
+    const current = this.tabs();
+    const idx = current.findIndex((t) => t.id === id);
+    if (idx === -1) {
+      return false;
+    }
+    return current.some((t, i) => i < idx && t.closable && !t.pinned);
+  }
+
+  canCloseAllTabs(): boolean {
+    return this.tabs().some((t) => t.closable && !t.pinned);
+  }
+
+  pinTab(id: string): void {
+    const current = this.tabs();
+    const index = current.findIndex((t) => t.id === id);
+    if (index === -1 || !current[index].closable || current[index].pinned) {
+      return;
+    }
+
+    const updatedTab: WorkspaceTab = { ...current[index], pinned: true };
+    const rest = current.filter((t) => t.id !== id);
+    const insertIdx = this.findPinnedBoundaryIndex(rest);
+    const next = [...rest.slice(0, insertIdx), updatedTab, ...rest.slice(insertIdx)];
+    this.tabs.set(next);
+  }
+
+  unpinTab(id: string): void {
+    const current = this.tabs();
+    const index = current.findIndex((t) => t.id === id);
+    if (index === -1 || !current[index].pinned) {
+      return;
+    }
+
+    const updatedTab: WorkspaceTab = { ...current[index], pinned: false };
+    const rest = current.filter((t) => t.id !== id);
+    const insertIdx = this.findPinnedBoundaryIndex(rest);
+    const next = [...rest.slice(0, insertIdx), updatedTab, ...rest.slice(insertIdx)];
+    this.tabs.set(next);
+  }
+
+  togglePinTab(id: string): void {
+    const tab = this.tabs().find((t) => t.id === id);
+    if (!tab) {
+      return;
+    }
+    if (tab.pinned) {
+      this.unpinTab(id);
+    } else {
+      this.pinTab(id);
+    }
+  }
+
+  duplicateTab(id: string): void {
+    const current = this.tabs();
+    const index = current.findIndex((t) => t.id === id);
+    if (index === -1) {
+      return;
+    }
+    const source = current[index];
+    if (source.kind !== 'sql') {
+      return;
+    }
+
+    const num = this.nextSqlCounter++;
+    const newId = `sql-${num}`;
+    const copy: WorkspaceTab = {
+      id: newId,
+      title: `SQL Query ${num}`,
+      kind: 'sql',
+      closable: true,
+      pinned: false,
+      database: source.database,
+      sql: source.sql,
+    };
+
+    const insertIdx = source.pinned
+      ? this.findPinnedBoundaryIndex(current)
+      : index + 1;
+    const next = [...current.slice(0, insertIdx), copy, ...current.slice(insertIdx)];
+    this.tabs.set(next);
+    this.activeTabId.set(newId);
+  }
+
   closeTab(id: string): void {
     const current = this.tabs();
     const index = current.findIndex((t) => t.id === id);
-    if (index === -1 || !current[index].closable) {
+    if (index === -1 || !current[index].closable || current[index].pinned) {
       return;
     }
 
@@ -259,6 +362,68 @@ export class WorkspaceService {
       const fallback = updated[Math.max(0, index - 1)]?.id;
       this.activeTabId.set(fallback);
     }
+  }
+
+  closeOtherTabs(id: string): void {
+    const current = this.tabs();
+    if (!current.some((t) => t.id === id)) {
+      return;
+    }
+    const remaining = current.filter((t) => t.id === id || !t.closable || t.pinned);
+    this.tabs.set(remaining);
+
+    const active = this.activeTabId();
+    if (!active || !remaining.some((t) => t.id === active)) {
+      this.activeTabId.set(id);
+    }
+  }
+
+  closeTabsToRight(id: string): void {
+    const current = this.tabs();
+    const idx = current.findIndex((t) => t.id === id);
+    if (idx === -1) {
+      return;
+    }
+    const remaining = current.filter((t, i) => i <= idx || !t.closable || t.pinned);
+    this.tabs.set(remaining);
+
+    const active = this.activeTabId();
+    if (!active || !remaining.some((t) => t.id === active)) {
+      this.activeTabId.set(id);
+    }
+  }
+
+  closeTabsToLeft(id: string): void {
+    const current = this.tabs();
+    const idx = current.findIndex((t) => t.id === id);
+    if (idx === -1) {
+      return;
+    }
+    const remaining = current.filter((t, i) => i >= idx || !t.closable || t.pinned);
+    this.tabs.set(remaining);
+
+    const active = this.activeTabId();
+    if (!active || !remaining.some((t) => t.id === active)) {
+      this.activeTabId.set(id);
+    }
+  }
+
+  closeAllTabs(): void {
+    const remaining = this.tabs().filter((t) => !t.closable || t.pinned);
+    this.tabs.set(remaining);
+
+    const active = this.activeTabId();
+    if (!active || !remaining.some((t) => t.id === active)) {
+      this.activeTabId.set(remaining[remaining.length - 1]?.id ?? 'overview');
+    }
+  }
+
+  private findPinnedBoundaryIndex(tabs: readonly WorkspaceTab[]): number {
+    let idx = 0;
+    while (idx < tabs.length && (!tabs[idx].closable || tabs[idx].pinned)) {
+      idx++;
+    }
+    return idx;
   }
 
   closeTableTab(database: string, table: string): void {

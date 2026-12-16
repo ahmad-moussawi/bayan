@@ -1,4 +1,4 @@
-import { Tab, TabContent, TabList, TabPanel, Tabs } from '@angular/aria/tabs';
+import { TabContent, TabPanel, Tabs } from '@angular/aria/tabs';
 import { Toolbar, ToolbarWidget } from '@angular/aria/toolbar';
 import {
   CdkConnectedOverlay,
@@ -62,14 +62,13 @@ import { TableDesignerComponent } from '../features/structure/table-designer.com
 import { TableBrowserComponent } from '../features/table-browser/table-browser.component';
 import { TransferTabComponent } from '../features/transfer/transfer-tab.component';
 import { MenuBarComponent } from './menu-bar.component';
+import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
 
 @Component({
   selector: 'app-shell',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     Tabs,
-    TabList,
-    Tab,
     TabPanel,
     TabContent,
     Toolbar,
@@ -88,6 +87,7 @@ import { MenuBarComponent } from './menu-bar.component';
     ConnectionManagerDialogComponent,
     CommandPaletteComponent,
     MenuBarComponent,
+    WorkspaceTabBarComponent,
     SqlTabComponent,
     LucidePanelLeft,
     LucidePanelRight,
@@ -106,35 +106,34 @@ import { MenuBarComponent } from './menu-bar.component';
   ],
   template: `
     <div class="flex h-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-      <!-- Windows-Style Top Menu Bar -->
-      <app-menu-bar
-        (openSearch)="openPalette()"
-        (openConnectionSwitcher)="openConnMenu()"
-        (disconnect)="disconnect()"
-      />
-
-      <!-- Top Toolbar -->
+      <!-- Unified Top Bar -->
       <header
-        ngToolbar
-        orientation="horizontal"
-        aria-label="WooDB main toolbar"
-        class="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3"
+        aria-label="WooDB top bar"
+        class="relative z-30 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 shadow-[var(--shadow-xs)]"
       >
-        <!-- Left: Brand + Clickable Connection Switcher -->
-        <div class="flex min-w-0 items-center gap-2">
-          <div class="flex shrink-0 items-center gap-1.5">
-            <span class="inline-flex h-5 w-5 items-center justify-center rounded bg-[var(--accent)] text-[11px] font-bold text-white dark:text-slate-950">
+        <!-- Left: Brand + Inline Menu Bar + Clickable Connection Switcher -->
+        <div class="flex min-w-0 items-center gap-1.5">
+          <div
+            [title]="'WooDB' + (configService.config()?.version ? ' v' + configService.config()!.version : '')"
+            class="flex shrink-0 items-center gap-1.5"
+          >
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded bg-[var(--accent)] text-[11px] font-bold text-white dark:text-slate-950">
               W
             </span>
-            <span class="text-xs font-semibold tracking-tight">WooDB</span>
+            <span class="hidden text-xs font-semibold tracking-tight 2xl:inline">WooDB</span>
           </div>
 
-          <span class="h-4 w-px shrink-0 bg-[var(--border-subtle)]" aria-hidden="true"></span>
+          <app-menu-bar
+            (openSearch)="openPalette()"
+            (openConnectionSwitcher)="openConnMenu()"
+            (disconnect)="disconnect()"
+          />
+
+          <span class="mx-0.5 h-4 w-px shrink-0 bg-[var(--border-subtle)]" aria-hidden="true"></span>
 
           @if (authService.session(); as sess) {
             <button
               type="button"
-              ngToolbarWidget
               cdkOverlayOrigin
               #connOrigin="cdkOverlayOrigin"
               (click)="toggleConnMenu()"
@@ -143,11 +142,11 @@ import { MenuBarComponent } from './menu-bar.component';
               class="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-xs hover:bg-[var(--bg-elevated)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
             >
               <span [class]="'h-2 w-2 shrink-0 rounded-full ' + connColorClass(activeSessionColor())"></span>
-              <span class="max-w-44 truncate font-mono text-[11px] font-medium">
+              <span class="max-w-36 truncate font-mono text-[11px] font-medium xl:max-w-44">
                 {{ sess.username }}&#64;{{ sess.label }}
               </span>
               @if (schemaStore.activeDatabase()) {
-                <span class="hidden max-w-28 truncate font-mono text-[11px] text-[var(--text-muted)] sm:inline">
+                <span class="hidden max-w-24 truncate font-mono text-[11px] text-[var(--text-muted)] xl:inline">
                   / {{ schemaStore.activeDatabase() }}
                 </span>
               }
@@ -170,7 +169,7 @@ import { MenuBarComponent } from './menu-bar.component';
               (backdropClick)="closeConnMenu()"
               (detach)="closeConnMenu()"
             >
-              <div class="w-80 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs text-[var(--text-primary)] shadow-xl">
+              <div class="w-80 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)]">
                 <!-- Current Session Header -->
                 <div class="space-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2.5">
                   <div class="flex items-center justify-between gap-2">
@@ -388,7 +387,6 @@ import { MenuBarComponent } from './menu-bar.component';
         @if (!authService.connected() && !authService.checking()) {
           <button
             type="button"
-            ngToolbarWidget
             (click)="connectionStore.requestOpenManager()"
             class="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2.5 text-xs font-medium hover:bg-[var(--bg-elevated)]"
           >
@@ -401,9 +399,8 @@ import { MenuBarComponent } from './menu-bar.component';
         @if (authService.connected()) {
           <button
             type="button"
-            ngToolbarWidget
             (click)="openPalette()"
-            class="hidden h-7 w-56 items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs text-[var(--text-muted)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)] md:inline-flex lg:w-72"
+            class="hidden h-7 w-48 items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs text-[var(--text-muted)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)] lg:inline-flex xl:w-64"
           >
             <span class="flex items-center gap-1.5 truncate">
               <svg lucideSearch [size]="13"></svg>
@@ -417,14 +414,19 @@ import { MenuBarComponent } from './menu-bar.component';
 
         <!-- Right: Compact Actions + Adjacent Panel Toggles -->
         @if (authService.connected()) {
-          <div class="flex shrink-0 items-center gap-1.5">
+          <div
+            ngToolbar
+            orientation="horizontal"
+            aria-label="Quick actions"
+            class="flex shrink-0 items-center gap-1.5"
+          >
             <button
               type="button"
               ngToolbarWidget
               (click)="openPalette()"
               title="Quick Search (Cmd/Ctrl+K)"
               aria-label="Quick Search"
-              class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-elevated)] md:hidden"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-elevated)] lg:hidden"
             >
               <svg lucideSearch [size]="14"></svg>
             </button>
@@ -512,7 +514,7 @@ import { MenuBarComponent } from './menu-bar.component';
         </div>
       } @else if (!authService.connected()) {
         <main class="flex min-h-0 flex-1 items-center justify-center p-6">
-          <div class="flex max-w-sm flex-col items-center text-center">
+          <div class="flex max-w-sm flex-col items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-6 text-center shadow-[var(--shadow-md)]">
             <span class="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--accent)] text-base font-bold text-white shadow-sm dark:text-slate-950">
               W
             </span>
@@ -536,7 +538,7 @@ import { MenuBarComponent } from './menu-bar.component';
           @if (workspace.leftPanelOpen()) {
             <aside
               aria-label="Database schema explorer"
-              class="flex w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+              class="relative z-10 flex w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] shadow-[var(--shadow-sidebar-right)]"
             >
               <app-schema-explorer class="h-full" />
             </aside>
@@ -544,57 +546,7 @@ import { MenuBarComponent } from './menu-bar.component';
 
           <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
             <div ngTabs class="flex min-h-0 flex-1 flex-col">
-              <div class="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2">
-                <div
-                  ngTabList
-                  [(selectedTab)]="workspace.activeTabId"
-                  orientation="horizontal"
-                  selectionMode="follow"
-                  class="flex min-w-0 items-center gap-1 overflow-x-auto"
-                >
-                  @for (tab of workspace.tabs(); track tab.id) {
-                    <div
-                      ngTab
-                      [value]="tab.id"
-                      class="group flex shrink-0 cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors aria-selected:bg-[var(--bg-elevated)] aria-selected:text-[var(--text-primary)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                      @if (tab.kind === 'table') {
-                        <span class="rounded bg-emerald-500/15 px-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">T</span>
-                      } @else if (tab.kind === 'create-table') {
-                        <span class="rounded bg-emerald-500/15 px-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">+TBL</span>
-                      } @else if (tab.kind === 'programmable') {
-                        <span class="rounded bg-amber-500/15 px-1 text-[10px] font-bold text-amber-700 dark:text-amber-300">DDL</span>
-                      } @else if (tab.kind === 'transfer') {
-                        <span class="rounded bg-purple-500/15 px-1 text-[10px] font-bold text-purple-700 dark:text-purple-300">XFR</span>
-                      } @else if (tab.kind === 'admin') {
-                        <span class="rounded bg-rose-500/15 px-1 text-[10px] font-bold text-rose-700 dark:text-rose-300">ADM</span>
-                      } @else if (tab.kind === 'sql') {
-                        <span class="rounded bg-blue-500/15 px-1 text-[10px] font-bold text-blue-700 dark:text-sky-300">SQL</span>
-                      }
-                      <span>{{ tab.title }}</span>
-                      @if (tab.closable) {
-                        <button
-                          type="button"
-                          (click)="closeTab($event, tab.id)"
-                          [attr.aria-label]="'Close ' + tab.title"
-                          class="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
-                        >
-                          <svg lucideX [size]="12"></svg>
-                        </button>
-                      }
-                    </div>
-                  }
-                </div>
-
-                <button
-                  type="button"
-                  (click)="workspace.addSqlTab(schemaStore.activeDatabase() || undefined)"
-                  class="ml-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85"
-                >
-                  <svg lucidePlus [size]="13"></svg>
-                  <span>New SQL</span>
-                </button>
-              </div>
+              <app-workspace-tab-bar />
 
               <!-- Tab Panels -->
               <div class="min-h-0 flex-1 overflow-hidden">
@@ -647,7 +599,7 @@ import { MenuBarComponent } from './menu-bar.component';
 
                             <div class="grid gap-4 sm:grid-cols-2">
                               @if (authService.session(); as sess) {
-                                <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4">
+                                <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 shadow-[var(--shadow-sm)]">
                                   <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                     Active Connection
                                   </h2>
@@ -676,7 +628,7 @@ import { MenuBarComponent } from './menu-bar.component';
                                 </div>
                               }
 
-                              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4">
+                              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 shadow-[var(--shadow-sm)]">
                                 <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                   Server Summary
                                 </h2>
@@ -1036,11 +988,6 @@ export class ShellComponent {
 
   openPalette(): void {
     this.paletteRef()?.open();
-  }
-
-  closeTab(event: MouseEvent, id: string): void {
-    event.stopPropagation();
-    this.workspace.closeTab(id);
   }
 
   async disconnect(): Promise<void> {
