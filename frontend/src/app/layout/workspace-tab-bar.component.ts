@@ -123,19 +123,19 @@ export function computeOverflowTabIds(
     LucideX,
   ],
   template: `
-    <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2">
+    <div class="chrome-tab-strip flex h-9 shrink-0 items-end justify-between gap-2 px-2 pt-[5px]">
       <!-- Non-scrolling tab strip with off-screen measurement mirror -->
-      <div #tabStrip class="relative flex min-w-0 flex-1 items-center overflow-hidden">
+      <div #tabStrip class="relative flex min-w-0 flex-1 items-end overflow-x-clip overflow-y-visible">
         <!-- Invisible measurement mirror so hidden overflow tabs retain accurate widths -->
         <div
           #measureRow
           aria-hidden="true"
-          class="pointer-events-none invisible absolute left-0 top-0 -z-10 flex items-center gap-1 whitespace-nowrap"
+          class="pointer-events-none invisible absolute left-0 top-0 -z-10 flex items-end whitespace-nowrap"
         >
           @for (tab of workspace.tabs(); track tab.id) {
             <span
               [attr.data-measure-tab]="tab.id"
-              class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 text-xs font-medium"
+              class="chrome-tab-measure inline-flex shrink-0 items-center gap-1.5 text-xs font-medium"
             >
               @if (tabKindBadge(tab.kind); as badge) {
                 <span [class]="'rounded px-1 text-[10px] font-bold ' + badge.classes">
@@ -155,7 +155,7 @@ export function computeOverflowTabIds(
           [(selectedTab)]="workspace.activeTabId"
           orientation="horizontal"
           selectionMode="follow"
-          class="flex min-w-0 items-center gap-1 overflow-hidden"
+          class="flex min-w-0 items-end overflow-x-clip overflow-y-visible"
         >
           @for (tab of workspace.tabs(); track tab.id) {
             <div
@@ -166,7 +166,7 @@ export function computeOverflowTabIds(
               (contextmenu)="openContextMenu($event, tab)"
               (auxclick)="onTabAuxClick($event, tab)"
               [title]="tabTooltip(tab)"
-              class="group shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] transition-colors select-none hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] aria-selected:border-[var(--border-strong)] aria-selected:bg-[var(--bg-panel)] aria-selected:text-[var(--text-primary)] aria-selected:shadow-[var(--shadow-xs)]"
+              class="chrome-tab group shrink-0 cursor-pointer items-center gap-1.5 text-xs font-medium select-none"
             >
               @if (tabKindBadge(tab.kind); as badge) {
                 <span [class]="'rounded px-1 text-[10px] font-bold ' + badge.classes">
@@ -200,40 +200,41 @@ export function computeOverflowTabIds(
       </div>
 
       <!-- Right: All/Overflow Tabs Dropdown + New SQL -->
-      <div class="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          cdkOverlayOrigin
-          #overflowOrigin="cdkOverlayOrigin"
-          data-testid="tab-overflow-trigger"
-          (click)="toggleOverflowMenu()"
-          [attr.aria-expanded]="overflowOpen()"
-          [attr.aria-label]="overflowTriggerAriaLabel()"
-          [title]="overflowTabs().length > 0 ? overflowTabs().length + ' hidden tab(s) — click to switch tabs' : 'All open tabs (' + workspace.tabs().length + ')'"
-          [class.border-[var(--accent)]/50]="overflowTabs().length > 0"
-          [class.bg-[var(--accent)]/10]="overflowTabs().length > 0"
-          [class.text-[var(--accent)]]="overflowTabs().length > 0"
-          [class.border-[var(--border-subtle)]]="overflowTabs().length === 0"
-          [class.bg-[var(--bg-elevated)]/70]="overflowTabs().length === 0"
-          [class.text-[var(--text-muted)]]="overflowTabs().length === 0"
-          class="inline-flex h-7 min-w-12 items-center justify-center gap-1 rounded-md border px-2 text-xs font-medium hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-        >
-          <span class="font-mono text-[11px] font-semibold">
-            {{ overflowTabs().length > 0 ? '+' + overflowTabs().length : workspace.tabs().length }}
-          </span>
-          <svg lucideChevronDown [size]="12"></svg>
-        </button>
+      <div class="mb-1 flex shrink-0 items-center gap-1.5 self-center">
+        @if (workspace.tabs().length > 0) {
+          <button
+            type="button"
+            cdkOverlayOrigin
+            #overflowOrigin="cdkOverlayOrigin"
+            data-testid="tab-overflow-trigger"
+            (click)="toggleOverflowMenu()"
+            [attr.aria-expanded]="overflowOpen()"
+            [attr.aria-label]="overflowTriggerAriaLabel()"
+            [title]="overflowTabs().length > 0 ? overflowTabs().length + ' hidden tab(s) — click to switch tabs' : 'All open tabs (' + workspace.tabs().length + ')'"
+            [class.border-[var(--accent)]/50]="overflowTabs().length > 0"
+            [class.bg-[var(--accent)]/10]="overflowTabs().length > 0"
+            [class.text-[var(--accent)]]="overflowTabs().length > 0"
+            [class.border-[var(--border-subtle)]]="overflowTabs().length === 0"
+            [class.bg-[var(--bg-elevated)]/70]="overflowTabs().length === 0"
+            [class.text-[var(--text-muted)]]="overflowTabs().length === 0"
+            class="inline-flex h-7 min-w-12 items-center justify-center gap-1 rounded-md border px-2 text-xs font-medium hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+          >
+            <span class="font-mono text-[11px] font-semibold">
+              {{ overflowTabs().length > 0 ? '+' + overflowTabs().length : workspace.tabs().length }}
+            </span>
+            <svg lucideChevronDown [size]="12"></svg>
+          </button>
 
-        <ng-template
-          cdkConnectedOverlay
-          [cdkConnectedOverlayOrigin]="overflowOrigin"
-          [cdkConnectedOverlayOpen]="overflowOpen()"
-          [cdkConnectedOverlayHasBackdrop]="true"
-          cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
-          [cdkConnectedOverlayPositions]="overflowPositions"
-          (backdropClick)="closeOverflowMenu()"
-          (detach)="closeOverflowMenu()"
-        >
+          <ng-template
+            cdkConnectedOverlay
+            [cdkConnectedOverlayOrigin]="overflowOrigin"
+            [cdkConnectedOverlayOpen]="overflowOpen()"
+            [cdkConnectedOverlayHasBackdrop]="true"
+            cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+            [cdkConnectedOverlayPositions]="overflowPositions"
+            (backdropClick)="closeOverflowMenu()"
+            (detach)="closeOverflowMenu()"
+          >
           <div
             data-testid="tab-overflow-menu"
             class="w-72 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
@@ -434,11 +435,12 @@ export function computeOverflowTabIds(
                 class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-40"
               >
                 <svg lucideCircleX [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
-                <span>Close All Unpinned</span>
-              </button>
-            </div>
+              <span>Close All Unpinned</span>
+            </button>
           </div>
+        </div>
         </ng-template>
+        }
 
         <button
           type="button"
@@ -690,6 +692,11 @@ export class WorkspaceTabBarComponent {
 
   tabKindBadge(kind: WorkspaceTab['kind']): { label: string; classes: string } | null {
     switch (kind) {
+      case 'overview':
+        return {
+          label: 'SRV',
+          classes: 'bg-slate-500/15 text-slate-700 dark:text-slate-300',
+        };
       case 'database':
         return {
           label: 'DB',

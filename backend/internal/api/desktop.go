@@ -2,6 +2,9 @@ package api
 
 import (
 	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +26,8 @@ type DesktopHooks struct {
 }
 
 type desktopExportHTTPRequest struct {
+	ExportID           string   `json:"exportId"`
+	Stream             bool     `json:"stream"`
 	Database           string   `json:"database"`
 	Tables             []string `json:"tables"`
 	Format             string   `json:"format"`
@@ -83,7 +88,7 @@ func (s *pickedFileStore) get(token string) (string, bool) {
 	return path, ok
 }
 
-func handleDesktopExport(hooks *DesktopHooks) http.HandlerFunc {
+func handleDesktopExport(sessions *session.Manager, hooks *DesktopHooks) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
 		if hooks == nil || hooks.SaveFile == nil {
@@ -128,12 +133,30 @@ func handleDesktopExport(hooks *DesktopHooks) http.HandlerFunc {
 			filename += ".gz"
 		}
 
+		wantsSSE := req.Stream || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
+		exportID := strings.TrimSpace(req.ExportID)
+
 		savePath, err := hooks.SaveFile(filename)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "dialog_failed", err.Error())
 			return
 		}
 		if strings.TrimSpace(savePath) == "" {
+			if wantsSSE {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("X-Accel-Buffering", "no")
+				flusher, _ := w.(http.Flusher)
+				data, _ := json.Marshal(db.ExportProgress{
+					ExportID: exportID,
+					Phase:    "cancelled",
+				})
+				_, _ = fmt.Fprintf(w, "event: complete\ndata: %s\n\n", data)
+				if flusher != nil {
+					flusher.Flush()
+				}
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
 			return
 		}
@@ -144,17 +167,80 @@ func handleDesktopExport(hooks *DesktopHooks) http.HandlerFunc {
 			return
 		}
 
-		var dst io.Writer = f
+		expCtx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+
+		var tracker *session.ExportTracker
+		if exportID != "" && sessions != nil {
+			if tr, trErr := sessions.GetOrCreateExport(sess.ID, exportID); trErr == nil {
+				tracker = tr
+				tracker.SetCancel(cancel)
+			}
+		}
+
+		bc := &exportByteCounter{w: f}
+		var dst io.Writer = bc
 		var gw *gzip.Writer
 		if req.Gzip {
-			gw = gzip.NewWriter(f)
+			gw = gzip.NewWriter(bc)
 			dst = gw
 		}
 
 		includeStructure := req.IncludeStructure == nil || *req.IncludeStructure
 		includeData := req.IncludeData == nil || *req.IncludeData
 
-		exportErr := sess.Conn.Export(r.Context(), db.ExportRequest{
+		var writeMu sync.Mutex
+		var flusher http.Flusher
+		sendSSE := func(p db.ExportProgress) {
+			p.ExportID = exportID
+			data, _ := json.Marshal(p)
+			writeMu.Lock()
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", exportSSEEventName(p.Phase), data)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			writeMu.Unlock()
+		}
+
+		var (
+			lastMu       sync.Mutex
+			lastSnapshot = db.ExportProgress{
+				ExportID: exportID,
+				Phase:    "running",
+			}
+		)
+
+		if wantsSSE {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("X-Accel-Buffering", "no")
+			flusher, _ = w.(http.Flusher)
+			sendSSE(lastSnapshot)
+		}
+
+		var onProgress func(db.ExportProgress)
+		if wantsSSE || tracker != nil {
+			if tracker != nil {
+				tracker.Update(lastSnapshot)
+			}
+			onProgress = func(p db.ExportProgress) {
+				p.ExportID = exportID
+				if outer := bc.Count(); !req.Gzip && outer > p.BytesWritten {
+					p.BytesWritten = outer
+				}
+				lastMu.Lock()
+				lastSnapshot = p
+				lastMu.Unlock()
+				if tracker != nil {
+					tracker.Update(p)
+				}
+				if wantsSSE {
+					sendSSE(p)
+				}
+			}
+		}
+
+		exportErr := sess.Conn.Export(expCtx, db.ExportRequest{
 			Database:           database,
 			Tables:             tables,
 			Format:             format,
@@ -171,6 +257,7 @@ func handleDesktopExport(hooks *DesktopHooks) http.HandlerFunc {
 			CompleteInserts:    req.CompleteInserts,
 			SingleTransaction:  req.SingleTransaction,
 			IncludeAutoInc:     req.IncludeAutoInc,
+			OnProgress:         onProgress,
 		}, dst)
 
 		if gw != nil {
@@ -183,6 +270,39 @@ func handleDesktopExport(hooks *DesktopHooks) http.HandlerFunc {
 		}
 		if exportErr != nil {
 			_ = os.Remove(savePath)
+		}
+
+		if tracker != nil || wantsSSE {
+			lastMu.Lock()
+			final := lastSnapshot
+			lastMu.Unlock()
+			final.ExportID = exportID
+			if written := bc.Count(); written > 0 && (req.Gzip || written > final.BytesWritten) {
+				final.BytesWritten = written
+			}
+			isCancelled := exportErr != nil && (errors.Is(exportErr, context.Canceled) || (tracker != nil && tracker.IsCancelled()))
+			switch {
+			case isCancelled:
+				final.Phase = "cancelled"
+				final.Error = "export cancelled"
+			case exportErr != nil:
+				final.Phase = "error"
+				final.Error = exportErr.Error()
+			default:
+				final.Phase = "done"
+				final.SavedPath = savePath
+				final.Error = ""
+			}
+			if tracker != nil {
+				tracker.Update(final)
+			}
+			if wantsSSE {
+				sendSSE(final)
+				return
+			}
+		}
+
+		if exportErr != nil {
 			writeDBError(w, exportErr)
 			return
 		}

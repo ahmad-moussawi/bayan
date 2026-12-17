@@ -5,7 +5,6 @@ import {
   CdkOverlayOrigin,
   ConnectedPosition,
 } from '@angular/cdk/overlay';
-import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -57,6 +56,7 @@ import { DatabaseOverviewComponent } from '../features/database-overview/databas
 import { DatabaseDialogsComponent } from '../features/explorer/database-dialogs.component';
 import { SchemaExplorerComponent } from '../features/explorer/schema-explorer.component';
 import { CommandPaletteComponent } from '../features/search/command-palette.component';
+import { ServerOverviewComponent } from '../features/server-overview/server-overview.component';
 import { SqlTabComponent } from '../features/sql-editor/sql-tab.component';
 import { ProgrammableViewerComponent } from '../features/structure/programmable-viewer.component';
 import { TableDesignerComponent } from '../features/structure/table-designer.component';
@@ -74,11 +74,11 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
     TabContent,
     Toolbar,
     ToolbarWidget,
-    CdkScrollable,
     CdkOverlayOrigin,
     CdkConnectedOverlay,
     FormsModule,
     SchemaExplorerComponent,
+    ServerOverviewComponent,
     DatabaseOverviewComponent,
     DatabaseDialogsComponent,
     TableBrowserComponent,
@@ -552,151 +552,64 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
 
               <!-- Tab Panels -->
               <div class="min-h-0 flex-1 overflow-hidden">
-                @for (tab of workspace.tabs(); track tab.id) {
-                  <div
-                    ngTabPanel
-                    [value]="tab.id"
-                    [preserveContent]="true"
-                    class="h-full overflow-hidden"
-                  >
-                    <ng-template ngTabContent>
-                      @if (tab.kind === 'overview') {
-                        <div cdkScrollable class="h-full overflow-y-auto p-6">
-                          <div class="mx-auto max-w-4xl space-y-6">
-                            <div class="flex flex-wrap items-center justify-between gap-3">
-                              <div>
-                                <h1 class="text-xl font-semibold tracking-tight">
-                                  Connected Workspace
-                                </h1>
-                                <p class="mt-1 text-sm text-[var(--text-muted)]">
-                                  Browse tables, design schemas, import/export dumps, or press <kbd class="rounded border border-[var(--border-subtle)] px-1 font-mono text-xs">Cmd/Ctrl+K</kbd> to search.
-                                </p>
-                              </div>
-                              <div class="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  (click)="workspace.openTransferTab(schemaStore.activeDatabase() || undefined)"
-                                  class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium hover:opacity-85"
-                                >
-                                  Import / Export
-                                </button>
-                                @if (!authService.session()?.readOnly && schemaStore.activeDatabase()) {
-                                  <button
-                                    type="button"
-                                    (click)="workspace.openCreateTableTab(schemaStore.activeDatabase())"
-                                    class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium hover:opacity-85"
-                                  >
-                                    + New Table
-                                  </button>
-                                }
-                                <button
-                                  type="button"
-                                  (click)="workspace.addSqlTab(schemaStore.activeDatabase() || undefined)"
-                                  class="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 dark:text-slate-950"
-                                >
-                                  + Open SQL Query
-                                </button>
-                              </div>
-                            </div>
-
-                            <div class="grid gap-4 sm:grid-cols-2">
-                              @if (authService.session(); as sess) {
-                                <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 shadow-[var(--shadow-sm)]">
-                                  <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    Active Connection
-                                  </h2>
-                                  <dl class="mt-3 space-y-2 text-sm">
-                                    <div class="flex justify-between gap-4">
-                                      <dt class="text-[var(--text-muted)]">Engine</dt>
-                                      <dd class="font-mono text-xs uppercase">{{ sess.engine }}</dd>
-                                    </div>
-                                    <div class="flex justify-between gap-4">
-                                      <dt class="text-[var(--text-muted)]">Server Version</dt>
-                                      <dd class="font-mono text-xs">{{ sess.serverVersion || '-' }}</dd>
-                                    </div>
-                                    <div class="flex justify-between gap-4">
-                                      <dt class="text-[var(--text-muted)]">Target</dt>
-                                      <dd class="font-mono text-xs">{{ sess.label }}</dd>
-                                    </div>
-                                    <div class="flex justify-between gap-4">
-                                      <dt class="text-[var(--text-muted)]">User</dt>
-                                      <dd class="font-mono text-xs">{{ sess.username }}</dd>
-                                    </div>
-                                    <div class="flex justify-between gap-4">
-                                      <dt class="text-[var(--text-muted)]">Read-Only</dt>
-                                      <dd class="font-mono text-xs">{{ sess.readOnly }}</dd>
-                                    </div>
-                                  </dl>
-                                </div>
-                              }
-
-                              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 shadow-[var(--shadow-sm)]">
-                                <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                  Server Summary
-                                </h2>
-                                <dl class="mt-3 space-y-2 text-sm">
-                                  <div class="flex justify-between gap-4">
-                                    <dt class="text-[var(--text-muted)]">Databases Loaded</dt>
-                                    <dd class="font-mono text-xs">{{ schemaStore.databases().length }}</dd>
-                                  </div>
-                                  @if (configService.config(); as cfg) {
-                                    <div class="flex justify-between gap-4">
-                                      <dt class="text-[var(--text-muted)]">WooDB Version</dt>
-                                      <dd class="font-mono text-xs">{{ cfg.version }}</dd>
-                                    </div>
-                                    <div class="flex justify-between gap-4">
-                                      <dt class="text-[var(--text-muted)]">Hosting Mode</dt>
-                                      <dd class="font-mono text-xs">{{ cfg.mode }}</dd>
-                                    </div>
-                                  }
-                                </dl>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      } @else if (tab.kind === 'database' && tab.database) {
-                        <app-database-overview [database]="tab.database" />
-                      } @else if (tab.kind === 'table' && tab.database && tab.table) {
-                        <app-table-browser
-                          [database]="tab.database"
-                          [table]="tab.table"
-                          [initialSubView]="tab.initialSubView"
-                        />
-                      } @else if (tab.kind === 'create-table' && tab.database) {
-                        <app-table-designer
-                          [tabId]="tab.id"
-                          [database]="tab.database"
-                        />
-                      } @else if (
-                        tab.kind === 'programmable' &&
-                        tab.database &&
-                        tab.programmableKind &&
-                        tab.programmableName
-                      ) {
-                        <app-programmable-viewer
-                          [tabId]="tab.id"
-                          [database]="tab.database"
-                          [kind]="tab.programmableKind"
-                          [name]="tab.programmableName"
-                        />
-                      } @else if (tab.kind === 'transfer') {
-                        <app-transfer-tab
-                          [initialDatabase]="tab.database"
-                          [initialTable]="tab.table"
-                          [initialTables]="tab.tables"
-                        />
-                      } @else if (tab.kind === 'admin') {
-                        <app-admin-tab />
-                      } @else {
-                        <app-sql-tab
-                          [sql]="tab.sql ?? ''"
-                          [database]="tab.database"
-                          (sqlChange)="workspace.updateSql(tab.id, $event)"
-                          (databaseChange)="workspace.updateSqlDatabase(tab.id, $event)"
-                        />
-                      }
-                    </ng-template>
-                  </div>
+                @if (workspace.tabs().length === 0) {
+                  <app-server-overview />
+                } @else {
+                  @for (tab of workspace.tabs(); track tab.id) {
+                    <div
+                      ngTabPanel
+                      [value]="tab.id"
+                      [preserveContent]="true"
+                      class="h-full overflow-hidden"
+                    >
+                      <ng-template ngTabContent>
+                        @if (tab.kind === 'overview') {
+                          <app-server-overview [tabId]="tab.id" />
+                        } @else if (tab.kind === 'database' && tab.database) {
+                          <app-database-overview [tabId]="tab.id" [database]="tab.database" />
+                        } @else if (tab.kind === 'table' && tab.database && tab.table) {
+                          <app-table-browser
+                            [tabId]="tab.id"
+                            [database]="tab.database"
+                            [table]="tab.table"
+                            [initialSubView]="tab.initialSubView"
+                          />
+                        } @else if (tab.kind === 'create-table' && tab.database) {
+                          <app-table-designer
+                            [tabId]="tab.id"
+                            [database]="tab.database"
+                          />
+                        } @else if (
+                          tab.kind === 'programmable' &&
+                          tab.database &&
+                          tab.programmableKind &&
+                          tab.programmableName
+                        ) {
+                          <app-programmable-viewer
+                            [tabId]="tab.id"
+                            [database]="tab.database"
+                            [kind]="tab.programmableKind"
+                            [name]="tab.programmableName"
+                          />
+                        } @else if (tab.kind === 'transfer') {
+                          <app-transfer-tab
+                            [initialDatabase]="tab.database"
+                            [initialTable]="tab.table"
+                            [initialTables]="tab.tables"
+                          />
+                        } @else if (tab.kind === 'admin') {
+                          <app-admin-tab />
+                        } @else {
+                          <app-sql-tab
+                            [sql]="tab.sql ?? ''"
+                            [database]="tab.database"
+                            (sqlChange)="workspace.updateSql(tab.id, $event)"
+                            (databaseChange)="workspace.updateSqlDatabase(tab.id, $event)"
+                          />
+                        }
+                      </ng-template>
+                    </div>
+                  }
                 }
               </div>
             </div>
@@ -977,9 +890,20 @@ export class ShellComponent {
     this.schemaStore.requestOpenDbDialog();
   }
 
+  activeServerName(): string {
+    const sess = this.authService.session();
+    if (sess?.connectionId) {
+      const saved = this.connectionStore.getById(sess.connectionId);
+      if (saved?.name) {
+        return saved.name;
+      }
+    }
+    return sess?.label || 'Server';
+  }
+
   openOverviewFromMenu(): void {
     this.closeConnMenu();
-    this.workspace.activeTabId.set('overview');
+    this.workspace.openOverviewTab(this.activeServerName());
   }
 
   openTransferFromMenu(): void {

@@ -3,14 +3,21 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { AuthService } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
-import { ConnectionStoreService } from '../../core/services/connection-store.service';
+import {
+  ConnectionStoreService,
+  SaveConnectionInput,
+  SavedConnection,
+} from '../../core/services/connection-store.service';
 import { ConnectionManagerDialogComponent } from './connection-manager-dialog.component';
 
 describe('ConnectionManagerDialogComponent', () => {
   const managerOpenSeqSig = signal(0);
   const managerTargetIdSig = signal<string | null>(null);
-  const connectionsSig = signal([]);
+  const connectionsSig = signal<SavedConnection[]>([]);
   const activeConnectionIdSig = signal<string | null>(null);
+  let loginSpy: ReturnType<typeof vi.fn>;
+  let saveSpy: ReturnType<typeof vi.fn>;
+  let markUsedSpy: ReturnType<typeof vi.fn>;
   const configSig = signal({
     mode: 'local' as const,
     readOnly: false,
@@ -24,6 +31,16 @@ describe('ConnectionManagerDialogComponent', () => {
   beforeEach(async () => {
     managerOpenSeqSig.set(0);
     managerTargetIdSig.set(null);
+    connectionsSig.set([]);
+    activeConnectionIdSig.set(null);
+    loginSpy = vi.fn().mockResolvedValue(true);
+    saveSpy = vi.fn(async (input: SaveConnectionInput): Promise<SavedConnection> => ({
+      ...input,
+      id: input.id ?? 'conn-saved',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    }));
+    markUsedSpy = vi.fn().mockResolvedValue(undefined);
 
     if (!HTMLDialogElement.prototype.showModal) {
       HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
@@ -46,7 +63,7 @@ describe('ConnectionManagerDialogComponent', () => {
             connected: signal(false),
             session: signal(null),
             error: signal<string | null>(null),
-            login: vi.fn().mockResolvedValue(true),
+            login: loginSpy,
             testConnection: vi.fn().mockResolvedValue({
               ok: true,
               engine: 'mysql',
@@ -74,15 +91,15 @@ describe('ConnectionManagerDialogComponent', () => {
             connectionsFilePath: signal('/tmp/connections.yaml'),
             keychainAvailable: signal(true),
             localSSH: signal(null),
-            getById: () => undefined,
+            getById: (id: string) => connectionsSig().find((c) => c.id === id),
             requestOpenManager: (target?: string) => {
               managerTargetIdSig.set(target ?? null);
               managerOpenSeqSig.update((n) => n + 1);
             },
-            save: vi.fn(),
+            save: saveSpy,
             duplicate: vi.fn(),
             remove: vi.fn(),
-            markUsed: vi.fn(),
+            markUsed: markUsedSpy,
             setActiveConnectionId: vi.fn(),
           },
         },
@@ -140,5 +157,96 @@ describe('ConnectionManagerDialogComponent', () => {
     expect(fixture.nativeElement.querySelector('[role="alert"]')?.textContent).toContain(
       'Username is required.'
     );
+  });
+
+  it('shows Connect when an existing saved connection is unchanged, Save & Connect only when dirty or new, and connects on double-click', async () => {
+    const savedConn: SavedConnection = {
+      id: 'conn-1',
+      name: 'Local MySQL',
+      color: 'blue',
+      engine: 'mysql',
+      transport: 'tcp',
+      host: '127.0.0.1',
+      port: 3306,
+      username: 'root',
+      rememberPassword: false,
+      hasSavedPassword: false,
+      database: 'app',
+      tls: 'preferred',
+      readOnly: false,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    connectionsSig.set([savedConn]);
+
+    const fixture = TestBed.createComponent(ConnectionManagerDialogComponent);
+    const comp = fixture.componentInstance;
+    fixture.detectChanges();
+
+    managerOpenSeqSig.set(1);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const submitBtn = fixture.nativeElement.querySelector(
+      'button[type="submit"]'
+    ) as HTMLButtonElement;
+    const saveBtn = [
+      ...(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>),
+    ].find((b) => b.textContent?.trim() === 'Save')!;
+
+    expect(comp.hasUnsavedChanges()).toBe(false);
+    expect(submitBtn.textContent?.trim()).toBe('Connect');
+    expect(saveBtn.disabled).toBe(true);
+
+    // Typing a session-only password (rememberPassword = false) keeps button as "Connect"
+    comp.form.password = 'secret';
+    fixture.detectChanges();
+    expect(comp.hasUnsavedChanges()).toBe(false);
+    expect(submitBtn.textContent?.trim()).toBe('Connect');
+
+    // Editing a persisted field flips button to "Save & Connect" and enables "Save"
+    const nameInput = fixture.nativeElement.querySelector(
+      'input[name="connName"]'
+    ) as HTMLInputElement;
+    nameInput.value = 'Local MySQL Renamed';
+    nameInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(comp.hasUnsavedChanges()).toBe(true);
+    expect(submitBtn.textContent?.trim()).toBe('Save & Connect');
+    expect(saveBtn.disabled).toBe(false);
+
+    // Clicking "Save" clears dirty state back to "Connect"
+    await comp.saveOnly();
+    fixture.detectChanges();
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(comp.hasUnsavedChanges()).toBe(false);
+    expect(submitBtn.textContent?.trim()).toBe('Connect');
+
+    // New connection always shows "Save & Connect"
+    comp.startNewConnection();
+    fixture.detectChanges();
+    expect(comp.hasUnsavedChanges()).toBe(true);
+    expect(submitBtn.textContent?.trim()).toBe('Save & Connect');
+
+    // Double-clicking duplicate button must NOT trigger connect
+    saveSpy.mockClear();
+    loginSpy.mockClear();
+    const dupBtn = fixture.nativeElement.querySelector(
+      'button[aria-label="Duplicate connection"]'
+    ) as HTMLButtonElement;
+    dupBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await fixture.whenStable();
+    expect(loginSpy).not.toHaveBeenCalled();
+
+    // Double-clicking the saved connection card connects immediately without saving again
+    const savedCard = fixture.nativeElement.querySelector(
+      '[title="Click to edit · Double-click to connect"]'
+    ) as HTMLElement;
+    savedCard.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await fixture.whenStable();
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(loginSpy).toHaveBeenCalledTimes(1);
+    expect(markUsedSpy).toHaveBeenCalledWith('conn-1');
   });
 });

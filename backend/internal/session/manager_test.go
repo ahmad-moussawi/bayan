@@ -237,3 +237,71 @@ func TestManagerPublicIDAndGlobalCap(t *testing.T) {
 		t.Error("expected s3 to remain active")
 	}
 }
+
+func TestExportTrackerProgressAndCancel(t *testing.T) {
+	mgr := NewManager(time.Minute, time.Minute)
+	defer mgr.CloseAll()
+
+	sess, err := mgr.Create(Meta{Engine: "mysql", Username: "root"}, &stubConn{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := mgr.GetOrCreateExport(sess.ID, "exp-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var cancelled atomic.Bool
+	tr.SetCancel(func() { cancelled.Store(true) })
+
+	_, ch, done, unsub := tr.Subscribe()
+	defer unsub()
+	if done {
+		t.Fatal("expected tracker not to be done initially")
+	}
+
+	tr.Update(db.ExportProgress{
+		ExportID:     "exp-1",
+		Phase:        "running",
+		CurrentTable: "orders",
+		TablesDone:   0,
+		TotalTables:  2,
+		RowsExported: 150,
+	})
+	tr.Update(db.ExportProgress{
+		ExportID:     "exp-1",
+		Phase:        "done",
+		CurrentTable: "users",
+		TablesDone:   2,
+		TotalTables:  2,
+		RowsExported: 300,
+		BytesWritten: 4096,
+	})
+
+	var phases []string
+	for p := range ch {
+		phases = append(phases, p.Phase)
+	}
+	if len(phases) != 2 || phases[0] != "running" || phases[1] != "done" {
+		t.Fatalf("unexpected subscriber phases: %v", phases)
+	}
+
+	// Late subscriber gets retained terminal snapshot immediately.
+	initial, ch2, done2, unsub2 := tr.Subscribe()
+	defer unsub2()
+	if !done2 || ch2 != nil || initial == nil || initial.Phase != "done" || initial.BytesWritten != 4096 {
+		t.Fatalf("unexpected late subscriber state: initial=%+v ch=%v done=%v", initial, ch2, done2)
+	}
+
+	// CancelExport works on active exports and returns ErrExportNotFound for missing IDs.
+	if err := mgr.CancelExport(sess.ID, "exp-1"); err != nil {
+		t.Fatalf("CancelExport error: %v", err)
+	}
+	if !cancelled.Load() {
+		t.Error("expected cancel callback to have fired")
+	}
+	if err := mgr.CancelExport(sess.ID, "does-not-exist"); err != ErrExportNotFound {
+		t.Fatalf("CancelExport(missing) = %v, want ErrExportNotFound", err)
+	}
+}

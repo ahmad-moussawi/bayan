@@ -17,6 +17,7 @@ var (
 	ErrSessionNotFound = errors.New("session not found or expired")
 	ErrQueryNotFound   = errors.New("query not found")
 	ErrImportNotFound  = errors.New("import not found")
+	ErrExportNotFound  = errors.New("export not found")
 )
 
 // Meta stores non-secret connection details for a session.
@@ -56,6 +57,7 @@ type Session struct {
 	qmu           sync.Mutex
 	activeQueries map[string]*ActiveQuery
 	activeImports map[string]*db.ImportController
+	activeExports map[string]*ExportTracker
 }
 
 // Manager manages active database sessions, idle reaping, and query cancellation.
@@ -125,6 +127,7 @@ func (m *Manager) Create(meta Meta, conn db.Conn) (*Session, error) {
 		LastUsedAt:    now,
 		activeQueries: make(map[string]*ActiveQuery),
 		activeImports: make(map[string]*db.ImportController),
+		activeExports: make(map[string]*ExportTracker),
 	}
 
 	var toClose []*Session
@@ -401,6 +404,12 @@ func (s *Session) cancelAllQueries() {
 			imp.Resume()
 		}
 		delete(s.activeImports, id)
+	}
+	for id, exp := range s.activeExports {
+		if exp != nil {
+			exp.Cancel()
+		}
+		delete(s.activeExports, id)
 	}
 }
 

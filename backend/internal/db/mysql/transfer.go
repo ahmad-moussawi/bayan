@@ -46,6 +46,65 @@ func (c *countingReader) Count() int64 {
 	return c.n.Load()
 }
 
+type countingWriter struct {
+	w io.Writer
+	n atomic.Int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if n > 0 {
+		c.n.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *countingWriter) Count() int64 {
+	return c.n.Load()
+}
+
+type exportReporter struct {
+	onProgress      func(db.ExportProgress)
+	cw              *countingWriter
+	totalTables     int
+	tablesDone      int
+	currentTable    string
+	rowsExported    int64
+	approxTotalRows int64
+	lastEmit        time.Time
+	rowsSinceEmit   int64
+}
+
+func (r *exportReporter) emit(force bool) {
+	if r == nil || r.onProgress == nil {
+		return
+	}
+	now := time.Now()
+	if !force && r.rowsSinceEmit < 250 && now.Sub(r.lastEmit) < 120*time.Millisecond {
+		return
+	}
+	r.lastEmit = now
+	r.rowsSinceEmit = 0
+	r.onProgress(db.ExportProgress{
+		Phase:           "running",
+		CurrentTable:    r.currentTable,
+		TablesDone:      r.tablesDone,
+		TotalTables:     r.totalTables,
+		RowsExported:    r.rowsExported,
+		ApproxTotalRows: r.approxTotalRows,
+		BytesWritten:    r.cw.Count(),
+	})
+}
+
+func (r *exportReporter) rowWritten() {
+	if r == nil {
+		return
+	}
+	r.rowsExported++
+	r.rowsSinceEmit++
+	r.emit(false)
+}
+
 func formatSQLLiteral(val any, isBinary bool) string {
 	if val == nil {
 		return "NULL"
@@ -159,17 +218,40 @@ func (c *Conn) Export(ctx context.Context, req db.ExportRequest, w io.Writer) er
 		}
 		tables = append(tables, validTbl)
 	}
-	if len(tables) == 0 {
-		objs, err := c.ListObjects(ctx, dbName)
-		if err != nil {
-			return err
-		}
-		for _, o := range objs.Objects {
-			if o.Type == "table" {
-				tables = append(tables, o.Name)
+	var approxTotalRows int64
+	if len(tables) == 0 || req.OnProgress != nil {
+		objs, listErr := c.ListObjects(ctx, dbName)
+		if listErr != nil {
+			if len(tables) == 0 {
+				return listErr
+			}
+		} else {
+			selected := make(map[string]bool, len(tables))
+			for _, tbl := range tables {
+				selected[tbl] = true
+			}
+			for _, o := range objs.Objects {
+				if o.Type != "table" {
+					continue
+				}
+				if len(tables) == 0 {
+					tables = append(tables, o.Name)
+					approxTotalRows += o.Rows
+				} else if selected[o.Name] {
+					approxTotalRows += o.Rows
+				}
 			}
 		}
 	}
+
+	cw := &countingWriter{w: w}
+	rep := &exportReporter{
+		onProgress:      req.OnProgress,
+		cw:              cw,
+		totalTables:     len(tables),
+		approxTotalRows: approxTotalRows,
+	}
+	rep.emit(true)
 
 	nl := normalizeLineEnding(req.LineEnding)
 	batchSize := req.BatchSize
@@ -182,17 +264,31 @@ func (c *Conn) Export(ctx context.Context, req db.ExportRequest, w io.Writer) er
 
 	switch format {
 	case "sql":
-		return c.exportSQL(ctx, dbName, tables, req, batchSize, nl, w)
+		return c.exportSQL(ctx, dbName, tables, req, batchSize, nl, cw, rep)
 	case "csv":
 		if len(tables) != 1 {
 			return fmt.Errorf("%w: CSV export requires exactly one table", db.ErrInvalidInput)
 		}
-		return c.exportCSV(ctx, dbName, tables[0], nl == "\r\n", w)
+		rep.currentTable = tables[0]
+		rep.emit(true)
+		if err := c.exportCSV(ctx, dbName, tables[0], nl == "\r\n", cw, rep); err != nil {
+			return err
+		}
+		rep.tablesDone = 1
+		rep.emit(true)
+		return nil
 	case "json":
 		if len(tables) != 1 {
 			return fmt.Errorf("%w: JSON export requires exactly one table", db.ErrInvalidInput)
 		}
-		return c.exportJSON(ctx, dbName, tables[0], nl, w)
+		rep.currentTable = tables[0]
+		rep.emit(true)
+		if err := c.exportJSON(ctx, dbName, tables[0], nl, cw, rep); err != nil {
+			return err
+		}
+		rep.tablesDone = 1
+		rep.emit(true)
+		return nil
 	default:
 		return fmt.Errorf("%w: unsupported export format %q", db.ErrInvalidInput, req.Format)
 	}
@@ -239,7 +335,7 @@ func normalizeInsertKeyword(insertMode string) (string, error) {
 	}
 }
 
-func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, req db.ExportRequest, batchSize int, nl string, w io.Writer) error {
+func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, req db.ExportRequest, batchSize int, nl string, w io.Writer, rep *exportReporter) error {
 	insertKeyword, err := normalizeInsertKeyword(req.InsertMode)
 	if err != nil {
 		return err
@@ -288,6 +384,8 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		rep.currentTable = tbl
+		rep.emit(true)
 		if req.IncludeStructure {
 			ddl, err := c.ShowCreateTable(ctx, dbName, tbl)
 			if err != nil {
@@ -313,7 +411,7 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 					return err
 				}
 			}
-			if err := c.streamTableInserts(ctx, dbName, tbl, batchSize, nl, insertKeyword, completeInserts, bw); err != nil {
+			if err := c.streamTableInserts(ctx, dbName, tbl, batchSize, nl, insertKeyword, completeInserts, bw, rep); err != nil {
 				return err
 			}
 			if req.LockTables {
@@ -322,6 +420,11 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 				}
 			}
 		}
+		if err := bw.Flush(); err != nil {
+			return err
+		}
+		rep.tablesDone++
+		rep.emit(true)
 	}
 
 	if req.SingleTransaction {
@@ -334,10 +437,14 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 			return err
 		}
 	}
-	return bw.Flush()
+	if err := bw.Flush(); err != nil {
+		return err
+	}
+	rep.emit(true)
+	return nil
 }
 
-func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batchSize int, nl string, insertKeyword string, completeInserts bool, bw *bufio.Writer) error {
+func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batchSize int, nl string, insertKeyword string, completeInserts bool, bw *bufio.Writer, rep *exportReporter) error {
 	rows, err := c.db.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
 	if err != nil {
 		return fmt.Errorf("mysql: export select %s.%s: %w", dbName, tbl, err)
@@ -366,6 +473,9 @@ func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batch
 
 	inBatch := 0
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		rawVals, err := scanRawRowValues(rows, cols)
 		if err != nil {
 			return err
@@ -388,6 +498,7 @@ func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batch
 			return err
 		}
 		inBatch++
+		rep.rowWritten()
 
 		if inBatch >= batchSize {
 			if _, err := bw.WriteString(";" + nl); err != nil {
@@ -407,7 +518,7 @@ func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batch
 	return nil
 }
 
-func (c *Conn) exportCSV(ctx context.Context, dbName, tbl string, useCRLF bool, w io.Writer) error {
+func (c *Conn) exportCSV(ctx context.Context, dbName, tbl string, useCRLF bool, w io.Writer, rep *exportReporter) error {
 	rows, err := c.db.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
 	if err != nil {
 		return fmt.Errorf("mysql: export csv %s.%s: %w", dbName, tbl, err)
@@ -433,6 +544,9 @@ func (c *Conn) exportCSV(ctx context.Context, dbName, tbl string, useCRLF bool, 
 
 	record := make([]string, len(cols))
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		vals, err := scanRowValues(rows, cols)
 		if err != nil {
 			return err
@@ -447,6 +561,7 @@ func (c *Conn) exportCSV(ctx context.Context, dbName, tbl string, useCRLF bool, 
 		if err := cw.Write(record); err != nil {
 			return err
 		}
+		rep.rowWritten()
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -455,7 +570,7 @@ func (c *Conn) exportCSV(ctx context.Context, dbName, tbl string, useCRLF bool, 
 	return cw.Error()
 }
 
-func (c *Conn) exportJSON(ctx context.Context, dbName, tbl string, nl string, w io.Writer) error {
+func (c *Conn) exportJSON(ctx context.Context, dbName, tbl string, nl string, w io.Writer, rep *exportReporter) error {
 	rows, err := c.db.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
 	if err != nil {
 		return fmt.Errorf("mysql: export json %s.%s: %w", dbName, tbl, err)
@@ -467,10 +582,10 @@ func (c *Conn) exportJSON(ctx context.Context, dbName, tbl string, nl string, w 
 		return err
 	}
 	cols := buildResultColumns(colTypes)
-	return writeJSONRowsStream(rows, cols, nl, w)
+	return writeJSONRowsStream(ctx, rows, cols, nl, w, rep)
 }
 
-func writeJSONRowsStream(rows *sql.Rows, cols []db.ResultColumn, nl string, w io.Writer) error {
+func writeJSONRowsStream(ctx context.Context, rows *sql.Rows, cols []db.ResultColumn, nl string, w io.Writer, rep *exportReporter) error {
 	bw := bufio.NewWriterSize(w, 64*1024)
 	if _, err := bw.WriteString("[" + nl); err != nil {
 		return err
@@ -479,6 +594,9 @@ func writeJSONRowsStream(rows *sql.Rows, cols []db.ResultColumn, nl string, w io
 	first := true
 	rowMap := make(map[string]any, len(cols))
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		vals, err := scanRowValues(rows, cols)
 		if err != nil {
 			return err
@@ -502,6 +620,7 @@ func writeJSONRowsStream(rows *sql.Rows, cols []db.ResultColumn, nl string, w io
 		if _, err := bw.Write(encoded); err != nil {
 			return err
 		}
+		rep.rowWritten()
 	}
 	if err := rows.Err(); err != nil {
 		return err

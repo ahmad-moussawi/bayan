@@ -24,6 +24,8 @@ import {
   LucideArrowUp,
   LucideChevronLeft,
   LucideChevronRight,
+  LucideCode,
+  LucideListFilter,
   LucidePlus,
   LucideRedo2,
   LucideRefreshCw,
@@ -57,6 +59,7 @@ import {
   toHtmlTimeValue,
 } from './cell-editor.utils';
 import { RowInspectorComponent } from './row-inspector.component';
+import { WorkspaceBreadcrumbComponent } from '../../shared/workspace-breadcrumb.component';
 import { TableFilterBarComponent } from './table-filter-bar.component';
 import { TableOperationsComponent } from './table-operations.component';
 
@@ -96,6 +99,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
     CdkOverlayOrigin,
     CdkConnectedOverlay,
     FormsModule,
+    WorkspaceBreadcrumbComponent,
     RowInspectorComponent,
     TableFilterBarComponent,
     TableOperationsComponent,
@@ -106,6 +110,8 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
     LucideArrowDown,
     LucideChevronLeft,
     LucideChevronRight,
+    LucideCode,
+    LucideListFilter,
     LucideUndo2,
     LucideRedo2,
     LucideSave,
@@ -113,6 +119,46 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
   ],
   template: `
     <div (keydown)="onHostKeydown($event)" class="flex h-full flex-col overflow-hidden">
+      <app-workspace-breadcrumb [tabId]="tabId()" [database]="database()" [table]="table()">
+        @if (subView() === 'data') {
+          <div breadcrumb-actions class="flex items-center gap-1.5">
+            <button
+              type="button"
+              cdkOverlayOrigin
+              #filterTrigger="cdkOverlayOrigin"
+              data-testid="breadcrumb-filter-btn"
+              (click)="toggleFilterPopover()"
+              [attr.aria-expanded]="filterBarRef()?.addPopoverOpen() ?? false"
+              [class.border-[var(--accent)]]="activeFilters().length > 0"
+              [class.bg-[var(--accent)]/10]="activeFilters().length > 0"
+              class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+            >
+              <svg lucideListFilter [size]="12" class="text-[var(--text-muted)]"></svg>
+              <span>Filter</span>
+              @if (activeFilters().length > 0) {
+                <span class="rounded bg-[var(--accent)] px-1 font-mono text-[10px] font-bold text-white dark:text-slate-950">
+                  {{ activeFilters().length }}
+                </span>
+              }
+            </button>
+
+            <button
+              type="button"
+              data-testid="breadcrumb-raw-where-btn"
+              (click)="toggleRawWhereBar()"
+              [attr.aria-pressed]="activeRawWhere().trim().length > 0 || (filterBarRef()?.rawWhereOpen() ?? false)"
+              [class.border-[var(--accent)]]="activeRawWhere().trim().length > 0 || (filterBarRef()?.rawWhereOpen() ?? false)"
+              [class.bg-[var(--accent)]/10]="activeRawWhere().trim().length > 0 || (filterBarRef()?.rawWhereOpen() ?? false)"
+              [class.text-[var(--accent)]]="activeRawWhere().trim().length > 0 || (filterBarRef()?.rawWhereOpen() ?? false)"
+              title="Filter rows with raw SQL WHERE clause"
+              class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 font-mono text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            >
+              <svg lucideCode [size]="12"></svg>
+              <span>WHERE</span>
+            </button>
+          </div>
+        }
+      </app-workspace-breadcrumb>
       @if (error(); as err) {
         <div class="border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
           {{ err }}
@@ -122,13 +168,17 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
       <div class="flex min-h-0 flex-1 overflow-hidden">
         <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
           @if (subView() === 'data') {
-            <!-- Linear-style Filter Bar -->
+            <!-- Collapsible Filter Chips + Raw SQL WHERE Row -->
             <app-table-filter-bar
+              #filterBar
               [columns]="schema()?.columns ?? []"
               [filters]="activeFilters()"
+              [rawWhere]="activeRawWhere()"
               [pageColumns]="pageColumns()"
               [pageRows]="displayRows()"
+              [triggerOrigin]="filterTriggerRef()"
               (filtersChange)="onFiltersChange($event)"
+              (rawWhereChange)="onRawWhereChange($event)"
             />
 
             <!-- Excel-like Fixed Column Data Grid -->
@@ -1226,6 +1276,7 @@ export class TableBrowserComponent {
   private readonly schemaStore = inject(SchemaStoreService);
   readonly workspace = inject(WorkspaceService);
 
+  readonly tabId = input<string | undefined>(undefined);
   readonly database = input.required<string>();
   readonly table = input.required<string>();
   readonly initialSubView = input<'data' | 'structure' | 'operations' | undefined>(undefined);
@@ -1245,6 +1296,8 @@ export class TableBrowserComponent {
   private readonly indexDialogRef = viewChild<ElementRef<HTMLDialogElement>>('indexDialog');
   private readonly fkDialogRef = viewChild<ElementRef<HTMLDialogElement>>('fkDialog');
   private readonly dropAlterDialogRef = viewChild<ElementRef<HTMLDialogElement>>('dropAlterDialog');
+  readonly filterBarRef = viewChild<TableFilterBarComponent>('filterBar');
+  readonly filterTriggerRef = viewChild<CdkOverlayOrigin>('filterTrigger');
 
   readonly subView = signal<'data' | 'structure' | 'operations'>('data');
   readonly schema = signal<TableSchema | null>(null);
@@ -1259,6 +1312,7 @@ export class TableBrowserComponent {
   readonly sortColumn = signal('');
   readonly sortDir = signal<'asc' | 'desc' | ''>('');
   readonly activeFilters = signal<RowFilter[]>([]);
+  readonly activeRawWhere = signal('');
   readonly selectedRowIndices = signal<Set<number>>(new Set());
 
   readonly inspectedRowIndex = signal<number | null>(null);
@@ -1398,6 +1452,8 @@ export class TableBrowserComponent {
         this.sortColumn.set('');
         this.sortDir.set('');
         this.activeFilters.set([]);
+        this.activeRawWhere.set('');
+        this.filterBarRef()?.resetUiState();
         this.selectedRowIndices.set(new Set());
         this.inspectedRowIndex.set(null);
         this.activeCell.set(null);
@@ -1544,6 +1600,7 @@ export class TableBrowserComponent {
           sortColumn: this.sortColumn(),
           sortDir: this.sortDir(),
           filters: this.activeFilters(),
+          rawWhere: this.activeRawWhere(),
         }),
       ]);
       this.schema.set(schemaRes);
@@ -1574,6 +1631,7 @@ export class TableBrowserComponent {
         sortColumn: this.sortColumn(),
         sortDir: this.sortDir(),
         filters: this.activeFilters(),
+        rawWhere: this.activeRawWhere(),
       });
       this.rowPage.set(rowsRes);
       this.selectedRowIndices.set(new Set());
@@ -1610,6 +1668,20 @@ export class TableBrowserComponent {
     this.activeFilters.set(filters);
     this.page.set(1);
     void this.loadRowsOnly();
+  }
+
+  onRawWhereChange(rawWhere: string): void {
+    this.activeRawWhere.set(rawWhere);
+    this.page.set(1);
+    void this.loadRowsOnly();
+  }
+
+  toggleFilterPopover(): void {
+    this.filterBarRef()?.toggleAddPopover();
+  }
+
+  toggleRawWhereBar(): void {
+    this.filterBarRef()?.toggleRawWhere();
   }
 
   goToPage(nextPage: number): void {

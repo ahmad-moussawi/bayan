@@ -199,7 +199,7 @@ func TestBuildWhereClauseMultiValue(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			gotSQL, gotArgs, err := buildWhereClause(schema, tc.filters)
+			gotSQL, gotArgs, err := buildWhereClause(schema, tc.filters, "")
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -212,7 +212,129 @@ func TestBuildWhereClauseMultiValue(t *testing.T) {
 			if gotSQL != tc.wantSQL {
 				t.Errorf("SQL = %q, want %q", gotSQL, tc.wantSQL)
 			}
-			if !reflect.DeepEqual(gotArgs, tc.wantArgs) {
+			if !(len(gotArgs) == 0 && len(tc.wantArgs) == 0) && !reflect.DeepEqual(gotArgs, tc.wantArgs) {
+				t.Errorf("args = %#v, want %#v", gotArgs, tc.wantArgs)
+			}
+		})
+	}
+}
+
+func TestBuildSelectRowsRawWhere(t *testing.T) {
+	schema := sampleSchema(true)
+
+	tests := []struct {
+		name     string
+		filters  []db.RowFilter
+		rawWhere string
+		wantSQL  string
+		wantArgs []any
+		wantErr  bool
+	}{
+		{
+			name:     "simple compound condition",
+			rawWhere: "id > 5 or id < 100",
+			wantSQL:  "SELECT * FROM `app`.`users` WHERE (id > 5 or id < 100) LIMIT 50 OFFSET 0",
+		},
+		{
+			name:     "strips leading WHERE keyword",
+			rawWhere: "  WHERE id > 5  ",
+			wantSQL:  "SELECT * FROM `app`.`users` WHERE (id > 5) LIMIT 50 OFFSET 0",
+		},
+		{
+			name:     "combines structured filters and rawWhere with AND",
+			filters:  []db.RowFilter{{Column: "email", Operator: "=", Value: "a@b.com"}},
+			rawWhere: "id > 5 or id < 100",
+			wantSQL:  "SELECT * FROM `app`.`users` WHERE `email` = ? AND (id > 5 or id < 100) LIMIT 50 OFFSET 0",
+			wantArgs: []any{"a@b.com"},
+		},
+		{
+			name:     "allows nested parenthesized subquery and quoted special chars",
+			rawWhere: "id IN (SELECT id FROM other LIMIT 5) AND bio = 'a;b -- c'",
+			wantSQL:  "SELECT * FROM `app`.`users` WHERE (id IN (SELECT id FROM other LIMIT 5) AND bio = 'a;b -- c') LIMIT 50 OFFSET 0",
+		},
+		{
+			name:     "rejects bare WHERE",
+			rawWhere: "WHERE   ",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects semicolons",
+			rawWhere: "id = 1; DROP TABLE users",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects double dash comments",
+			rawWhere: "id = 1 -- trailing",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects hash comments",
+			rawWhere: "id = 1 # trailing",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects block comments",
+			rawWhere: "id = 1 /* comment */",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects unbalanced parentheses",
+			rawWhere: "id = 1) OR (1=1",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects unclosed quote",
+			rawWhere: "email = 'unterminated",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects top-level UNION",
+			rawWhere: "id = 1 UNION SELECT 1,2,3",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects top-level ORDER BY",
+			rawWhere: "id > 0 ORDER BY id DESC",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects top-level LIMIT",
+			rawWhere: "id > 0 LIMIT 1",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects top-level FOR UPDATE",
+			rawWhere: "id = 1 FOR UPDATE",
+			wantErr:  true,
+		},
+		{
+			name:     "rejects INTO OUTFILE",
+			rawWhere: "id = 1 INTO OUTFILE '/tmp/x'",
+			wantErr:  true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, gotSQL, gotArgs, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+				Database: "app",
+				Table:    "users",
+				Filters:  tc.filters,
+				RawWhere: tc.rawWhere,
+			})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for rawWhere %q, got SQL %q", tc.rawWhere, gotSQL)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if gotSQL != tc.wantSQL {
+				t.Errorf("dataSQL = %q, want %q", gotSQL, tc.wantSQL)
+			}
+			if !(len(gotArgs) == 0 && len(tc.wantArgs) == 0) && !reflect.DeepEqual(gotArgs, tc.wantArgs) {
 				t.Errorf("args = %#v, want %#v", gotArgs, tc.wantArgs)
 			}
 		})

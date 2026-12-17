@@ -155,6 +155,8 @@ import {
                       @let active = authService.connected() && connectionStore.activeConnectionId() === conn.id;
                       <div
                         (click)="selectSaved(conn)"
+                        (dblclick)="connectSavedOnDoubleClick(conn)"
+                        title="Click to edit · Double-click to connect"
                         [class.border-[var(--accent)]]="selected"
                         [class.bg-[var(--bg-panel)]]="selected"
                         [class.ring-1]="selected"
@@ -185,7 +187,10 @@ import {
                           </div>
                         </div>
 
-                        <div class="flex shrink-0 items-center gap-0.5">
+                        <div
+                          (dblclick)="$event.stopPropagation()"
+                          class="flex shrink-0 items-center gap-0.5"
+                        >
                           <button
                             type="button"
                             (click)="duplicateConnection($event, conn)"
@@ -223,6 +228,8 @@ import {
                       <button
                         type="button"
                         (click)="selectPreset(srv)"
+                        (dblclick)="connectPresetOnDoubleClick(srv)"
+                        title="Click to select · Double-click to connect"
                         [class.border-[var(--accent)]]="selected"
                         [class.bg-[var(--bg-panel)]]="selected"
                         [class.ring-1]="selected"
@@ -801,7 +808,7 @@ import {
                   <button
                     type="button"
                     (click)="saveOnly()"
-                    [disabled]="testing() || connecting()"
+                    [disabled]="testing() || connecting() || !hasUnsavedChanges()"
                     class="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-50"
                   >
                     <svg lucideSave [size]="13"></svg>
@@ -816,7 +823,7 @@ import {
                 >
                   <svg lucidePlug [size]="13"></svg>
                   <span>
-                    {{ connecting() ? 'Connecting...' : mode() === 'preset' ? 'Connect' : 'Save & Connect' }}
+                    {{ connecting() ? 'Connecting...' : hasUnsavedChanges() ? 'Save & Connect' : 'Connect' }}
                   </span>
                 </button>
               </div>
@@ -847,6 +854,7 @@ export class ConnectionManagerDialogComponent {
 
   private userRequestedNew = false;
   private pressedOutsideDialog = false;
+  private savedFormSnapshot = '';
 
   readonly isLocalMode = computed(() => this.configService.config()?.mode === 'local');
   readonly savedConn = computed(() => {
@@ -1047,6 +1055,59 @@ export class ConnectionManagerDialogComponent {
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   }
 
+  private serializeFormState(): string {
+    const keychainReady = this.connectionStore.keychainAvailable();
+    const rememberPwd = keychainReady && this.form.rememberPassword;
+    const rememberSshSecret =
+      this.form.sshEnabled &&
+      keychainReady &&
+      this.form.sshRememberSecret &&
+      (this.form.sshAuthMethod === 'password' || this.form.sshAuthMethod === 'key_file');
+    const sshSecret = rememberSshSecret
+      ? this.form.sshAuthMethod === 'password'
+        ? this.form.sshPassword
+        : this.form.sshPassphrase
+      : '';
+
+    return JSON.stringify({
+      name: this.form.name.trim(),
+      color: this.form.color,
+      engine: this.form.engine,
+      transport: this.form.transport,
+      host: this.form.transport === 'tcp' ? this.form.host.trim() : '',
+      port: this.form.transport === 'tcp' ? Number(this.form.port) || 0 : 0,
+      socket: this.form.transport === 'socket' ? this.form.socket.trim() : '',
+      username: this.form.username.trim(),
+      rememberPassword: rememberPwd,
+      password: rememberPwd ? this.form.password : '',
+      database: this.form.database.trim(),
+      tls: this.form.tls,
+      readOnly: this.form.readOnly,
+      sshEnabled: this.form.sshEnabled,
+      sshHost: this.form.sshEnabled ? this.form.sshHost.trim() : '',
+      sshPort: this.form.sshEnabled ? Number(this.form.sshPort) || 0 : 0,
+      sshUser: this.form.sshEnabled ? this.form.sshUser.trim() : '',
+      sshAuthMethod: this.form.sshEnabled ? this.form.sshAuthMethod : '',
+      sshPrivateKeyPath:
+        this.form.sshEnabled && this.form.sshAuthMethod === 'key_file'
+          ? this.form.sshPrivateKeyPath.trim()
+          : '',
+      sshRememberSecret: rememberSshSecret,
+      sshSecret,
+      sshFingerprint: this.form.sshEnabled ? this.form.sshFingerprint.trim() : '',
+    });
+  }
+
+  hasUnsavedChanges(): boolean {
+    if (this.mode() === 'preset') {
+      return false;
+    }
+    if (this.editingId() === null) {
+      return true;
+    }
+    return this.serializeFormState() !== this.savedFormSnapshot;
+  }
+
   startNewConnection(manual = true): void {
     this.userRequestedNew = manual;
     this.mode.set('saved');
@@ -1054,6 +1115,7 @@ export class ConnectionManagerDialogComponent {
     this.selectedPreset.set(null);
     this.editingId.set(null);
     this.form = this.emptyForm();
+    this.savedFormSnapshot = '';
     this.statusNotice.set(null);
   }
 
@@ -1093,6 +1155,7 @@ export class ConnectionManagerDialogComponent {
         conn.ssh?.rememberSecret === true && this.connectionStore.keychainAvailable(),
       sshFingerprint: conn.ssh?.hostKeyFingerprint ?? '',
     };
+    this.savedFormSnapshot = this.serializeFormState();
   }
 
   selectPreset(srv: ServerPreset): void {
@@ -1123,6 +1186,23 @@ export class ConnectionManagerDialogComponent {
       sshPrivateKeyPath: srv.ssh?.privateKeyPath ?? '',
       sshFingerprint: srv.ssh?.hostKeyFingerprint ?? '',
     };
+    this.savedFormSnapshot = '';
+  }
+
+  connectSavedOnDoubleClick(conn: SavedConnection): void {
+    if (this.connecting() || this.testing()) {
+      return;
+    }
+    this.selectSaved(conn);
+    void this.saveAndConnect();
+  }
+
+  connectPresetOnDoubleClick(srv: ServerPreset): void {
+    if (this.connecting() || this.testing()) {
+      return;
+    }
+    this.selectPreset(srv);
+    void this.saveAndConnect();
   }
 
   async duplicateConnection(event: MouseEvent, conn: SavedConnection): Promise<void> {
@@ -1278,6 +1358,7 @@ export class ConnectionManagerDialogComponent {
         this.form.sshPassword = '';
         this.form.sshPassphrase = '';
       }
+      this.savedFormSnapshot = this.serializeFormState();
       this.statusNotice.set({ ok: true, message: `Saved connection "${saved.name}".` });
       return saved;
     } catch (err: unknown) {
@@ -1346,8 +1427,9 @@ export class ConnectionManagerDialogComponent {
     this.connecting.set(true);
     this.statusNotice.set(null);
 
-    let savedProfile: SavedConnection | undefined;
-    if (this.mode() === 'saved') {
+    let savedProfile: SavedConnection | undefined =
+      this.mode() === 'saved' ? this.savedConn() : undefined;
+    if (this.mode() === 'saved' && this.hasUnsavedChanges()) {
       try {
         savedProfile = await this.connectionStore.save(this.buildSaveInput());
         this.editingId.set(savedProfile.id);
@@ -1359,6 +1441,7 @@ export class ConnectionManagerDialogComponent {
           this.form.sshPassword = '';
           this.form.sshPassphrase = '';
         }
+        this.savedFormSnapshot = this.serializeFormState();
       } catch (err: unknown) {
         this.statusNotice.set({
           ok: false,

@@ -8,6 +8,7 @@ import {
   Component,
   ElementRef,
   computed,
+  effect,
   input,
   output,
   signal,
@@ -18,7 +19,7 @@ import {
   LucideArrowLeft,
   LucideCheck,
   LucideChevronDown,
-  LucideListFilter,
+  LucideCode,
   LucidePlus,
   LucideSearch,
   LucideX,
@@ -128,10 +129,10 @@ const FILTER_OPERATORS: FilterOperatorDef[] = [
 ];
 
 const DROPDOWN_POSITIONS: ConnectedPosition[] = [
-  { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 4 },
   { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 4 },
-  { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -4 },
+  { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 4 },
   { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
+  { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -4 },
 ];
 
 @Component({
@@ -141,7 +142,7 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
     FormsModule,
     CdkOverlayOrigin,
     CdkConnectedOverlay,
-    LucideListFilter,
+    LucideCode,
     LucidePlus,
     LucideX,
     LucideCheck,
@@ -150,9 +151,15 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
     LucideChevronDown,
   ],
   template: `
-    <div class="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-xs">
-      <!-- Active Linear-style Segmented Filter Chips -->
-      @for (filter of filters(); track $index; let chipIdx = $index) {
+    <span cdkOverlayOrigin #fallbackOrigin="cdkOverlayOrigin" class="sr-only"></span>
+
+    @if (hasVisibleRow()) {
+      <div
+        data-testid="table-filter-row"
+        class="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-xs"
+      >
+        <!-- Active Linear-style Segmented Filter Chips -->
+        @for (filter of filters(); track $index; let chipIdx = $index) {
         @let vals = getValues(filter);
         @let comb = getCombiner(filter);
         @let unary = isUnary(filter.operator);
@@ -371,77 +378,125 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
         </div>
       }
 
-      <!-- Linear "+ Filter" Trigger Button -->
-      <button
-        type="button"
-        cdkOverlayOrigin
-        #addOrigin="cdkOverlayOrigin"
-        (click)="toggleAddPopover()"
-        [attr.aria-expanded]="addPopoverOpen()"
-        class="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
-      >
-        <svg lucideListFilter [size]="13"></svg>
-        <span>{{ filters().length === 0 ? 'Filter' : 'Add filter' }}</span>
-      </button>
+        <!-- Inline Raw SQL WHERE Editor -->
+        @if (rawWhereOpen() || rawWhere().trim().length > 0) {
+          <div
+            data-testid="raw-where-editor"
+            class="flex min-w-64 flex-1 items-center gap-1.5 rounded-md border bg-[var(--bg-panel)] px-2 py-1 text-xs shadow-xs"
+            [class.border-[var(--accent)]]="rawWhere().trim().length > 0"
+            [class.border-[var(--border-strong)]]="rawWhere().trim().length === 0"
+          >
+            <span class="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[var(--accent)]">
+              WHERE
+            </span>
+            <input
+              #rawWhereInput
+              data-testid="raw-where-input"
+              [ngModel]="rawWhereDraft()"
+              (ngModelChange)="rawWhereDraft.set($event)"
+              (keydown.enter)="applyRawWhere()"
+              (keydown.escape)="onRawWhereEscape()"
+              name="rawWhereInput"
+              type="text"
+              placeholder="e.g. id > 5 or id < 100"
+              aria-label="Raw SQL WHERE clause"
+              class="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+            />
+            <button
+              type="button"
+              data-testid="raw-where-apply"
+              (click)="applyRawWhere()"
+              [disabled]="rawWhereDraft().trim() === rawWhere().trim() && rawWhereDraft().trim() !== ''"
+              class="inline-flex h-5 shrink-0 items-center rounded bg-[var(--accent)] px-2 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40 dark:text-slate-950"
+            >
+              Apply
+            </button>
+            <button
+              type="button"
+              (click)="clearRawWhere()"
+              title="Clear SQL WHERE filter"
+              aria-label="Clear SQL WHERE filter"
+              class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+            >
+              <svg lucideX [size]="12"></svg>
+            </button>
+          </div>
+        }
 
-      @if (filters().length > 0) {
-        <button
-          type="button"
-          (click)="clearAll()"
-          class="ml-0.5 rounded px-1.5 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-        >
-          Clear
-        </button>
-      }
+        @if (filters().length > 0 || rawWhere().trim().length > 0) {
+          <button
+            type="button"
+            (click)="clearAll()"
+            class="ml-0.5 rounded px-1.5 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          >
+            Clear all
+          </button>
+        }
+      </div>
+    }
 
-      <!-- Linear 2-Step Add Filter Popover -->
-      <ng-template
-        cdkConnectedOverlay
-        [cdkConnectedOverlayOrigin]="addOrigin"
-        [cdkConnectedOverlayOpen]="addPopoverOpen()"
-        [cdkConnectedOverlayHasBackdrop]="true"
-        cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
-        [cdkConnectedOverlayPositions]="positions"
-        (backdropClick)="closeAddPopover()"
-        (detach)="addPopoverOpen.set(false)"
-      >
-        <div class="w-76 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs text-[var(--text-primary)] shadow-xl">
-          @if (addStep() === 'column') {
-            <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
-              <svg lucideSearch [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
-              <input
-                #colSearchInput
-                [ngModel]="columnQuery()"
-                (ngModelChange)="onColumnQueryChange($event)"
-                (keydown)="onColumnSearchKeydown($event)"
-                name="filterColumnQuery"
-                type="search"
-                placeholder="Filter by column..."
-                aria-label="Search column to filter"
-                class="w-full bg-transparent text-xs outline-none placeholder:text-[var(--text-muted)]"
-              />
-            </div>
+    <!-- Linear 2-Step Add Filter Popover (anchored to Breadcrumb Trigger or fallback) -->
+    <ng-template
+      cdkConnectedOverlay
+      [cdkConnectedOverlayOrigin]="triggerOrigin() ?? fallbackOrigin"
+      [cdkConnectedOverlayOpen]="addPopoverOpen()"
+      [cdkConnectedOverlayHasBackdrop]="true"
+      cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+      [cdkConnectedOverlayPositions]="positions"
+      (backdropClick)="closeAddPopover()"
+      (detach)="addPopoverOpen.set(false)"
+    >
+      <div class="w-76 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs text-[var(--text-primary)] shadow-xl">
+        @if (addStep() === 'column') {
+          <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
+            <svg lucideSearch [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+            <input
+              #colSearchInput
+              [ngModel]="columnQuery()"
+              (ngModelChange)="onColumnQueryChange($event)"
+              (keydown)="onColumnSearchKeydown($event)"
+              name="filterColumnQuery"
+              type="search"
+              placeholder="Filter by column..."
+              aria-label="Search column to filter"
+              class="w-full bg-transparent text-xs outline-none placeholder:text-[var(--text-muted)]"
+            />
+          </div>
 
-            <div class="max-h-60 overflow-y-auto p-1">
-              @for (col of filteredColumns(); track col.name; let i = $index) {
-                <button
-                  type="button"
-                  (click)="selectColumnForAdd(col.name)"
-                  [class.bg-[var(--bg-elevated)]]="highlightedColIdx() === i"
-                  class="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
-                >
-                  <span class="truncate font-mono font-medium">{{ col.name }}</span>
-                  <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                    {{ col.type }}
-                  </span>
-                </button>
-              } @empty {
-                <div class="px-2.5 py-3 text-center text-[var(--text-muted)]">
-                  No matching columns.
-                </div>
-              }
-            </div>
-          } @else {
+          <div class="max-h-60 overflow-y-auto p-1">
+            @for (col of filteredColumns(); track col.name; let i = $index) {
+              <button
+                type="button"
+                (click)="selectColumnForAdd(col.name)"
+                [class.bg-[var(--bg-elevated)]]="highlightedColIdx() === i"
+                class="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+              >
+                <span class="truncate font-mono font-medium">{{ col.name }}</span>
+                <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                  {{ col.type }}
+                </span>
+              </button>
+            } @empty {
+              <div class="px-2.5 py-3 text-center text-[var(--text-muted)]">
+                No matching columns.
+              </div>
+            }
+          </div>
+
+          <div class="border-t border-[var(--border-subtle)] p-1">
+            <button
+              type="button"
+              (click)="switchToRawWhereFromPopover()"
+              class="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left font-medium text-[var(--accent)] hover:bg-[var(--bg-elevated)]"
+            >
+              <span class="inline-flex items-center gap-1.5">
+                <svg lucideCode [size]="13"></svg>
+                <span>Raw SQL WHERE clause...</span>
+              </span>
+              <span class="font-mono text-[10px] text-[var(--text-muted)]">SQL</span>
+            </button>
+          </div>
+        } @else {
             <!-- Step 2: Operator, Combiner (OR/AND), Multi-Values -->
             <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
               <div class="flex min-w-0 items-center gap-1.5">
@@ -600,23 +655,42 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
           }
         </div>
       </ng-template>
-    </div>
   `,
 })
 export class TableFilterBarComponent {
   readonly columns = input.required<ColumnInfo[]>();
   readonly filters = input.required<RowFilter[]>();
+  readonly rawWhere = input<string>('');
   readonly pageColumns = input<ResultColumn[]>([]);
   readonly pageRows = input<unknown[][]>([]);
+  readonly triggerOrigin = input<CdkOverlayOrigin | undefined>(undefined);
 
   readonly filtersChange = output<RowFilter[]>();
+  readonly rawWhereChange = output<string>();
 
   private readonly colSearchInputRef = viewChild<ElementRef<HTMLInputElement>>('colSearchInput');
   private readonly addValueInputRef = viewChild<ElementRef<HTMLInputElement>>('addValueInput');
   private readonly chipValueInputRef = viewChild<ElementRef<HTMLInputElement>>('chipValueInput');
+  private readonly rawWhereInputRef = viewChild<ElementRef<HTMLInputElement>>('rawWhereInput');
 
   readonly operatorCatalog = FILTER_OPERATORS;
   readonly positions = DROPDOWN_POSITIONS;
+
+  // Raw SQL WHERE bar state
+  readonly rawWhereOpen = signal(false);
+  readonly rawWhereDraft = signal('');
+  readonly hasVisibleRow = computed(
+    () =>
+      this.filters().length > 0 ||
+      this.rawWhereOpen() ||
+      this.rawWhere().trim().length > 0
+  );
+
+  constructor() {
+    effect(() => {
+      this.rawWhereDraft.set(this.rawWhere());
+    });
+  }
 
   // Add-filter popover state
   readonly addPopoverOpen = signal(false);
@@ -747,6 +821,59 @@ export class TableFilterBarComponent {
 
   closeAddPopover(): void {
     this.addPopoverOpen.set(false);
+  }
+
+  openRawWhere(): void {
+    this.closeAllPopovers();
+    this.rawWhereOpen.set(true);
+    setTimeout(() => this.rawWhereInputRef()?.nativeElement.focus(), 0);
+  }
+
+  toggleRawWhere(): void {
+    if (this.rawWhereOpen() && this.rawWhere().trim() === '' && this.rawWhereDraft().trim() === '') {
+      this.rawWhereOpen.set(false);
+      return;
+    }
+    this.openRawWhere();
+  }
+
+  switchToRawWhereFromPopover(): void {
+    this.closeAddPopover();
+    this.openRawWhere();
+  }
+
+  applyRawWhere(): void {
+    const trimmed = this.rawWhereDraft().trim();
+    this.rawWhereDraft.set(trimmed);
+    if (!trimmed) {
+      this.clearRawWhere();
+      return;
+    }
+    this.rawWhereOpen.set(true);
+    this.rawWhereChange.emit(trimmed);
+  }
+
+  clearRawWhere(): void {
+    const hadActive = this.rawWhere().trim() !== '';
+    this.rawWhereDraft.set('');
+    this.rawWhereOpen.set(false);
+    if (hadActive) {
+      this.rawWhereChange.emit('');
+    }
+  }
+
+  onRawWhereEscape(): void {
+    if (this.rawWhere().trim() === '' && this.rawWhereDraft().trim() === '') {
+      this.rawWhereOpen.set(false);
+    } else {
+      this.rawWhereDraft.set(this.rawWhere());
+    }
+  }
+
+  resetUiState(): void {
+    this.closeAllPopovers();
+    this.rawWhereOpen.set(false);
+    this.rawWhereDraft.set('');
   }
 
   onColumnQueryChange(val: string): void {
@@ -1083,7 +1210,10 @@ export class TableFilterBarComponent {
 
   clearAll(): void {
     this.closeAllPopovers();
-    this.filtersChange.emit([]);
+    if (this.filters().length > 0) {
+      this.filtersChange.emit([]);
+    }
+    this.clearRawWhere();
   }
 
   private updateFilterAt(index: number, updated: RowFilter): void {

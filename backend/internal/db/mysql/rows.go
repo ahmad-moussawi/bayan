@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"woodb/internal/db"
@@ -74,12 +75,116 @@ func buildSinglePredicate(quotedCol, op, value string) (string, any) {
 	}
 }
 
-func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter) (string, []any, error) {
-	if len(filters) == 0 {
+func isRawWhereIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func validateRawWhere(raw string) (string, error) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return "", nil
+	}
+	if len(cleaned) >= 5 && strings.EqualFold(cleaned[:5], "WHERE") &&
+		(len(cleaned) == 5 || unicode.IsSpace(rune(cleaned[5]))) {
+		cleaned = strings.TrimSpace(cleaned[5:])
+		if cleaned == "" {
+			return "", fmt.Errorf("%w: WHERE clause is incomplete", db.ErrInvalidInput)
+		}
+	}
+
+	var quote byte
+	depth := 0
+	n := len(cleaned)
+	for i := 0; i < n; {
+		ch := cleaned[i]
+		if quote != 0 {
+			if quote != '`' && ch == '\\' && i+1 < n {
+				i += 2
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+
+		switch ch {
+		case '\'', '"', '`':
+			quote = ch
+			i++
+			continue
+		case '(':
+			depth++
+			i++
+			continue
+		case ')':
+			depth--
+			if depth < 0 {
+				return "", fmt.Errorf("%w: unbalanced parentheses in WHERE clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		case ';':
+			return "", fmt.Errorf("%w: semicolons are not allowed in WHERE clause", db.ErrInvalidInput)
+		case '#':
+			return "", fmt.Errorf("%w: comments are not allowed in WHERE clause", db.ErrInvalidInput)
+		case '-':
+			if i+1 < n && cleaned[i+1] == '-' && (i+2 == n || unicode.IsSpace(rune(cleaned[i+2]))) {
+				return "", fmt.Errorf("%w: comments are not allowed in WHERE clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		case '/':
+			if i+1 < n && cleaned[i+1] == '*' {
+				return "", fmt.Errorf("%w: block comments are not allowed in WHERE clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		}
+
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
+			qualified := i > 0 && cleaned[i-1] == '.'
+			start := i
+			for i < n && isRawWhereIdentChar(cleaned[i]) {
+				i++
+			}
+			if !qualified {
+				word := strings.ToUpper(cleaned[start:i])
+				switch word {
+				case "INTO", "OUTFILE", "DUMPFILE":
+					return "", fmt.Errorf("%w: %s is not allowed in WHERE clause", db.ErrInvalidInput, word)
+				case "UNION", "ORDER", "GROUP", "HAVING", "LIMIT", "FOR", "LOCK":
+					if depth == 0 {
+						return "", fmt.Errorf("%w: top-level %s clause is not allowed in WHERE clause", db.ErrInvalidInput, word)
+					}
+				}
+			}
+			continue
+		}
+
+		i++
+	}
+
+	if quote != 0 {
+		return "", fmt.Errorf("%w: unclosed quote in WHERE clause", db.ErrInvalidInput)
+	}
+	if depth != 0 {
+		return "", fmt.Errorf("%w: unbalanced parentheses in WHERE clause", db.ErrInvalidInput)
+	}
+	return cleaned, nil
+}
+
+func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter, rawWhere string) (string, []any, error) {
+	cleanedRaw, err := validateRawWhere(rawWhere)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(filters) == 0 && cleanedRaw == "" {
 		return "", nil, nil
 	}
 	validCols := schemaColumnSet(schema)
-	parts := make([]string, 0, len(filters))
+	parts := make([]string, 0, len(filters)+1)
 	args := make([]any, 0, len(filters))
 
 	for _, f := range filters {
@@ -144,6 +249,9 @@ func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter) (string, [
 		}
 		parts = append(parts, "("+strings.Join(subParts, " "+combiner+" ")+")")
 	}
+	if cleanedRaw != "" {
+		parts = append(parts, "("+cleanedRaw+")")
+	}
 	return " WHERE " + strings.Join(parts, " AND "), args, nil
 }
 
@@ -163,7 +271,7 @@ func normalizePagination(page, pageSize int) (int, int) {
 func buildSelectRowsSQL(schema *db.TableSchema, req db.RowQueryRequest) (countSQL string, dataSQL string, args []any, page int, pageSize int, err error) {
 	page, pageSize = normalizePagination(req.Page, req.PageSize)
 
-	whereSQL, whereArgs, err := buildWhereClause(schema, req.Filters)
+	whereSQL, whereArgs, err := buildWhereClause(schema, req.Filters, req.RawWhere)
 	if err != nil {
 		return "", "", nil, 0, 0, err
 	}

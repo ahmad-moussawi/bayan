@@ -56,6 +56,7 @@ func handleQueryRows() http.HandlerFunc {
 			SortColumn: q.Get("sort"),
 			SortDir:    q.Get("dir"),
 			Filters:    filters,
+			RawWhere:   strings.TrimSpace(q.Get("rawWhere")),
 		})
 		if err != nil {
 			writeDBError(w, err)

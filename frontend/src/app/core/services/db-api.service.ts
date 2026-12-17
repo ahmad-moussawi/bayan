@@ -16,6 +16,7 @@ import {
   ExecuteQueryResponse,
   ExplainResult,
   ExportOptions,
+  ExportProgressEvent,
   ImportProgressEvent,
   PrivilegeChangeRequest,
   ProcessInfo,
@@ -174,6 +175,7 @@ export class DbApiService {
       sortColumn?: string;
       sortDir?: 'asc' | 'desc' | '';
       filters?: RowFilter[];
+      rawWhere?: string;
     }
   ): Promise<RowPage> {
     let params = new HttpParams()
@@ -188,6 +190,9 @@ export class DbApiService {
     }
     if (opts.filters && opts.filters.length > 0) {
       params = params.set('filters', JSON.stringify(opts.filters));
+    }
+    if (opts.rawWhere && opts.rawWhere.trim() !== '') {
+      params = params.set('rawWhere', opts.rawWhere.trim());
     }
 
     return firstValueFrom(
@@ -407,7 +412,38 @@ export class DbApiService {
     if (opts.includeAutoInc !== undefined) {
       params.set('includeAutoInc', String(opts.includeAutoInc));
     }
+    if (opts.exportId) {
+      params.set('exportId', opts.exportId);
+    }
     return `/api/v1/transfer/export?${params.toString()}`;
+  }
+
+  async exportProgressStream(
+    exportId: string,
+    onEvent: (ev: ExportProgressEvent) => void,
+    signal?: AbortSignal,
+    sessionId?: string | null
+  ): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (sessionId) {
+      headers['X-WooDB-Session-ID'] = sessionId;
+    }
+    const response = await fetch(`/api/v1/transfer/export/${enc(exportId)}/progress`, {
+      method: 'GET',
+      headers,
+      credentials: 'same-origin',
+      signal,
+    });
+    await this.readSSEStream(response, onEvent, 'Export failed');
+  }
+
+  async cancelExport(exportId: string): Promise<{ cancelled: boolean }> {
+    return firstValueFrom(
+      this.http.post<{ cancelled: boolean }>(
+        `/api/v1/transfer/export/${enc(exportId)}/cancel`,
+        {}
+      )
+    );
   }
 
   async desktopExport(
@@ -419,6 +455,34 @@ export class DbApiService {
         opts
       )
     );
+  }
+
+  async desktopExportStream(
+    opts: ExportOptions,
+    csrfToken: string | null,
+    onEvent: (ev: ExportProgressEvent) => void,
+    signal?: AbortSignal,
+    sessionId?: string | null
+  ): Promise<void> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    };
+    if (csrfToken) {
+      headers['X-WooDB-CSRF'] = csrfToken;
+    }
+    if (sessionId) {
+      headers['X-WooDB-Session-ID'] = sessionId;
+    }
+
+    const response = await fetch('/api/v1/desktop/export', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ...opts, stream: true }),
+      credentials: 'same-origin',
+      signal,
+    });
+    await this.readSSEStream(response, onEvent, 'Export failed');
   }
 
   async desktopPickImportFile(): Promise<{
@@ -469,7 +533,7 @@ export class DbApiService {
       credentials: 'same-origin',
       signal,
     });
-    await this.readSSEStream(response, onEvent);
+    await this.readSSEStream(response, onEvent, 'Import failed');
   }
 
   async importStream(
@@ -494,15 +558,16 @@ export class DbApiService {
       credentials: 'same-origin',
       signal,
     });
-    await this.readSSEStream(response, onEvent);
+    await this.readSSEStream(response, onEvent, 'Import failed');
   }
 
-  private async readSSEStream(
+  private async readSSEStream<T>(
     response: Response,
-    onEvent: (ev: ImportProgressEvent) => void
+    onEvent: (ev: T) => void,
+    errorPrefix = 'Transfer failed'
   ): Promise<void> {
     if (!response.ok) {
-      let msg = `Import failed (HTTP ${response.status})`;
+      let msg = `${errorPrefix} (HTTP ${response.status})`;
       try {
         const body = (await response.json()) as { message?: string };
         if (body?.message) {
@@ -561,9 +626,9 @@ export class DbApiService {
     );
   }
 
-  private dispatchSSEFrame(
+  private dispatchSSEFrame<T>(
     frame: string,
-    onEvent: (ev: ImportProgressEvent) => void
+    onEvent: (ev: T) => void
   ): void {
     let dataLine = '';
     for (const line of frame.split('\n')) {
@@ -575,7 +640,7 @@ export class DbApiService {
       return;
     }
     try {
-      const parsed = JSON.parse(dataLine) as ImportProgressEvent;
+      const parsed = JSON.parse(dataLine) as T;
       onEvent(parsed);
     } catch {
       // Ignore malformed SSE payload

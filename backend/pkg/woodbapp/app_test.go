@@ -232,6 +232,19 @@ func TestDesktopSessionBridgeAndNativeTransfer(t *testing.T) {
 		t.Fatalf("saved file content unexpected: %q err=%v", string(exportedBytes), err)
 	}
 
+	// Streaming desktop export (Accept: text/event-stream) emits SSE complete event with savedPath.
+	streamExpReq := httptest.NewRequest(http.MethodPost, "/api/v1/desktop/export",
+		bytes.NewBufferString(`{"database":"app","format":"sql","exportId":"exp-desk-1","stream":true}`))
+	streamExpReq.Host = "wails.localhost"
+	streamExpReq.Header.Set("Origin", "wails://wails.localhost")
+	streamExpReq.Header.Set("Accept", "text/event-stream")
+	streamExpReq.Header.Set("X-WooDB-CSRF", loginPayload.CSRFToken)
+	streamExpRec := httptest.NewRecorder()
+	handler.ServeHTTP(streamExpRec, streamExpReq)
+	if streamExpRec.Code != http.StatusOK || !strings.Contains(streamExpRec.Body.String(), "event: complete") || !strings.Contains(streamExpRec.Body.String(), saveTarget) {
+		t.Fatalf("streaming desktop export = %d body=%s", streamExpRec.Code, streamExpRec.Body.String())
+	}
+
 	// Desktop file picker returns token and size without sending multipart bytes.
 	pickReq := httptest.NewRequest(http.MethodPost, "/api/v1/desktop/pick-import-file", bytes.NewBufferString(`{}`))
 	pickReq.Host = "wails.localhost"

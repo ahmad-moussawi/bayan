@@ -11,11 +11,12 @@ import {
   untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ExportOptions, ImportProgressEvent } from '../../core/models/database.model';
+import { ExportOptions, ExportProgressEvent, ImportProgressEvent } from '../../core/models/database.model';
 import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
+import { formatBytes, formatDuration } from '../../shared/format.utils';
 
 @Component({
   selector: 'app-transfer-tab',
@@ -276,6 +277,55 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
               }
             }
 
+            @if (exportProgress(); as ep) {
+              <div
+                data-testid="export-progress"
+                class="space-y-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span class="font-medium capitalize">
+                      {{ ep.phase === 'running' ? 'Exporting' : ep.phase }}
+                    </span>
+                    @if (ep.currentTable) {
+                      <span class="truncate font-mono text-[11px] text-[var(--text-primary)]">
+                        {{ ep.currentTable }}
+                      </span>
+                    }
+                    @if (ep.totalTables > 0) {
+                      <span class="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+                        ({{ ep.tablesDone }}/{{ ep.totalTables }} {{ ep.totalTables === 1 ? 'table' : 'tables' }})
+                      </span>
+                    }
+                  </div>
+                  <span class="font-mono text-[11px] text-[var(--text-muted)]">
+                    @if (exportPercent() > 0 || ep.phase === 'done') {
+                      {{ exportPercent() }}% •
+                    }
+                    {{ ep.rowsExported.toLocaleString() }} rows •
+                    {{ formatBytes(ep.bytesWritten) }}
+                    @if (exportElapsedMs() >= 500 && ep.bytesWritten > 0) {
+                      • {{ formatBytes((ep.bytesWritten / exportElapsedMs()) * 1000) }}/s
+                    }
+                    • {{ formatDuration(exportElapsedMs()) }}
+                  </span>
+                </div>
+                <div class="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                  @if (ep.phase === 'running' && exportPercent() === 0) {
+                    <div class="h-full w-1/3 animate-pulse rounded-full bg-[var(--accent)]/80"></div>
+                  } @else {
+                    <div
+                      class="h-full transition-all"
+                      [class.bg-[var(--accent)]]="ep.phase !== 'error' && ep.phase !== 'cancelled'"
+                      [class.bg-amber-500]="ep.phase === 'cancelled'"
+                      [class.bg-red-500]="ep.phase === 'error'"
+                      [style.width.%]="exportPercent()"
+                    ></div>
+                  }
+                </div>
+              </div>
+            }
+
             @if (exportMessage(); as msg) {
               <div class="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-700 dark:text-emerald-300">
                 {{ msg }}
@@ -287,7 +337,16 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
               </div>
             }
 
-            <div class="flex justify-end">
+            <div class="flex justify-end gap-2">
+              @if (exporting()) {
+                <button
+                  type="button"
+                  (click)="abortExport()"
+                  class="rounded-md bg-red-600 px-4 py-2 font-semibold text-white hover:bg-red-700"
+                >
+                  Abort
+                </button>
+              }
               <button
                 type="button"
                 (click)="downloadExport()"
@@ -376,7 +435,7 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
                   <div class="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 text-xs">
                     <span class="min-w-0 flex-1 truncate font-mono text-[var(--text-muted)]">
                       @if (pickedDesktopFile(); as picked) {
-                        <strong class="text-[var(--text-primary)]">{{ picked.name }}</strong> ({{ picked.size }} bytes)
+                        <strong class="text-[var(--text-primary)]">{{ picked.name }}</strong> ({{ formatBytes(picked.size) }})
                       } @else {
                         No file selected
                       }
@@ -400,11 +459,25 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
               </div>
 
               @if (importProgress(); as p) {
-                <div class="space-y-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
-                  <div class="flex items-center justify-between">
+                <div
+                  data-testid="import-progress"
+                  class="space-y-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="font-medium capitalize">{{ p.phase }}</span>
                     <span class="font-mono text-[11px] text-[var(--text-muted)]">
-                      {{ progressPercent() }}% • {{ p.processed }} {{ importFormat() === 'csv' ? 'rows' : 'statements' }} • {{ p.rowsAffected }} affected
+                      {{ progressPercent() }}% •
+                      @if (p.totalBytes > 0) {
+                        {{ formatBytes(p.bytesRead) }} / {{ formatBytes(p.totalBytes) }} •
+                      } @else if (p.bytesRead > 0) {
+                        {{ formatBytes(p.bytesRead) }} •
+                      }
+                      {{ p.processed.toLocaleString() }} {{ importFormat() === 'csv' ? 'rows' : 'statements' }} •
+                      {{ p.rowsAffected.toLocaleString() }} affected
+                      @if (importElapsedMs() >= 500 && p.bytesRead > 0) {
+                        • {{ formatBytes((p.bytesRead / importElapsedMs()) * 1000) }}/s
+                      }
+                      • {{ formatDuration(importElapsedMs()) }}
                     </span>
                   </div>
                   <div class="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
@@ -484,8 +557,13 @@ export class TransferTabComponent {
   readonly exportFormat = signal<'sql' | 'csv' | 'json'>('sql');
   readonly selectedSqlTables = signal<Set<string>>(new Set());
   readonly exporting = signal(false);
+  readonly activeExportId = signal<string | null>(null);
+  readonly exportProgress = signal<ExportProgressEvent | null>(null);
+  readonly exportElapsedMs = signal(0);
   readonly exportMessage = signal<string | null>(null);
   readonly exportError = signal<string | null>(null);
+  private exportAbortController: AbortController | null = null;
+  private exportElapsedTimer: ReturnType<typeof setInterval> | null = null;
   singleExportTable = '';
   includeStructure = true;
   includeData = true;
@@ -514,8 +592,30 @@ export class TransferTabComponent {
   readonly importPaused = signal(false);
   readonly activeImportId = signal<string | null>(null);
   readonly importProgress = signal<ImportProgressEvent | null>(null);
+  readonly importElapsedMs = signal(0);
   readonly importError = signal<string | null>(null);
   private abortController: AbortController | null = null;
+  private importElapsedTimer: ReturnType<typeof setInterval> | null = null;
+
+  readonly formatBytes = formatBytes;
+  readonly formatDuration = formatDuration;
+
+  readonly exportPercent = computed(() => {
+    const ep = this.exportProgress();
+    if (!ep) {
+      return 0;
+    }
+    if (ep.phase === 'done') {
+      return 100;
+    }
+    if (ep.approxTotalRows > 0 && (this.exportFormat() !== 'sql' || this.includeData)) {
+      return Math.min(99, Math.round((ep.rowsExported / ep.approxTotalRows) * 100));
+    }
+    if (ep.totalTables > 0) {
+      return Math.min(99, Math.round((ep.tablesDone / ep.totalTables) * 100));
+    }
+    return 0;
+  });
 
   readonly progressPercent = computed(() => {
     const p = this.importProgress();
@@ -535,6 +635,9 @@ export class TransferTabComponent {
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
       this.abortController?.abort();
+      this.exportAbortController?.abort();
+      this.stopImportTimer();
+      this.stopExportTimer();
     });
     effect(() => {
       const db = this.initialDatabase() || this.schemaStore.activeDatabase() || '';
@@ -663,38 +766,136 @@ export class TransferTabComponent {
     return opts;
   }
 
+  private startExportTimer(): void {
+    this.stopExportTimer();
+    const start = Date.now();
+    this.exportElapsedMs.set(0);
+    this.exportElapsedTimer = setInterval(() => {
+      this.exportElapsedMs.set(Date.now() - start);
+    }, 250);
+  }
+
+  private stopExportTimer(): void {
+    if (this.exportElapsedTimer !== null) {
+      clearInterval(this.exportElapsedTimer);
+      this.exportElapsedTimer = null;
+    }
+  }
+
+  private startImportTimer(): void {
+    this.stopImportTimer();
+    const start = Date.now();
+    this.importElapsedMs.set(0);
+    this.importElapsedTimer = setInterval(() => {
+      this.importElapsedMs.set(Date.now() - start);
+    }, 250);
+  }
+
+  private stopImportTimer(): void {
+    if (this.importElapsedTimer !== null) {
+      clearInterval(this.importElapsedTimer);
+      this.importElapsedTimer = null;
+    }
+  }
+
   async downloadExport(): Promise<void> {
     if (!this.canDownloadExport() || this.exporting()) {
       return;
     }
 
-    const opts = this.buildCurrentExportOptions();
+    const baseOpts = this.buildCurrentExportOptions();
+    const exportId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `exp-${Date.now()}`;
+    const opts: ExportOptions = { ...baseOpts, exportId };
+
+    this.activeExportId.set(exportId);
+    this.exporting.set(true);
     this.exportMessage.set(null);
     this.exportError.set(null);
+    this.exportProgress.set({
+      exportId,
+      phase: 'running',
+      tablesDone: 0,
+      totalTables: opts.tables?.length ?? 0,
+      rowsExported: 0,
+      approxTotalRows: 0,
+      bytesWritten: 0,
+    });
+    this.startExportTimer();
 
-    if (this.isDesktop()) {
-      this.exporting.set(true);
-      try {
-        const res = await this.api.desktopExport(opts);
-        if (!res.cancelled && res.savedPath) {
-          this.exportMessage.set(`Saved export to ${res.savedPath}`);
+    this.exportAbortController = new AbortController();
+    const onEvent = (ev: ExportProgressEvent) => {
+      this.exportProgress.set(ev);
+      if (ev.phase === 'done') {
+        if (ev.savedPath) {
+          this.exportMessage.set(`Saved export to ${ev.savedPath}`);
+        } else {
+          this.exportMessage.set(
+            `Export finished (${ev.rowsExported.toLocaleString()} rows, ${formatBytes(ev.bytesWritten)})`
+          );
         }
-      } catch (err: unknown) {
-        this.exportError.set(extractApiError(err, 'Export failed'));
-      } finally {
-        this.exporting.set(false);
+      } else if (ev.phase === 'cancelled') {
+        // Clear progress card quietly if dismissed before any tables/rows ran (e.g. desktop Save dialog cancelled).
+        if (!ev.currentTable && ev.rowsExported === 0 && ev.bytesWritten === 0) {
+          this.exportProgress.set(null);
+        } else {
+          this.exportError.set('Export cancelled');
+        }
+      } else if (ev.phase === 'error' && ev.error) {
+        this.exportError.set(ev.error);
       }
-      return;
+    };
+
+    try {
+      if (this.isDesktop()) {
+        await this.api.desktopExportStream(
+          opts,
+          this.auth.csrfToken(),
+          onEvent,
+          this.exportAbortController.signal,
+          this.auth.session()?.id ?? null
+        );
+      } else {
+        const progressPromise = this.api.exportProgressStream(
+          exportId,
+          onEvent,
+          this.exportAbortController.signal,
+          this.auth.session()?.id ?? null
+        );
+        const url = this.api.buildExportUrl(opts);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = '';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        await progressPromise;
+      }
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        this.exportProgress.update((curr) =>
+          curr ? { ...curr, phase: 'cancelled' } : null
+        );
+        this.exportError.set('Export aborted by user');
+      } else {
+        this.exportError.set(extractApiError(err, 'Export failed'));
+      }
+    } finally {
+      this.stopExportTimer();
+      this.exporting.set(false);
+      this.activeExportId.set(null);
+      this.exportAbortController = null;
     }
+  }
 
-    const url = this.api.buildExportUrl(opts);
-
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = '';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+  abortExport(): void {
+    const id = this.activeExportId();
+    if (id) {
+      void this.api.cancelExport(id).catch(() => undefined);
+    }
+    this.exportAbortController?.abort();
   }
 
   onFileSelected(event: Event): void {
@@ -760,6 +961,7 @@ export class TransferTabComponent {
       bytesRead: 0,
       totalBytes,
     });
+    this.startImportTimer();
 
     this.abortController = new AbortController();
     const onEvent = (ev: ImportProgressEvent) => {
@@ -821,6 +1023,7 @@ export class TransferTabComponent {
         );
       }
     } finally {
+      this.stopImportTimer();
       this.importing.set(false);
       this.importPaused.set(false);
       this.activeImportId.set(null);

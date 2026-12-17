@@ -28,6 +28,12 @@
   --scrollbar-track-dark: #0b1120;
   --scrollbar-thumb-light: #b6c3d4;
   --scrollbar-thumb-dark: #334566;
+  --chrome-strip-bg-light: #dde5f0;
+  --chrome-strip-bg-dark: #090e1a;
+  --chrome-tab-bg-light: #e8eef6;
+  --chrome-tab-bg-dark: #0d1424;
+  --chrome-tab-hover-bg-light: #f4f7fb;
+  --chrome-tab-hover-bg-dark: #141e33;
 
   /* Light defaults */
   --bg-app: var(--bg-app-light);
@@ -41,6 +47,9 @@
   --accent: var(--accent-light);
   --scrollbar-track: var(--scrollbar-track-light);
   --scrollbar-thumb: var(--scrollbar-thumb-light);
+  --chrome-strip-bg: var(--chrome-strip-bg-light);
+  --chrome-tab-inactive-bg: var(--chrome-tab-bg-light);
+  --chrome-tab-hover-bg: var(--chrome-tab-hover-bg-light);
 
   --shadow-xs: 0 1px 2px 0 rgb(15 23 42 / 0.08);
   --shadow-sm: 0 2px 5px -1px rgb(15 23 42 / 0.1), 0 1px 2px -1px rgb(15 23 42 / 0.06);
@@ -64,6 +73,9 @@
     --accent: var(--accent-dark);
     --scrollbar-track: var(--scrollbar-track-dark);
     --scrollbar-thumb: var(--scrollbar-thumb-dark);
+    --chrome-strip-bg: var(--chrome-strip-bg-dark);
+    --chrome-tab-inactive-bg: var(--chrome-tab-bg-dark);
+    --chrome-tab-hover-bg: var(--chrome-tab-hover-bg-dark);
     --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.45);
     --shadow-sm: 0 2px 6px -1px rgb(0 0 0 / 0.52), inset 0 1px 0 rgb(255 255 255 / 0.04);
     --shadow-md: 0 8px 20px -4px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.04);
@@ -89,6 +101,9 @@
     --accent: var(--accent-dark);
     --scrollbar-track: var(--scrollbar-track-dark);
     --scrollbar-thumb: var(--scrollbar-thumb-dark);
+    --chrome-strip-bg: var(--chrome-strip-bg-dark);
+    --chrome-tab-inactive-bg: var(--chrome-tab-bg-dark);
+    --chrome-tab-hover-bg: var(--chrome-tab-hover-bg-dark);
     --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.45);
     --shadow-sm: 0 2px 6px -1px rgb(0 0 0 / 0.52), inset 0 1px 0 rgb(255 255 255 / 0.04);
     --shadow-md: 0 8px 20px -4px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.04);
@@ -113,6 +128,9 @@
     --accent: var(--accent-light);
     --scrollbar-track: var(--scrollbar-track-light);
     --scrollbar-thumb: var(--scrollbar-thumb-light);
+    --chrome-strip-bg: var(--chrome-strip-bg-light);
+    --chrome-tab-inactive-bg: var(--chrome-tab-bg-light);
+    --chrome-tab-hover-bg: var(--chrome-tab-hover-bg-light);
     --shadow-xs: 0 1px 2px 0 rgb(15 23 42 / 0.08);
     --shadow-sm: 0 2px 5px -1px rgb(15 23 42 / 0.1), 0 1px 2px -1px rgb(15 23 42 / 0.06);
     --shadow-md: 0 6px 14px -3px rgb(15 23 42 / 0.12), 0 2px 6px -2px rgb(15 23 42 / 0.06);
@@ -136,6 +154,9 @@
     --accent: light-dark(var(--accent-light), var(--accent-dark));
     --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
     --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+    --chrome-strip-bg: light-dark(var(--chrome-strip-bg-light), var(--chrome-strip-bg-dark));
+    --chrome-tab-inactive-bg: light-dark(var(--chrome-tab-bg-light), var(--chrome-tab-bg-dark));
+    --chrome-tab-hover-bg: light-dark(var(--chrome-tab-hover-bg-light), var(--chrome-tab-hover-bg-dark));
   }
 
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
@@ -206,11 +227,85 @@ dialog::backdrop {
     box-shadow: var(--shadow-popover);
   }
 
-  /* Elevated active workspace tab */
-  [ngTab][aria-selected="true"] {
-    background: var(--bg-panel);
-    border-color: var(--border-strong);
+  /* Classic Chrome trapezoid workspace tabs */
+  .chrome-tab-strip {
+    background: var(--chrome-strip-bg);
+    border-bottom: 1px solid var(--border-strong);
+  }
+
+  .chrome-tab {
+    --chrome-tab-bg: var(--chrome-tab-inactive-bg);
+    --chrome-tab-border: var(--border-subtle);
+    position: relative;
+    z-index: 1;
+    height: 31px;
+    padding: 0 18px;
+    margin-right: -8px;
+    color: var(--text-muted);
+    transition: color 120ms ease;
+  }
+
+  .chrome-tab:last-child {
+    margin-right: 0;
+  }
+
+  .chrome-tab::before,
+  .chrome-tab::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--chrome-tab-bg);
+    border-top: 1px solid var(--chrome-tab-border);
+    transition: background-color 120ms ease, border-color 120ms ease;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .chrome-tab::before {
+    left: 5px;
+    right: 48%;
+    border-left: 1px solid var(--chrome-tab-border);
+    border-top-left-radius: 5px;
+    transform: skewX(-18deg);
+    transform-origin: bottom left;
+  }
+
+  .chrome-tab::after {
+    left: 48%;
+    right: 5px;
+    border-right: 1px solid var(--chrome-tab-border);
+    border-top-right-radius: 5px;
+    transform: skewX(18deg);
+    transform-origin: bottom right;
+  }
+
+  .chrome-tab > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  .chrome-tab:hover {
+    z-index: 5;
+    --chrome-tab-bg: var(--chrome-tab-hover-bg);
+    --chrome-tab-border: var(--border-strong);
     color: var(--text-primary);
-    box-shadow: var(--shadow-xs), inset 0 2px 0 var(--accent);
+  }
+
+  .chrome-tab[aria-selected="true"] {
+    z-index: 10;
+    --chrome-tab-bg: var(--bg-panel);
+    --chrome-tab-border: var(--border-strong);
+    color: var(--text-primary);
+  }
+
+  .chrome-tab[aria-selected="true"]::before,
+  .chrome-tab[aria-selected="true"]::after {
+    bottom: -1px;
+  }
+
+  .chrome-tab-measure {
+    height: 31px;
+    padding: 0 18px;
   }
 }

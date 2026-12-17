@@ -37,7 +37,11 @@ import { AuthService } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
+import { formatBytes } from '../../shared/format.utils';
+import { WorkspaceBreadcrumbComponent } from '../../shared/workspace-breadcrumb.component';
 import { TableBatchDialogComponent } from '../explorer/table-batch-dialog.component';
+
+export { formatBytes };
 
 const SYSTEM_DATABASES = new Set([
   'information_schema',
@@ -67,28 +71,6 @@ const NUMERIC_SORT_COLUMNS = new Set<SortColumn>([
   'dataFree',
 ]);
 
-/** Formats a byte count using base-1024 units (`B`, `KB`, `MB`, `GB`, `TB`). */
-export function formatBytes(bytes: number | undefined | null): string {
-  if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes < 0) {
-    return '—';
-  }
-  if (bytes === 0) {
-    return '0 B';
-  }
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let value = bytes;
-  let unitIdx = 0;
-  while (value >= 1024 && unitIdx < units.length - 1) {
-    value /= 1024;
-    unitIdx++;
-  }
-  if (unitIdx === 0) {
-    return `${Math.round(value)} B`;
-  }
-  const formatted = value >= 100 ? value.toFixed(0) : value.toFixed(1);
-  return `${formatted} ${units[unitIdx]}`;
-}
-
 function effectiveTotalSize(obj: ObjectSummary): number {
   if (obj.totalSize !== undefined) {
     return obj.totalSize;
@@ -102,6 +84,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
   imports: [
     CdkScrollable,
     FormsModule,
+    WorkspaceBreadcrumbComponent,
     TableBatchDialogComponent,
     LucideArrowDown,
     LucideArrowUp,
@@ -123,6 +106,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
   ],
   template: `
     <div class="flex h-full flex-col overflow-hidden bg-[var(--bg-app)] text-xs text-[var(--text-primary)]">
+      <app-workspace-breadcrumb [tabId]="tabId()" [database]="database()" />
       <!-- Header & KPI Summary -->
       <div class="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-3 shadow-[var(--shadow-xs)]">
         <div class="flex flex-wrap items-center justify-between gap-3">
@@ -577,7 +561,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                       }
                       <button
                         type="button"
-                        (click)="workspace.openTableTab(database(), obj.name, 'data')"
+                        (click)="openTable(obj.name, 'data', $event)"
                         [title]="obj.comment || obj.name"
                         class="truncate font-medium hover:text-[var(--accent)] hover:underline"
                       >
@@ -649,7 +633,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                     <div class="inline-flex items-center justify-end gap-1">
                       <button
                         type="button"
-                        (click)="workspace.openTableTab(database(), obj.name, 'data')"
+                        (click)="openTable(obj.name, 'data', $event)"
                         title="Browse Data"
                         [attr.aria-label]="'Browse data for ' + obj.name"
                         class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
@@ -658,7 +642,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                       </button>
                       <button
                         type="button"
-                        (click)="workspace.openTableTab(database(), obj.name, 'structure')"
+                        (click)="openTable(obj.name, 'structure', $event)"
                         title="View Structure"
                         [attr.aria-label]="'View structure for ' + obj.name"
                         class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
@@ -668,7 +652,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                       @if (obj.type === 'table') {
                         <button
                           type="button"
-                          (click)="workspace.openTableTab(database(), obj.name, 'operations')"
+                          (click)="openTable(obj.name, 'operations', $event)"
                           title="Table Operations"
                           [attr.aria-label]="'Open operations for ' + obj.name"
                           class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
@@ -764,6 +748,7 @@ export class DatabaseOverviewComponent {
   private readonly configService = inject(ConfigService);
   private readonly hostEl = inject(ElementRef<HTMLElement>);
 
+  readonly tabId = input<string | undefined>(undefined);
   readonly database = input.required<string>();
   private readonly batchDialogRef = viewChild<TableBatchDialogComponent>('batchDialog');
 
@@ -1024,6 +1009,19 @@ export class DatabaseOverviewComponent {
 
   refresh(): void {
     void this.schemaStore.refreshDatabase(this.database());
+  }
+
+  openTable(
+    table: string,
+    subView: 'data' | 'structure' | 'operations',
+    event?: MouseEvent
+  ): void {
+    const id = this.tabId();
+    if (id && !(event?.metaKey || event?.ctrlKey)) {
+      this.workspace.navigateTabToTable(id, this.database(), table, subView);
+    } else {
+      this.workspace.openTableTab(this.database(), table, subView);
+    }
   }
 
   totalSizeOf(obj: ObjectSummary): number {

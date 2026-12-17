@@ -283,24 +283,39 @@ type DatabaseProgrammables struct {
 	Events   []ProgrammableSummary `json:"events"`
 }
 
+// ExportProgress reports streaming SQL, CSV, or JSON export progress.
+type ExportProgress struct {
+	ExportID        string `json:"exportId,omitempty"`
+	Phase           string `json:"phase"` // running | done | error | cancelled
+	CurrentTable    string `json:"currentTable,omitempty"`
+	TablesDone      int    `json:"tablesDone"`
+	TotalTables     int    `json:"totalTables"`
+	RowsExported    int64  `json:"rowsExported"`
+	ApproxTotalRows int64  `json:"approxTotalRows"`
+	BytesWritten    int64  `json:"bytesWritten"`
+	SavedPath       string `json:"savedPath,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
 // ExportRequest configures streaming SQL, CSV, or JSON export.
 type ExportRequest struct {
-	Database           string   `json:"database"`
-	Tables             []string `json:"tables,omitempty"`
-	Format             string   `json:"format"` // sql | csv | json
-	IncludeStructure   bool     `json:"includeStructure"`
-	IncludeData        bool     `json:"includeData"`
-	BatchSize          int      `json:"batchSize,omitempty"`
-	LineEnding         string   `json:"lineEnding,omitempty"` // lf | crlf
-	DropTable          *bool    `json:"dropTable,omitempty"`
-	CreateIfNotExists  bool     `json:"createIfNotExists,omitempty"`
-	CreateDatabase     bool     `json:"createDatabase,omitempty"`
-	DisableForeignKeys *bool    `json:"disableForeignKeys,omitempty"`
-	LockTables         bool     `json:"lockTables,omitempty"`
-	InsertMode         string   `json:"insertMode,omitempty"` // "" | "insert" | "insert_ignore" | "replace"
-	CompleteInserts    *bool    `json:"completeInserts,omitempty"`
-	SingleTransaction  bool     `json:"singleTransaction,omitempty"`
-	IncludeAutoInc     *bool    `json:"includeAutoInc,omitempty"`
+	Database           string                `json:"database"`
+	Tables             []string              `json:"tables,omitempty"`
+	Format             string                `json:"format"` // sql | csv | json
+	IncludeStructure   bool                  `json:"includeStructure"`
+	IncludeData        bool                  `json:"includeData"`
+	BatchSize          int                   `json:"batchSize,omitempty"`
+	LineEnding         string                `json:"lineEnding,omitempty"` // lf | crlf
+	DropTable          *bool                 `json:"dropTable,omitempty"`
+	CreateIfNotExists  bool                  `json:"createIfNotExists,omitempty"`
+	CreateDatabase     bool                  `json:"createDatabase,omitempty"`
+	DisableForeignKeys *bool                 `json:"disableForeignKeys,omitempty"`
+	LockTables         bool                  `json:"lockTables,omitempty"`
+	InsertMode         string                `json:"insertMode,omitempty"` // "" | "insert" | "insert_ignore" | "replace"
+	CompleteInserts    *bool                 `json:"completeInserts,omitempty"`
+	SingleTransaction  bool                  `json:"singleTransaction,omitempty"`
+	IncludeAutoInc     *bool                 `json:"includeAutoInc,omitempty"`
+	OnProgress         func(ExportProgress) `json:"-"`
 }
 
 // ImportProgress reports streaming SQL or CSV import progress.
@@ -407,6 +422,7 @@ type RowQueryRequest struct {
 	SortColumn string      `json:"sortColumn,omitempty"`
 	SortDir    string      `json:"sortDir,omitempty"`
 	Filters    []RowFilter `json:"filters,omitempty"`
+	RawWhere   string      `json:"rawWhere,omitempty"`
 }
 
 // ResultColumn describes a column returned from a row browse or SQL query.

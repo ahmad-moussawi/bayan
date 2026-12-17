@@ -2,6 +2,7 @@ package api
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,10 +12,29 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"woodb/internal/db"
 	"woodb/internal/session"
 )
+
+type exportByteCounter struct {
+	w io.Writer
+	n atomic.Int64
+}
+
+func (c *exportByteCounter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if n > 0 {
+		c.n.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *exportByteCounter) Count() int64 {
+	return c.n.Load()
+}
 
 func optionalQueryBool(q url.Values, key string) *bool {
 	raw, exists := q[key]
@@ -34,7 +54,7 @@ func queryBoolTrue(q url.Values, key string) bool {
 	return strings.EqualFold(v, "true") || v == "1"
 }
 
-func handleExport() http.HandlerFunc {
+func handleExport(sessions *session.Manager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
 		q := r.URL.Query()
@@ -64,6 +84,7 @@ func handleExport() http.HandlerFunc {
 		batchSize, _ := strconv.Atoi(q.Get("batchSize"))
 		lineEnding := q.Get("lineEnding")
 		useGzip := strings.EqualFold(q.Get("gzip"), "true") || q.Get("gzip") == "1"
+		exportID := strings.TrimSpace(q.Get("exportId"))
 
 		ext := format
 		contentType := "application/sql; charset=utf-8"
@@ -89,18 +110,52 @@ func handleExport() http.HandlerFunc {
 			contentType = "application/gzip"
 		}
 
+		expCtx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+
+		var tracker *session.ExportTracker
+		if exportID != "" && sessions != nil {
+			if tr, trErr := sessions.GetOrCreateExport(sess.ID, exportID); trErr == nil {
+				tracker = tr
+				tracker.SetCancel(cancel)
+			}
+		}
+
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 		w.Header().Set("Cache-Control", "no-store")
 
-		var dst io.Writer = w
+		bc := &exportByteCounter{w: w}
+		var dst io.Writer = bc
 		var gw *gzip.Writer
 		if useGzip {
-			gw = gzip.NewWriter(w)
+			gw = gzip.NewWriter(bc)
 			dst = gw
 		}
 
-		err := sess.Conn.Export(r.Context(), db.ExportRequest{
+		var (
+			lastMu       sync.Mutex
+			lastSnapshot = db.ExportProgress{
+				ExportID: exportID,
+				Phase:    "running",
+			}
+		)
+		var onProgress func(db.ExportProgress)
+		if tracker != nil {
+			tracker.Update(lastSnapshot)
+			onProgress = func(p db.ExportProgress) {
+				p.ExportID = exportID
+				if outer := bc.Count(); !useGzip && outer > p.BytesWritten {
+					p.BytesWritten = outer
+				}
+				lastMu.Lock()
+				lastSnapshot = p
+				lastMu.Unlock()
+				tracker.Update(p)
+			}
+		}
+
+		err := sess.Conn.Export(expCtx, db.ExportRequest{
 			Database:           database,
 			Tables:             tables,
 			Format:             format,
@@ -117,15 +172,154 @@ func handleExport() http.HandlerFunc {
 			CompleteInserts:    optionalQueryBool(q, "completeInserts"),
 			SingleTransaction:  queryBoolTrue(q, "singleTransaction"),
 			IncludeAutoInc:     optionalQueryBool(q, "includeAutoInc"),
+			OnProgress:         onProgress,
 		}, dst)
 
 		if gw != nil {
-			_ = gw.Close()
+			if gzErr := gw.Close(); err == nil && gzErr != nil {
+				err = gzErr
+			}
 		}
+
+		if tracker != nil {
+			lastMu.Lock()
+			final := lastSnapshot
+			lastMu.Unlock()
+			final.ExportID = exportID
+			if written := bc.Count(); written > 0 && (useGzip || written > final.BytesWritten) {
+				final.BytesWritten = written
+			}
+			switch {
+			case err != nil && (errors.Is(err, context.Canceled) || tracker.IsCancelled()):
+				final.Phase = "cancelled"
+				final.Error = "export cancelled"
+			case err != nil:
+				final.Phase = "error"
+				final.Error = err.Error()
+			case tracker.IsCancelled():
+				final.Phase = "cancelled"
+				final.Error = "export cancelled"
+			default:
+				final.Phase = "done"
+				final.Error = ""
+			}
+			tracker.Update(final)
+		}
+
 		if err != nil {
 			// Headers may already be written once streaming starts; log/ignore safely if already flushed.
 			return
 		}
+	}
+}
+
+func exportSSEEventName(phase string) string {
+	switch phase {
+	case "done", "cancelled":
+		return "complete"
+	case "error":
+		return "error"
+	default:
+		return "progress"
+	}
+}
+
+func handleExportProgress(sessions *session.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		exportID := strings.TrimSpace(r.PathValue("exportId"))
+		if exportID == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "exportId is required")
+			return
+		}
+
+		tracker, err := sessions.GetOrCreateExport(sess.ID, exportID)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+
+		flusher, _ := w.(http.Flusher)
+		writeSnapshot := func(p db.ExportProgress) {
+			p.ExportID = exportID
+			data, _ := json.Marshal(p)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", exportSSEEventName(p.Phase), data)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+
+		initial, ch, done, unsubscribe := tracker.Subscribe()
+		defer unsubscribe()
+
+		if initial != nil {
+			writeSnapshot(*initial)
+		} else {
+			writeSnapshot(db.ExportProgress{
+				ExportID: exportID,
+				Phase:    "running",
+			})
+		}
+		if done || ch == nil {
+			return
+		}
+
+		idle := time.NewTimer(60 * time.Second)
+		defer idle.Stop()
+
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-idle.C:
+				writeSnapshot(db.ExportProgress{
+					ExportID: exportID,
+					Phase:    "error",
+					Error:    "timed out waiting for export progress",
+				})
+				return
+			case snap, ok := <-ch:
+				if !ok {
+					return
+				}
+				writeSnapshot(snap)
+				if snap.Phase == "done" || snap.Phase == "error" || snap.Phase == "cancelled" {
+					return
+				}
+				if !idle.Stop() {
+					select {
+					case <-idle.C:
+					default:
+					}
+				}
+				idle.Reset(60 * time.Second)
+			}
+		}
+	}
+}
+
+func handleCancelExport(sessions *session.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		exportID := strings.TrimSpace(r.PathValue("exportId"))
+		if exportID == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "exportId is required")
+			return
+		}
+
+		if err := sessions.CancelExport(sess.ID, exportID); err != nil {
+			if errors.Is(err, session.ErrExportNotFound) {
+				writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
+				return
+			}
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"cancelled": true})
 	}
 }
 

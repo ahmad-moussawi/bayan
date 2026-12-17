@@ -414,9 +414,9 @@ export class DatabaseDialogsComponent {
   readonly dropDbPreviewSQL = signal<string | null>(null);
   dropDbConfirmName = '';
 
-  private lastOpenSeq = 0;
-  private lastCreateSeq = 0;
-  private lastDropSeq = 0;
+  private lastOpenSeq = this.schemaStore.openDbDialogSeq();
+  private lastCreateSeq = this.schemaStore.createDbDialogSeq();
+  private lastDropSeq = this.schemaStore.dropDbDialogSeq();
 
   readonly availableCollations = computed(() => {
     const cs = this.schemaStore.charsets().find((c) => c.charset === this.newDbCharset);
@@ -444,7 +444,7 @@ export class DatabaseDialogsComponent {
   constructor() {
     effect(() => {
       const seq = this.schemaStore.openDbDialogSeq();
-      if (seq > 0 && seq !== this.lastOpenSeq) {
+      if (seq > this.lastOpenSeq) {
         this.lastOpenSeq = seq;
         untracked(() => this.showOpenDbDialog());
       }
@@ -452,7 +452,7 @@ export class DatabaseDialogsComponent {
 
     effect(() => {
       const seq = this.schemaStore.createDbDialogSeq();
-      if (seq > 0 && seq !== this.lastCreateSeq) {
+      if (seq > this.lastCreateSeq) {
         this.lastCreateSeq = seq;
         untracked(() => void this.showCreateDbDialog());
       }
@@ -460,7 +460,7 @@ export class DatabaseDialogsComponent {
 
     effect(() => {
       const seq = this.schemaStore.dropDbDialogSeq();
-      if (seq > 0 && seq !== this.lastDropSeq) {
+      if (seq > this.lastDropSeq) {
         this.lastDropSeq = seq;
         untracked(() => void this.showDropDbDialog());
       }

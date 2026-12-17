@@ -137,7 +137,9 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 	mux.HandleFunc("POST /api/v1/query/{queryId}/cancel", requireSession(sessions, handleCancelQuery(sessions)))
 
 	// Streaming Import / Export & Search
-	mux.HandleFunc("GET /api/v1/transfer/export", requireSession(sessions, handleExport()))
+	mux.HandleFunc("GET /api/v1/transfer/export", requireSession(sessions, handleExport(sessions)))
+	mux.HandleFunc("GET /api/v1/transfer/export/{exportId}/progress", requireSession(sessions, handleExportProgress(sessions)))
+	mux.HandleFunc("POST /api/v1/transfer/export/{exportId}/cancel", requireSession(sessions, handleCancelExport(sessions)))
 	mux.HandleFunc("POST /api/v1/transfer/import", requireSession(sessions, handleImport(sessions)))
 	mux.HandleFunc("POST /api/v1/transfer/import/{importId}/pause", requireSession(sessions, handlePauseImport(sessions)))
 	mux.HandleFunc("POST /api/v1/transfer/import/{importId}/resume", requireSession(sessions, handleResumeImport(sessions)))
@@ -145,7 +147,7 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 
 	if opts.Desktop != nil {
 		pickedStore := newPickedFileStore()
-		mux.HandleFunc("POST /api/v1/desktop/export", requireSession(sessions, handleDesktopExport(opts.Desktop)))
+		mux.HandleFunc("POST /api/v1/desktop/export", requireSession(sessions, handleDesktopExport(sessions, opts.Desktop)))
 		mux.HandleFunc("POST /api/v1/desktop/pick-import-file", requireSession(sessions, handleDesktopPickImportFile(opts.Desktop, pickedStore)))
 		mux.HandleFunc("POST /api/v1/desktop/import", requireSession(sessions, handleDesktopImport(sessions, pickedStore)))
 	}

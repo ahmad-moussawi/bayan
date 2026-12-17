@@ -36,6 +36,7 @@ type fakeConn struct {
 	lastSearchDBs     []string
 	lastBatchReq      db.BatchTableOperationRequest
 	lastExportReq     db.ExportRequest
+	lastRowQueryReq   db.RowQueryRequest
 	killedID          atomic.Uint64
 	blockQuery        chan struct{}
 	importEntered     chan struct{}
@@ -123,6 +124,7 @@ func (f *fakeConn) DropProgrammable(_ context.Context, database, kind, name stri
 	return &db.DDLResult{SQL: "DROP " + kind + " `" + database + "`.`" + name + "`", Executed: !preview}, nil
 }
 func (f *fakeConn) QueryRows(_ context.Context, req db.RowQueryRequest) (*db.RowPage, error) {
+	f.lastRowQueryReq = req
 	return &db.RowPage{
 		Columns: []db.ResultColumn{
 			{Name: "id", Type: "BIGINT"},
@@ -172,6 +174,16 @@ func (f *fakeConn) KillQuery(_ context.Context, connID uint64) error {
 }
 func (f *fakeConn) Export(_ context.Context, req db.ExportRequest, w io.Writer) error {
 	f.lastExportReq = req
+	if req.OnProgress != nil {
+		req.OnProgress(db.ExportProgress{
+			Phase:           "running",
+			CurrentTable:    "users",
+			TablesDone:      0,
+			TotalTables:     1,
+			RowsExported:    1,
+			ApproxTotalRows: 1,
+		})
+	}
 	switch req.Format {
 	case "csv":
 		_, _ = io.WriteString(w, "id,email\n1,alice@example.com\n")
@@ -179,6 +191,16 @@ func (f *fakeConn) Export(_ context.Context, req db.ExportRequest, w io.Writer) 
 		_, _ = io.WriteString(w, `[{"id":1,"email":"alice@example.com"}]`)
 	default:
 		_, _ = io.WriteString(w, "-- SQL export for "+req.Database+"\nSELECT 1;\n")
+	}
+	if req.OnProgress != nil {
+		req.OnProgress(db.ExportProgress{
+			Phase:           "running",
+			CurrentTable:    "users",
+			TablesDone:      1,
+			TotalTables:     1,
+			RowsExported:    1,
+			ApproxTotalRows: 1,
+		})
 	}
 	return nil
 }
@@ -365,12 +387,15 @@ func TestPhase1EndToEndHandlers(t *testing.T) {
 			t.Fatalf("unexpected object size metadata: %+v", objResp.Objects)
 		}
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/databases/woodb_dev/tables/users/rows?page=1&pageSize=25", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/databases/woodb_dev/tables/users/rows?page=1&pageSize=25&rawWhere=id+%3E+5+or+id+%3C+100", nil)
 		req.AddCookie(sessionCookie)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("rows status = %d, body=%s", rec.Code, rec.Body.String())
+		}
+		if fc.lastRowQueryReq.RawWhere != "id > 5 or id < 100" {
+			t.Fatalf("RawWhere = %q, want %q", fc.lastRowQueryReq.RawWhere, "id > 5 or id < 100")
 		}
 	}
 
@@ -1242,5 +1267,38 @@ func TestBatchTableOperationsAndAdvancedExportParams(t *testing.T) {
 		!gotExp.SingleTransaction ||
 		gotExp.IncludeAutoInc == nil || *gotExp.IncludeAutoInc {
 		t.Fatalf("unexpected parsed ExportRequest: %+v", gotExp)
+	}
+
+	// Browser export with exportId populates retained progress SSE stream and supports cancel endpoint.
+	expProgReq := httptest.NewRequest(http.MethodGet, "/api/v1/transfer/export?database=woodb_dev&format=sql&exportId=exp-test-1", nil)
+	expProgReq.Host = "127.0.0.1:8080"
+	expProgReq.AddCookie(sessCookie)
+	expProgRec := httptest.NewRecorder()
+	h.ServeHTTP(expProgRec, expProgReq)
+	if expProgRec.Code != http.StatusOK {
+		t.Fatalf("export with exportId status = %d body=%s", expProgRec.Code, expProgRec.Body.String())
+	}
+
+	sseReq := httptest.NewRequest(http.MethodGet, "/api/v1/transfer/export/exp-test-1/progress", nil)
+	sseReq.Host = "127.0.0.1:8080"
+	sseReq.AddCookie(sessCookie)
+	sseRec := httptest.NewRecorder()
+	h.ServeHTTP(sseRec, sseReq)
+	if sseRec.Code != http.StatusOK {
+		t.Fatalf("export progress SSE status = %d body=%s", sseRec.Code, sseRec.Body.String())
+	}
+	sseBody := sseRec.Body.String()
+	if !strings.Contains(sseBody, "event: complete") || !strings.Contains(sseBody, `"phase":"done"`) {
+		t.Fatalf("expected SSE done snapshot, got: %s", sseBody)
+	}
+
+	cancelExpReq := httptest.NewRequest(http.MethodPost, "/api/v1/transfer/export/exp-test-1/cancel", nil)
+	cancelExpReq.Host = "127.0.0.1:8080"
+	cancelExpReq.AddCookie(sessCookie)
+	cancelExpReq.Header.Set("X-WooDB-CSRF", authResp.CSRFToken)
+	cancelExpRec := httptest.NewRecorder()
+	h.ServeHTTP(cancelExpRec, cancelExpReq)
+	if cancelExpRec.Code != http.StatusOK || !strings.Contains(cancelExpRec.Body.String(), `"cancelled":true`) {
+		t.Fatalf("cancel export status = %d body=%s", cancelExpRec.Code, cancelExpRec.Body.String())
 	}
 }

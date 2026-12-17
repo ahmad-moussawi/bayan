@@ -61,30 +61,17 @@ function writeStoredDimension(key: string, value: number): void {
 }
 
 function createDefaultTabs(): WorkspaceTab[] {
-  return [
-    {
-      id: 'overview',
-      title: 'Overview',
-      kind: 'overview',
-      closable: false,
-    },
-    {
-      id: 'sql-1',
-      title: 'SQL Query 1',
-      kind: 'sql',
-      closable: true,
-      sql: DEFAULT_SQL,
-    },
-  ];
+  return [];
 }
 
 @Injectable({ providedIn: 'root' })
 export class WorkspaceService {
-  private nextSqlCounter = 2;
+  private nextSqlCounter = 1;
+  private nextTabCounter = 1;
 
   readonly tabs = signal<WorkspaceTab[]>(createDefaultTabs());
 
-  readonly activeTabId = signal<string | undefined>('overview');
+  readonly activeTabId = signal<string | undefined>(undefined);
   readonly leftPanelOpen = signal(true);
   readonly rightPanelOpen = signal(false);
   readonly sqlResultHeight = signal<number>(
@@ -132,20 +119,54 @@ export class WorkspaceService {
     this.rightPanelOpen.update((open) => !open);
   }
 
-  openDatabaseTab(database: string): void {
-    const id = `database:${database}`;
-    if (!this.tabs().some((t) => t.id === id)) {
-      this.tabs.update((list) => [
-        ...list,
-        {
-          id,
-          title: database,
-          kind: 'database',
-          closable: true,
-          database,
-        },
-      ]);
+  private uniqueTabId(base: string): string {
+    const existingIds = new Set(this.tabs().map((t) => t.id));
+    if (!existingIds.has(base)) {
+      return base;
     }
+    let candidate = `${base}#${this.nextTabCounter++}`;
+    while (existingIds.has(candidate)) {
+      candidate = `${base}#${this.nextTabCounter++}`;
+    }
+    return candidate;
+  }
+
+  openOverviewTab(title = 'Server'): void {
+    const existing = this.tabs().find((t) => t.kind === 'overview');
+    if (existing) {
+      this.activeTabId.set(existing.id);
+      return;
+    }
+    const id = this.uniqueTabId('overview');
+    this.tabs.update((list) => [
+      ...list,
+      {
+        id,
+        title,
+        kind: 'overview',
+        closable: true,
+      },
+    ]);
+    this.activeTabId.set(id);
+  }
+
+  openDatabaseTab(database: string): void {
+    const existing = this.tabs().find((t) => t.kind === 'database' && t.database === database);
+    if (existing) {
+      this.activeTabId.set(existing.id);
+      return;
+    }
+    const id = this.uniqueTabId(`database:${database}`);
+    this.tabs.update((list) => [
+      ...list,
+      {
+        id,
+        title: database,
+        kind: 'database',
+        closable: true,
+        database,
+      },
+    ]);
     this.activeTabId.set(id);
   }
 
@@ -154,9 +175,11 @@ export class WorkspaceService {
     table: string,
     subView?: 'data' | 'structure' | 'operations'
   ): void {
-    const id = `table:${database}.${table}`;
-    const existing = this.tabs().find((t) => t.id === id);
+    const existing = this.tabs().find(
+      (t) => t.kind === 'table' && t.database === database && t.table === table
+    );
     if (!existing) {
+      const id = this.uniqueTabId(`table:${database}.${table}`);
       this.tabs.update((list) => [
         ...list,
         {
@@ -169,12 +192,74 @@ export class WorkspaceService {
           initialSubView: subView,
         },
       ]);
-    } else if (subView) {
+      this.activeTabId.set(id);
+      return;
+    }
+    if (subView) {
       this.tabs.update((list) =>
-        list.map((t) => (t.id === id ? { ...t, initialSubView: subView } : t))
+        list.map((t) => (t.id === existing.id ? { ...t, initialSubView: subView } : t))
       );
     }
-    this.activeTabId.set(id);
+    this.activeTabId.set(existing.id);
+  }
+
+  navigateTabToOverview(tabId: string, title = 'Server'): void {
+    this.tabs.update((list) =>
+      list.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              kind: 'overview',
+              title,
+              database: undefined,
+              table: undefined,
+              initialSubView: undefined,
+            }
+          : t
+      )
+    );
+    this.activeTabId.set(tabId);
+  }
+
+  navigateTabToDatabase(tabId: string, database: string): void {
+    this.tabs.update((list) =>
+      list.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              kind: 'database',
+              title: database,
+              database,
+              table: undefined,
+              initialSubView: undefined,
+            }
+          : t
+      )
+    );
+    this.activeTabId.set(tabId);
+  }
+
+  navigateTabToTable(
+    tabId: string,
+    database: string,
+    table: string,
+    subView?: 'data' | 'structure' | 'operations'
+  ): void {
+    this.tabs.update((list) =>
+      list.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              kind: 'table',
+              title: table,
+              database,
+              table,
+              initialSubView: subView,
+            }
+          : t
+      )
+    );
+    this.activeTabId.set(tabId);
   }
 
   openCreateTableTab(database: string): void {
@@ -269,6 +354,7 @@ export class WorkspaceService {
   addSqlTab(database?: string, initialSQL?: string): void {
     const num = this.nextSqlCounter++;
     const id = `sql-${num}`;
+    const fallbackSql = num === 1 ? DEFAULT_SQL : `-- SQL Query ${num}\nSELECT 1;\n`;
     this.tabs.update((list) => [
       ...list,
       {
@@ -277,7 +363,7 @@ export class WorkspaceService {
         kind: 'sql',
         closable: true,
         database,
-        sql: initialSQL ?? `-- SQL Query ${num}\nSELECT 1;\n`,
+        sql: initialSQL ?? fallbackSql,
       },
     ]);
     this.activeTabId.set(id);
@@ -451,7 +537,7 @@ export class WorkspaceService {
 
     const active = this.activeTabId();
     if (!active || !remaining.some((t) => t.id === active)) {
-      this.activeTabId.set(remaining[remaining.length - 1]?.id ?? 'overview');
+      this.activeTabId.set(remaining[remaining.length - 1]?.id);
     }
   }
 
@@ -464,22 +550,22 @@ export class WorkspaceService {
   }
 
   closeTableTab(database: string, table: string): void {
-    this.closeTab(`table:${database}.${table}`);
+    const matches = this.tabs().filter(
+      (t) => t.kind === 'table' && t.database === database && t.table === table
+    );
+    for (const tab of matches) {
+      this.closeTab(tab.id);
+    }
   }
 
   renameTableTab(database: string, oldTable: string, newTable: string): void {
-    const oldId = `table:${database}.${oldTable}`;
-    const newId = `table:${database}.${newTable}`;
     this.tabs.update((list) =>
       list.map((tab) =>
-        tab.id === oldId
-          ? { ...tab, id: newId, title: newTable, table: newTable }
+        tab.kind === 'table' && tab.database === database && tab.table === oldTable
+          ? { ...tab, title: newTable, table: newTable }
           : tab
       )
     );
-    if (this.activeTabId() === oldId) {
-      this.activeTabId.set(newId);
-    }
   }
 
   closeTabsForDatabase(database: string): void {
@@ -495,7 +581,7 @@ export class WorkspaceService {
     );
     this.tabs.set(remaining);
     if (!remaining.some((t) => t.id === this.activeTabId())) {
-      this.activeTabId.set(remaining[0]?.id ?? 'overview');
+      this.activeTabId.set(remaining[0]?.id);
     }
   }
 
@@ -513,8 +599,9 @@ export class WorkspaceService {
 
   resetOnDisconnect(): void {
     this.tabs.set(createDefaultTabs());
-    this.activeTabId.set('overview');
-    this.nextSqlCounter = 2;
+    this.activeTabId.set(undefined);
+    this.nextSqlCounter = 1;
+    this.nextTabCounter = 1;
     this.rightPanelOpen.set(false);
   }
 }

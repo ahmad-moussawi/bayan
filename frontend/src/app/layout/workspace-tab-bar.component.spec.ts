@@ -74,6 +74,8 @@ describe('WorkspaceTabBarComponent', () => {
   it('opens a context menu on right-click for pin, duplicate, and close-right actions', async () => {
     const fixture = TestBed.createComponent(TabBarHostComponent);
     const workspace = TestBed.inject(WorkspaceService);
+    workspace.openOverviewTab('Server');
+    workspace.addSqlTab('app', 'SELECT 1;');
     workspace.openTableTab('app', 'users');
     workspace.openTableTab('app', 'orders');
     fixture.detectChanges();
@@ -129,6 +131,8 @@ describe('WorkspaceTabBarComponent', () => {
   it('lists overflow tabs in the dropdown and activates selected hidden tab', async () => {
     const fixture = TestBed.createComponent(TabBarHostComponent);
     const workspace = TestBed.inject(WorkspaceService);
+    workspace.openOverviewTab('Server');
+    workspace.addSqlTab('app', 'SELECT 1;');
     workspace.openTableTab('app', 'users');
     workspace.openTableTab('app', 'orders');
     workspace.activeTabId.set('overview');

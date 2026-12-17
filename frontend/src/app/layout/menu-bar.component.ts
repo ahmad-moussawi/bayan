@@ -564,7 +564,7 @@ export class MenuBarComponent {
         this.themeService.toggle();
         break;
       case 'view:overview':
-        this.workspace.activeTabId.set('overview');
+        this.workspace.openOverviewTab();
         break;
       case 'view:admin':
       case 'db:admin':

@@ -101,9 +101,19 @@ describe('TableBrowserComponent', () => {
     const comp = fixture.componentInstance;
     const hostEl: HTMLElement = fixture.nativeElement;
 
+    const breadcrumb = hostEl.querySelector('[data-testid="workspace-breadcrumb"]') as HTMLElement;
+    const filterBtn = hostEl.querySelector('[data-testid="breadcrumb-filter-btn"]') as HTMLButtonElement;
+    const rawWhereBtn = hostEl.querySelector('[data-testid="breadcrumb-raw-where-btn"]') as HTMLButtonElement;
     const filterBar = hostEl.querySelector('app-table-filter-bar');
     const statusBar = hostEl.querySelector('[data-testid="table-status-bar"]');
+    expect(breadcrumb).toBeTruthy();
+    expect(filterBtn).toBeTruthy();
+    expect(rawWhereBtn).toBeTruthy();
+    expect(breadcrumb.contains(filterBtn)).toBe(true);
+    expect(breadcrumb.contains(rawWhereBtn)).toBe(true);
     expect(filterBar).toBeTruthy();
+    // Filter row is hidden by default when no filters or raw WHERE clause exist.
+    expect(hostEl.querySelector('[data-testid="table-filter-row"]')).toBeNull();
     expect(statusBar).toBeTruthy();
     expect(
       (filterBar!.compareDocumentPosition(statusBar!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
@@ -121,6 +131,7 @@ describe('TableBrowserComponent', () => {
 
     comp.subView.set('structure');
     fixture.detectChanges();
+    expect(hostEl.querySelector('[data-testid="breadcrumb-filter-btn"]')).toBeNull();
     const structureBarText =
       hostEl.querySelector('[data-testid="table-status-bar"]')?.textContent ?? '';
     expect(structureBarText).toContain('Data');
@@ -148,6 +159,7 @@ describe('TableBrowserComponent', () => {
     fixture.detectChanges();
 
     expect(comp.activeFilters().length).toBe(1);
+    expect(hostEl.querySelector('[data-testid="table-filter-row"]')).toBeTruthy();
     expect(queryRowsSpy).toHaveBeenLastCalledWith(
       'app',
       'orders',
@@ -180,6 +192,47 @@ describe('TableBrowserComponent', () => {
 
     expect(comp.activeFilters().length).toBe(0);
     expect(filterBarEl.querySelector('button[aria-label="Remove filter"]')).toBeNull();
+    expect(hostEl.querySelector('[data-testid="table-filter-row"]')).toBeNull();
+
+    // Open Raw SQL WHERE from breadcrumb button, apply `id > 5 or id < 100`, then clear
+    (hostEl.querySelector('[data-testid="breadcrumb-raw-where-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const rawWhereInput = hostEl.querySelector('[data-testid="raw-where-input"]') as HTMLInputElement;
+    expect(rawWhereInput).toBeTruthy();
+    rawWhereInput.value = 'id > 5 or id < 100';
+    rawWhereInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    (hostEl.querySelector('[data-testid="raw-where-apply"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(comp.activeRawWhere()).toBe('id > 5 or id < 100');
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        page: 1,
+        rawWhere: 'id > 5 or id < 100',
+      })
+    );
+
+    (hostEl.querySelector('button[aria-label="Clear SQL WHERE filter"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(comp.activeRawWhere()).toBe('');
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        rawWhere: '',
+      })
+    );
+    expect(hostEl.querySelector('[data-testid="table-filter-row"]')).toBeNull();
 
     comp.goToPage(2);
     fixture.detectChanges();

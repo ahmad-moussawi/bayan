@@ -158,6 +158,7 @@ export interface BatchTableOperationRequest {
 }
 
 export interface ExportOptions {
+  exportId?: string;
   database: string;
   tables?: string[];
   format: 'sql' | 'csv' | 'json';
@@ -258,6 +259,19 @@ export interface ImportProgressEvent {
   rowsAffected: number;
   bytesRead: number;
   totalBytes: number;
+  error?: string;
+}
+
+export interface ExportProgressEvent {
+  exportId?: string;
+  phase: 'running' | 'done' | 'error' | 'cancelled';
+  currentTable?: string;
+  tablesDone: number;
+  totalTables: number;
+  rowsExported: number;
+  approxTotalRows: number;
+  bytesWritten: number;
+  savedPath?: string;
   error?: string;
 }
 
