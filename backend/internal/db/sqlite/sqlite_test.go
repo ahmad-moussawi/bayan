@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,16 +65,16 @@ func TestOpenCreateIfMissingAndReadOnly(t *testing.T) {
 		t.Fatalf("expected ErrReadOnly on INSERT in read-only mode, got %v", err)
 	}
 
-	// Even if ExecuteQuery is invoked without req.ReadOnly on a read-only connection, PRAGMA query_only=1 blocks writes.
-	resp, err := ro.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+	// Even if ExecuteQuery is invoked without req.ReadOnly on a read-only connection, ExecuteQuery enforces ErrReadOnly
+	// and PRAGMA query_only=1 also rejects direct writes on the underlying sql.DB.
+	if _, err := ro.ExecuteQuery(ctx, db.ExecuteQueryRequest{
 		Database: "main",
 		SQL:      `INSERT INTO items(name) VALUES ('blocked2');`,
-	}, nil)
-	if err != nil {
-		t.Fatalf("unexpected outer error: %v", err)
+	}, nil); !errors.Is(err, db.ErrReadOnly) {
+		t.Fatalf("expected ErrReadOnly on INSERT on read-only connection even with req.ReadOnly=false, got %v", err)
 	}
-	if len(resp.Results) == 0 || resp.Results[0].Error == "" {
-		t.Fatalf("expected PRAGMA query_only=1 to reject write on read-only connection, got %+v", resp)
+	if _, err := ro.db.ExecContext(ctx, `INSERT INTO items(name) VALUES ('blocked3')`); err == nil {
+		t.Fatal("expected PRAGMA query_only=1 to reject direct write on read-only connection")
 	}
 }
 
@@ -440,6 +441,277 @@ func TestEmulatedTruncateMaintenanceAndTransferRoundTrip(t *testing.T) {
 	}
 	if _, err := dst.SetGlobalVariable(ctx, "cache_size", "-4000", false); err != nil {
 		t.Fatalf("SetGlobalVariable PRAGMA: %v", err)
+	}
+}
+
+func TestCorruptFileAndMemoryIsolation(t *testing.T) {
+	ctx := context.Background()
+	corruptPath := filepath.Join(t.TempDir(), "corrupt.sqlite")
+	if err := os.WriteFile(corruptPath, []byte("this is definitely not a sqlite file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	drv := &Driver{}
+	if _, err := drv.Open(ctx, db.ConnectionConfig{
+		Engine:   db.EngineSQLite,
+		Database: corruptPath,
+	}); err == nil {
+		t.Fatal("expected Open on corrupt non-SQLite file to fail")
+	}
+
+	// Two concurrent :memory: connections must be isolated from each other.
+	mem1 := openTestSQLite(t, ":memory:", false, false)
+	mem2 := openTestSQLite(t, ":memory:", false, false)
+	if _, err := mem1.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL:      `CREATE TABLE iso_only (id INTEGER PRIMARY KEY); INSERT INTO iso_only VALUES (1);`,
+	}, nil); err != nil {
+		t.Fatalf("create in mem1: %v", err)
+	}
+	objs, err := mem2.ListObjects(ctx, "main")
+	if err != nil {
+		t.Fatalf("ListObjects mem2: %v", err)
+	}
+	if len(objs.Objects) != 0 {
+		t.Fatalf("expected isolated :memory: db for mem2, got objects: %+v", objs.Objects)
+	}
+}
+
+func TestBlobPrimaryKeyAndReadOnlyPragmaGuard(t *testing.T) {
+	ctx := context.Background()
+	dbFile := filepath.Join(t.TempDir(), "guard.sqlite")
+	c := openTestSQLite(t, dbFile, true, false)
+
+	if _, err := c.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL: `
+			CREATE TABLE blob_pk (id BLOB PRIMARY KEY, label TEXT);
+			INSERT INTO blob_pk VALUES (X'01020304', 'first'), (X'05060708', 'second');
+			CREATE TABLE blob_pk_norowid (id BLOB PRIMARY KEY, label TEXT) WITHOUT ROWID, STRICT;
+			INSERT INTO blob_pk_norowid VALUES (X'aabb', 'one'), (X'ccdd', 'two');
+		`,
+	}, nil); err != nil {
+		t.Fatalf("seed blob tables: %v", err)
+	}
+
+	// Update/delete using "[BLOB 4 bytes]" on a BLOB PK rowid table must affect only 1 row, not all 4-byte PKs.
+	n, err := c.UpdateRow(ctx, "main", "blob_pk", map[string]any{"id": "[BLOB 4 bytes]"}, map[string]any{"label": "updated-once"})
+	if err != nil || n != 1 {
+		t.Fatalf("UpdateRow blob_pk: n=%d err=%v", n, err)
+	}
+	n, err = c.DeleteRows(ctx, "main", "blob_pk", []map[string]any{{"id": "[BLOB 4 bytes]"}})
+	if err != nil || n != 1 {
+		t.Fatalf("DeleteRows blob_pk: n=%d err=%v", n, err)
+	}
+	rem, err := c.QueryRows(ctx, db.RowQueryRequest{Database: "main", Table: "blob_pk", Page: 1, PageSize: 10})
+	if err != nil || rem.TotalRows != 1 {
+		t.Fatalf("expected 1 row left in blob_pk, got %+v err=%v", rem, err)
+	}
+
+	// WITHOUT ROWID table with binary placeholder must return ErrInvalidInput rather than deleting all same-length PKs.
+	if _, err := c.UpdateRow(ctx, "main", "blob_pk_norowid", map[string]any{"id": "[BLOB 2 bytes]"}, map[string]any{"label": "nope"}); !errors.Is(err, db.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for WITHOUT ROWID BLOB placeholder update, got %v", err)
+	}
+
+	// Check combined WITHOUT ROWID, STRICT engine detection.
+	s, err := c.GetTableSchema(ctx, "main", "blob_pk_norowid")
+	if err != nil || s.Engine != "WITHOUT ROWID, STRICT" {
+		t.Fatalf("expected WITHOUT ROWID, STRICT engine label, got (%+v, %v)", s, err)
+	}
+
+	// ReadOnly query guard must block mutating PRAGMAs & function-syntax writes, while allowing dotted/equals string args.
+	for _, blocked := range []string{
+		"PRAGMA optimize",
+		"PRAGMA wal_checkpoint",
+		"PRAGMA user_version(42)",
+		"PRAGMA foreign_keys(0)",
+		"PRAGMA main.journal_mode(DELETE)",
+	} {
+		if _, err := c.ExecuteQuery(ctx, db.ExecuteQueryRequest{Database: "main", SQL: blocked, ReadOnly: true}, nil); !errors.Is(err, db.ErrReadOnly) {
+			t.Fatalf("expected ErrReadOnly for %q, got %v", blocked, err)
+		}
+	}
+	for _, allowed := range []string{
+		"PRAGMA table_info('blob_pk')",
+		"PRAGMA table_info('a.b')",
+		"PRAGMA table_info('a=b')",
+		"PRAGMA journal_mode",
+	} {
+		res, err := c.ExecuteQuery(ctx, db.ExecuteQueryRequest{Database: "main", SQL: allowed, ReadOnly: true}, nil)
+		if err != nil || len(res.Results) != 1 || res.Results[0].Error != "" {
+			t.Fatalf("expected read-only PRAGMA %q to succeed cleanly, got res=%+v err=%v", allowed, res, err)
+		}
+	}
+
+	// Connection-level ReadOnly also blocks mutating SQL even when req.ReadOnly is false.
+	roConn := openTestSQLite(t, dbFile, false, true)
+	if _, err := roConn.ExecuteQuery(ctx, db.ExecuteQueryRequest{Database: "main", SQL: "PRAGMA optimize", ReadOnly: false}, nil); !errors.Is(err, db.ErrReadOnly) {
+		t.Fatalf("expected ErrReadOnly on ReadOnly connection even with req.ReadOnly=false, got %v", err)
+	}
+}
+
+func TestRebuildFidelityInboundFKCheckTriggerParserAndBatchMaintenance(t *testing.T) {
+	ctx := context.Background()
+	dbFile := filepath.Join(t.TempDir(), "fidelity.sqlite")
+	c := openTestSQLite(t, dbFile, true, false)
+
+	if _, err := c.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL: `
+			CREATE TABLE parents (
+				id INTEGER PRIMARY KEY,
+				a INTEGER NOT NULL,
+				b INTEGER NOT NULL,
+				status TEXT NOT NULL DEFAULT 'open',
+				CONSTRAINT chk_pos CHECK (a > 0),
+				UNIQUE (a, b)
+			);
+			CREATE INDEX idx_parents_partial ON parents(status DESC) WHERE status <> 'closed';
+			CREATE TABLE children (
+				id INTEGER PRIMARY KEY,
+				pa INTEGER NOT NULL,
+				pb INTEGER NOT NULL,
+				FOREIGN KEY (pa, pb) REFERENCES parents(a, b)
+			);
+			CREATE TRIGGER after_insert_audit BEFORE DELETE ON parents
+			BEGIN
+				SELECT 1;
+			END;
+			INSERT INTO parents VALUES (1, 10, 20, 'open');
+			INSERT INTO children VALUES (1, 10, 20);
+		`,
+	}, nil); err != nil {
+		t.Fatalf("setup fidelity db: %v", err)
+	}
+
+	// Trigger name starting with "after_insert" must still report BEFORE DELETE.
+	progs, err := c.ListProgrammables(ctx, "main")
+	if err != nil || len(progs.Triggers) != 1 || progs.Triggers[0].Timing != "BEFORE" || progs.Triggers[0].Event != "DELETE" {
+		t.Fatalf("expected BEFORE DELETE trigger metadata, got %+v err=%v", progs, err)
+	}
+
+	// Rebuilding parents succeeds when child FKs remain satisfied, and preserves CHECK + partial index.
+	if _, err := c.AlterTable(ctx, db.AlterTableRequest{
+		Database: "main",
+		Table:    "parents",
+		Action:   "modify_column",
+		Column: &db.ColumnSpec{
+			Name:     "status",
+			Type:     "VARCHAR(32)",
+			Nullable: false,
+			Default:  ptrString("open"),
+		},
+	}); err != nil {
+		t.Fatalf("rebuild parents: %v", err)
+	}
+	ddlOut, err := c.ShowCreateTable(ctx, "main", "parents")
+	if err != nil || !strings.Contains(ddlOut, "CHECK (a > 0)") || !strings.Contains(ddlOut, "WHERE status <> 'closed'") {
+		t.Fatalf("expected CHECK and partial index preserved in DDL:\n%s\nerr=%v", ddlOut, err)
+	}
+
+	// DB-wide foreign_key_check must catch inbound broken FK when dropping a referenced column!
+	if _, err := c.AlterTable(ctx, db.AlterTableRequest{
+		Database:   "main",
+		Table:      "parents",
+		Action:     "drop_column",
+		ColumnName: "b",
+	}); err == nil {
+		t.Fatal("expected dropping referenced parent column b while children reference it to fail via DB-wide foreign_key_check")
+	}
+
+	// Batch maintenance mixing clean and FK-violating tables keeps Columns and Rows aligned.
+	if _, err := c.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL:      `PRAGMA foreign_keys = OFF; CREATE TABLE bad_child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parents(id)); INSERT INTO bad_child VALUES (1, 999); PRAGMA foreign_keys = ON;`,
+	}, nil); err != nil {
+		t.Fatalf("seed bad_child: %v", err)
+	}
+	batchRes, err := c.BatchTableOperation(ctx, db.BatchTableOperationRequest{
+		Database: "main",
+		Tables:   []string{"parents", "bad_child"},
+		Action:   "foreign_key_check",
+	})
+	if err != nil {
+		t.Fatalf("BatchTableOperation foreign_key_check: %v", err)
+	}
+	if len(batchRes.Rows) != 1 || len(batchRes.Columns) != 4 || len(batchRes.Rows[0]) != len(batchRes.Columns) {
+		t.Fatalf("expected 4-col FK violation row with aligned Columns, got cols=%+v rows=%+v", batchRes.Columns, batchRes.Rows)
+	}
+}
+
+func TestSplitterCommentsAndGzipImportErrorProgress(t *testing.T) {
+	ctx := context.Background()
+
+	// Comment-only semicolon segments must not produce empty statements.
+	stmts := SplitStatements("-- header comment\n;\n/* block */;\nSELECT 1;\n-- trailing\n;")
+	if len(stmts) != 1 || stmts[0] != "SELECT 1" {
+		t.Fatalf("unexpected SplitStatements output for comment-only semicolons: %#v", stmts)
+	}
+
+	srcFile := filepath.Join(t.TempDir(), "src.sqlite")
+	src := openTestSQLite(t, srcFile, true, false)
+	if _, err := src.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL:      `CREATE TABLE items (id INTEGER PRIMARY KEY, payload ANY); INSERT INTO items VALUES (1, CAST('hello' AS BLOB));`,
+	}, nil); err != nil {
+		t.Fatalf("seed items: %v", err)
+	}
+	var sqlDump bytes.Buffer
+	if err := src.Export(ctx, db.ExportRequest{Database: "main", Format: "sql", IncludeStructure: true, IncludeData: true}, &sqlDump); err != nil {
+		t.Fatalf("Export sql: %v", err)
+	}
+	// BLOB values on ANY columns must stay X'...' hex literals so storage class isn't downgraded to TEXT.
+	if !strings.Contains(sqlDump.String(), "X'68656c6c6f'") {
+		t.Fatalf("expected X'...' hex literal for BLOB value on ANY column, got:\n%s", sqlDump.String())
+	}
+
+	// Gzip-compressed SQL import must work transparently.
+	var gzSQL bytes.Buffer
+	gw := gzip.NewWriter(&gzSQL)
+	if _, err := gw.Write(sqlDump.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dstFile := filepath.Join(t.TempDir(), "dst_gz.sqlite")
+	dst := openTestSQLite(t, dstFile, true, false)
+	if err := dst.ImportSQL(ctx, "main", &gzSQL, int64(gzSQL.Len()), true, nil); err != nil {
+		t.Fatalf("ImportSQL gzip: %v", err)
+	}
+	rows, err := dst.QueryRows(ctx, db.RowQueryRequest{Database: "main", Table: "items", Page: 1, PageSize: 10})
+	if err != nil || rows.TotalRows != 1 {
+		t.Fatalf("expected 1 row from gzip SQL import, got %+v err=%v", rows, err)
+	}
+
+	// Gzip CSV import + ImportController pause/resume + error phase reporting.
+	var gzCSV bytes.Buffer
+	gcw := gzip.NewWriter(&gzCSV)
+	if _, err := gcw.Write([]byte("id,payload\n2,world\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := gcw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := &db.ImportController{}
+	var phases []string
+	if err := dst.ImportCSV(db.WithImportController(ctx, ctrl), "main", "items", &gzCSV, int64(gzCSV.Len()), true, func(p db.ImportProgress) {
+		phases = append(phases, p.Phase)
+	}); err != nil {
+		t.Fatalf("ImportCSV gzip: %v", err)
+	}
+	if len(phases) == 0 || phases[len(phases)-1] != "done" {
+		t.Fatalf("expected progress phases ending in done, got %v", phases)
+	}
+
+	// Import error must emit Phase="error".
+	var errEvents []db.ImportProgress
+	err = dst.ImportSQL(ctx, "main", strings.NewReader("INVALID SQL SYNTAX;"), 19, true, func(p db.ImportProgress) {
+		if p.Phase == "error" {
+			errEvents = append(errEvents, p)
+		}
+	})
+	if err == nil || len(errEvents) == 0 || errEvents[0].Error == "" {
+		t.Fatalf("expected ImportSQL failure to emit Phase='error', got err=%v events=%+v", err, errEvents)
 	}
 }
 

@@ -118,7 +118,7 @@ func main() {
 			DisableEscapeExitsFullscreen: true,
 			About: &mac.AboutInfo{
 				Title:   "WooDB",
-				Message: fmt.Sprintf("Modern MySQL & MariaDB IDE\nVersion %s", desktopApp.Version()),
+				Message: fmt.Sprintf("Modern MySQL, MariaDB, PostgreSQL & SQLite IDE\nVersion %s", desktopApp.Version()),
 				Icon:    appIcon,
 			},
 		},

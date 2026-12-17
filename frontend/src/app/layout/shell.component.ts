@@ -148,7 +148,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
               <span [class]="'h-2 w-2 shrink-0 rounded-full ' + connColorClass(activeSessionColor())"></span>
               <app-db-engine-icon [engine]="sess.engine" [size]="14" class="shrink-0" />
               <span class="max-w-36 truncate font-mono text-[11px] font-medium xl:max-w-44">
-                {{ sess.username }}&#64;{{ sess.label }}
+                {{ sessionDisplayLabel(sess) }}
               </span>
               @if (schemaStore.activeDatabase()) {
                 <span class="hidden max-w-24 truncate font-mono text-[11px] text-[var(--text-muted)] xl:inline">
@@ -197,7 +197,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                     </div>
                   </div>
                   <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                    {{ sess.username }}&#64;{{ connHostLabel(sess) }}
+                    {{ sessionSubLabel(sess) }}
                   </div>
                   <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
                     <span>Version: <strong class="font-mono text-[var(--text-primary)]">{{ sess.serverVersion || '-' }}</strong></span>
@@ -701,12 +701,15 @@ export class ShellComponent {
 
   readonly filteredSavedConnections = computed(() => {
     const q = this.connSearch().trim().toLowerCase();
-    const list = this.connectionStore.connections();
+    const isLocal = this.configService.config()?.mode === 'local';
+    const list = this.connectionStore
+      .connections()
+      .filter((c) => isLocal || c.engine !== 'sqlite');
     if (!q) {
       return list;
     }
     return list.filter((c) =>
-      `${c.name} ${c.username} ${c.host ?? ''} ${c.socket ?? ''} ${c.engine}`
+      `${c.name} ${c.username} ${c.host ?? ''} ${c.socket ?? ''} ${c.database ?? ''} ${c.engine}`
         .toLowerCase()
         .includes(q)
     );
@@ -838,7 +841,24 @@ export class ShellComponent {
     return 'emerald';
   }
 
+  sessionDisplayLabel(sess: SessionInfo): string {
+    if (sess.engine === 'sqlite' || !sess.username) {
+      return sess.label;
+    }
+    return `${sess.username}@${sess.label}`;
+  }
+
+  sessionSubLabel(sess: SessionInfo): string {
+    if (sess.engine === 'sqlite') {
+      return sess.database || sess.label;
+    }
+    return `${sess.username}@${this.connHostLabel(sess)}`;
+  }
+
   connHostLabel(sess: SessionInfo): string {
+    if (sess.engine === 'sqlite') {
+      return sess.database || sess.label || ':memory:';
+    }
     if (sess.socket) {
       return sess.socket;
     }
@@ -847,6 +867,9 @@ export class ShellComponent {
   }
 
   savedHostLabel(conn: SavedConnection): string {
+    if (conn.engine === 'sqlite') {
+      return conn.database || ':memory:';
+    }
     if (conn.transport === 'socket') {
       return conn.socket || 'socket';
     }

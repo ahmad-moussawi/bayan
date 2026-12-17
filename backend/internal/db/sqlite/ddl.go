@@ -5,13 +5,14 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"woodb/internal/db"
 )
 
 var (
-	reSQLiteColumnType = regexp.MustCompile(`(?i)^(?:"[A-Za-z_][A-Za-z0-9_$]*"|[A-Za-z_][A-Za-z0-9_$]*(?:\s+[A-Za-z_][A-Za-z0-9_$]*){0,2})(?:\s*\(\s*-?\d+(?:\s*,\s*-?\d+)?\s*\))?$`)
+	reSQLiteColumnType = regexp.MustCompile(`(?i)^(?:"[A-Za-z_][A-Za-z0-9_$]*"|[A-Za-z_][A-Za-z0-9_$]*(?:\s+[A-Za-z_][A-Za-z0-9_$]*){0,4})(?:\s*\(\s*-?\d+(?:\s*,\s*-?\d+)?\s*\))?$`)
 	allowedFKActions   = map[string]bool{
 		"":            true,
 		"NO ACTION":   true,
@@ -212,7 +213,7 @@ func buildCreateTableStatements(req db.CreateTableRequest, qualifyWithDB bool) (
 			def.WriteString("INTEGER PRIMARY KEY AUTOINCREMENT")
 		} else {
 			def.WriteString(colType)
-			if !col.Nullable && !(col.PrimaryKey && len(pkCols) == 1) {
+			if !col.Nullable {
 				def.WriteString(" NOT NULL")
 			}
 			if col.Default != nil {
@@ -299,24 +300,67 @@ func buildForeignKeyConstraintSQL(fk db.ForeignKeySpec) (string, error) {
 		return "", err
 	}
 
+	return buildMultiColForeignKeySQL(
+		fk.Name,
+		[]string{col},
+		refTbl,
+		[]string{refCol},
+		onDelete,
+		onUpdate,
+	)
+}
+
+func buildMultiColForeignKeySQL(fkName string, fromCols []string, refTbl string, toCols []string, onDelete, onUpdate string) (string, error) {
+	if len(fromCols) == 0 || len(fromCols) != len(toCols) {
+		return "", fmt.Errorf("%w: foreign key column count mismatch", db.ErrInvalidInput)
+	}
+	vFrom := make([]string, len(fromCols))
+	for i, c := range fromCols {
+		vc, err := validateIdentifier(c)
+		if err != nil {
+			return "", err
+		}
+		vFrom[i] = QuoteIdentifier(vc)
+	}
+	vRefTbl, err := validateIdentifier(refTbl)
+	if err != nil {
+		return "", err
+	}
+	vTo := make([]string, len(toCols))
+	for i, c := range toCols {
+		vc, err := validateIdentifier(c)
+		if err != nil {
+			return "", err
+		}
+		vTo[i] = QuoteIdentifier(vc)
+	}
+	delAct, err := validateFKAction(onDelete)
+	if err != nil {
+		return "", err
+	}
+	updAct, err := validateFKAction(onUpdate)
+	if err != nil {
+		return "", err
+	}
+
 	var b strings.Builder
-	if strings.TrimSpace(fk.Name) != "" {
-		fkName, err := validateIdentifier(fk.Name)
+	if strings.TrimSpace(fkName) != "" {
+		vName, err := validateIdentifier(fkName)
 		if err != nil {
 			return "", err
 		}
 		b.WriteString("CONSTRAINT ")
-		b.WriteString(QuoteIdentifier(fkName))
+		b.WriteString(QuoteIdentifier(vName))
 		b.WriteByte(' ')
 	}
-	fmt.Fprintf(&b, "FOREIGN KEY (%s) REFERENCES %s (%s)", QuoteIdentifier(col), QuoteIdentifier(refTbl), QuoteIdentifier(refCol))
-	if onDelete != "" {
+	fmt.Fprintf(&b, "FOREIGN KEY (%s) REFERENCES %s (%s)", strings.Join(vFrom, ", "), QuoteIdentifier(vRefTbl), strings.Join(vTo, ", "))
+	if delAct != "" && delAct != "NO ACTION" {
 		b.WriteString(" ON DELETE ")
-		b.WriteString(onDelete)
+		b.WriteString(delAct)
 	}
-	if onUpdate != "" {
+	if updAct != "" && updAct != "NO ACTION" {
 		b.WriteString(" ON UPDATE ")
-		b.WriteString(onUpdate)
+		b.WriteString(updAct)
 	}
 	return b.String(), nil
 }
@@ -588,31 +632,40 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 	if err := c.db.QueryRowContext(ctx, fmt.Sprintf("SELECT COALESCE(sql, '') FROM %s WHERE type='table' AND name = ?", master), tblName).Scan(&origTableDDL); err != nil {
 		return nil, fmt.Errorf("sqlite: load table DDL for rebuild: %w", err)
 	}
-	withoutRowID := reSQLiteWithoutRowID.MatchString(origTableDDL)
-	strictMode := reSQLiteStrict.MatchString(origTableDDL)
+	suffix := extractTableOptionsSuffix(origTableDDL)
+	withoutRowID := reSQLiteWithoutRowID.MatchString(suffix)
+	strictMode := reSQLiteStrict.MatchString(suffix)
+	savedChecks := extractTableCheckConstraints(origTableDDL)
 
-	// Capture surviving explicit indexes and triggers before dropping the original table.
-	var savedIndexes []db.IndexSpec
+	type savedIndexEntry struct {
+		spec             db.IndexSpec
+		rawSQL           string
+		affectedByRename bool
+	}
+
+	// Capture surviving explicit indexes, autoindex UNIQUE constraints, and triggers before dropping the original table.
+	var savedIndexes []savedIndexEntry
+	var savedUniqueConstraints [][]string
 	for _, idx := range schema.Indexes {
 		if idx.Primary {
 			continue
 		}
 		var explicitSQL sql.NullString
 		_ = c.db.QueryRowContext(ctx, fmt.Sprintf("SELECT sql FROM %s WHERE type='index' AND name = ?", master), idx.Name).Scan(&explicitSQL)
-		if !explicitSQL.Valid && idx.Unique {
-			// Autoindex backing an inline UNIQUE constraint; recreate explicitly as a UNIQUE index.
-			savedIndexes = append(savedIndexes, db.IndexSpec{
-				Name:    idx.Name,
-				Columns: append([]string(nil), idx.Columns...),
-				Unique:  true,
-			})
+		if !explicitSQL.Valid && idx.Unique && len(idx.Columns) > 0 {
+			// Autoindex backing a column- or table-level UNIQUE constraint; preserve as a UNIQUE(...) clause inside CREATE TABLE
+			// because SQLite reserves sqlite_autoindex_* names and forbids CREATE UNIQUE INDEX sqlite_autoindex_*.
+			savedUniqueConstraints = append(savedUniqueConstraints, append([]string(nil), idx.Columns...))
 			continue
 		}
 		if explicitSQL.Valid {
-			savedIndexes = append(savedIndexes, db.IndexSpec{
-				Name:    idx.Name,
-				Columns: append([]string(nil), idx.Columns...),
-				Unique:  idx.Unique,
+			savedIndexes = append(savedIndexes, savedIndexEntry{
+				spec: db.IndexSpec{
+					Name:    idx.Name,
+					Columns: append([]string(nil), idx.Columns...),
+					Unique:  idx.Unique,
+				},
+				rawSQL: strings.TrimRight(explicitSQL.String, "; \r\n\t"),
 			})
 		}
 	}
@@ -628,7 +681,7 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 		tRows.Close()
 	}
 
-	// Build mutable copies of columns, FKs, and indexes, plus source->destination copy mapping.
+	// Build mutable copies of columns and grouped FKs, plus source->destination copy mapping.
 	type rebuildCol struct {
 		spec      db.ColumnSpec
 		srcName   string // empty for brand-new columns
@@ -666,19 +719,13 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 		})
 	}
 
-	fks := make([]db.ForeignKeySpec, len(schema.ForeignKeys))
-	for i, fk := range schema.ForeignKeys {
-		fks[i] = db.ForeignKeySpec{
-			Name:             fk.Name,
-			Column:           fk.Column,
-			ReferencedTable:  fk.ReferencedTable,
-			ReferencedColumn: fk.ReferencedColumn,
-			OnUpdate:         fk.OnUpdate,
-			OnDelete:         fk.OnDelete,
-		}
+	fks, err := c.loadRebuildForeignKeys(ctx, dbName, tblName)
+	if err != nil {
+		return nil, err
 	}
 
 	renamedCol := make(map[string]string)
+	droppedColName := ""
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "add_column":
 		cSpec := *req.Column
@@ -729,6 +776,7 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 		if err != nil {
 			return nil, err
 		}
+		droppedColName = colName
 		kept := cols[:0]
 		for _, c := range cols {
 			if c.srcName != colName {
@@ -742,25 +790,33 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 		// Drop any FK or index bound to the dropped column.
 		keptFKs := fks[:0]
 		for _, fk := range fks {
-			if fk.Column != colName {
+			if !slicesContainsString(fk.fromCols, colName) {
 				keptFKs = append(keptFKs, fk)
 			}
 		}
 		fks = keptFKs
 		keptIdxs := savedIndexes[:0]
 		for _, ix := range savedIndexes {
-			dropIdx := false
-			for _, ic := range ix.Columns {
-				if ic == colName {
-					dropIdx = true
-					break
-				}
-			}
+			dropIdx := slicesContainsString(ix.spec.Columns, colName) || (ix.rawSQL != "" && containsSQLIdent(ix.rawSQL, colName))
 			if !dropIdx {
 				keptIdxs = append(keptIdxs, ix)
 			}
 		}
 		savedIndexes = keptIdxs
+		keptChecks := savedChecks[:0]
+		for _, chk := range savedChecks {
+			if !containsSQLIdent(chk, colName) {
+				keptChecks = append(keptChecks, chk)
+			}
+		}
+		savedChecks = keptChecks
+		keptUniques := savedUniqueConstraints[:0]
+		for _, uCols := range savedUniqueConstraints {
+			if !slicesContainsString(uCols, colName) {
+				keptUniques = append(keptUniques, uCols)
+			}
+		}
+		savedUniqueConstraints = keptUniques
 	case "add_fk":
 		if req.ForeignKey == nil {
 			return nil, fmt.Errorf("%w: foreignKey spec is required", db.ErrInvalidInput)
@@ -768,16 +824,23 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 		if _, err := buildForeignKeyConstraintSQL(*req.ForeignKey); err != nil {
 			return nil, err
 		}
-		fks = append(fks, *req.ForeignKey)
+		fks = append(fks, rebuildFK{
+			name:     req.ForeignKey.Name,
+			fromCols: []string{req.ForeignKey.Column},
+			refTable: req.ForeignKey.ReferencedTable,
+			toCols:   []string{req.ForeignKey.ReferencedColumn},
+			onUpdate: req.ForeignKey.OnUpdate,
+			onDelete: req.ForeignKey.OnDelete,
+		})
 	case "drop_fk":
 		target := strings.TrimSpace(req.ForeignKeyName)
 		if target == "" {
 			return nil, fmt.Errorf("%w: foreignKeyName is required", db.ErrInvalidInput)
 		}
-		keptFKs := make([]db.ForeignKeySpec, 0, len(fks))
+		keptFKs := make([]rebuildFK, 0, len(fks))
 		removed := false
 		for _, fk := range fks {
-			if fk.Name == target {
+			if fk.matchesName(target) {
 				removed = true
 				continue
 			}
@@ -792,17 +855,31 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 	// Update FKs & indexes if a column was renamed.
 	for oldN, newN := range renamedCol {
 		for i := range fks {
-			if fks[i].Column == oldN {
-				fks[i].Column = newN
-			}
-		}
-		for i := range savedIndexes {
-			for j := range savedIndexes[i].Columns {
-				if savedIndexes[i].Columns[j] == oldN {
-					savedIndexes[i].Columns[j] = newN
+			for j := range fks[i].fromCols {
+				if fks[i].fromCols[j] == oldN {
+					fks[i].fromCols[j] = newN
 				}
 			}
 		}
+		for i := range savedIndexes {
+			if savedIndexes[i].rawSQL != "" && containsSQLIdent(savedIndexes[i].rawSQL, oldN) {
+				savedIndexes[i].affectedByRename = true
+			}
+			for j := range savedIndexes[i].spec.Columns {
+				if savedIndexes[i].spec.Columns[j] == oldN {
+					savedIndexes[i].spec.Columns[j] = newN
+					savedIndexes[i].affectedByRename = true
+				}
+			}
+		}
+		for i := range savedUniqueConstraints {
+			for j := range savedUniqueConstraints[i] {
+				if savedUniqueConstraints[i][j] == oldN {
+					savedUniqueConstraints[i][j] = newN
+				}
+			}
+		}
+		_ = droppedColName
 	}
 
 	tmpName := "__woodb_rebuild_" + tblName
@@ -817,15 +894,38 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 	}
 
 	createParts, err := buildCreateTableStatements(db.CreateTableRequest{
-		Database:    dbName,
-		Name:        tmpName,
-		Columns:     colSpecs,
-		ForeignKeys: fks,
+		Database: dbName,
+		Name:     tmpName,
+		Columns:  colSpecs,
 	}, true)
 	if err != nil {
 		return nil, err
 	}
+	var extraClauses []string
+	for _, fk := range fks {
+		fkClause, fkErr := buildMultiColForeignKeySQL(fk.name, fk.fromCols, fk.refTable, fk.toCols, fk.onDelete, fk.onUpdate)
+		if fkErr != nil {
+			return nil, fkErr
+		}
+		extraClauses = append(extraClauses, fkClause)
+	}
+	for _, uCols := range savedUniqueConstraints {
+		qU := make([]string, len(uCols))
+		for i, colName := range uCols {
+			qU[i] = QuoteIdentifier(colName)
+		}
+		extraClauses = append(extraClauses, fmt.Sprintf("UNIQUE (%s)", strings.Join(qU, ", ")))
+	}
+	extraClauses = append(extraClauses, savedChecks...)
+
 	createTempSQL := createParts[0]
+	if len(extraClauses) > 0 {
+		closeIdx := strings.LastIndex(createTempSQL, "\n)")
+		if closeIdx >= 0 {
+			createTempSQL = createTempSQL[:closeIdx] + ",\n  " + strings.Join(extraClauses, ",\n  ") + createTempSQL[closeIdx:]
+		}
+	}
+
 	var suffixes []string
 	if withoutRowID {
 		suffixes = append(suffixes, "WITHOUT ROWID")
@@ -849,18 +949,23 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 	txStmts = append(txStmts, fmt.Sprintf("DROP TABLE %s", tblRef))
 	txStmts = append(txStmts, fmt.Sprintf("ALTER TABLE %s RENAME TO %s", tmpRef, QuoteIdentifier(tblName)))
 
-	for _, idx := range savedIndexes {
-		idxStmt, idxErr := buildIndexStatementSQL(dbName, tblName, idx, true)
+	for _, ix := range savedIndexes {
+		if ix.rawSQL != "" && !ix.affectedByRename {
+			txStmts = append(txStmts, qualifyCreateObjectSQL(ix.rawSQL, "INDEX", dbName))
+			continue
+		}
+		idxStmt, idxErr := buildIndexStatementSQL(dbName, tblName, ix.spec, true)
 		if idxErr != nil {
 			return nil, idxErr
 		}
 		txStmts = append(txStmts, idxStmt)
 	}
 	for _, trigSQL := range savedTriggers {
-		txStmts = append(txStmts, trigSQL)
+		txStmts = append(txStmts, qualifyCreateObjectSQL(trigSQL, "TRIGGER", dbName))
 	}
 
-	fkCheckSQL := fmt.Sprintf("PRAGMA %s.foreign_key_check(%s)", QuoteIdentifier(dbName), QuoteIdentifier(tblName))
+	// Database-wide foreign_key_check validates both outbound FKs and child tables referencing this table.
+	fkCheckSQL := fmt.Sprintf("PRAGMA %s.foreign_key_check", QuoteIdentifier(dbName))
 
 	var previewLines []string
 	previewLines = append(previewLines, "-- 12-step SQLite table rebuild")
@@ -880,6 +985,276 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 		postTxPragmas: []string{"PRAGMA foreign_keys = ON"},
 		fullPreview:   strings.Join(previewLines, "\n"),
 	}, nil
+}
+
+type rebuildFK struct {
+	id       int
+	name     string
+	fromCols []string
+	refTable string
+	toCols   []string
+	onUpdate string
+	onDelete string
+	aliases  []string
+}
+
+func (f rebuildFK) matchesName(target string) bool {
+	if f.name == target {
+		return true
+	}
+	for _, a := range f.aliases {
+		if a == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Conn) loadRebuildForeignKeys(ctx context.Context, dbName, tblName string) ([]rebuildFK, error) {
+	q := fmt.Sprintf("PRAGMA %s.foreign_key_list(%s)", QuoteIdentifier(dbName), quoteStringLiteral(tblName))
+	fkRows, err := c.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, nil
+	}
+	type rawRow struct {
+		id, seq                               int
+		refTable, fromCol, toCol, onUp, onDel string
+	}
+	var rows []rawRow
+	for fkRows.Next() {
+		var r rawRow
+		var match string
+		if fkRows.Scan(&r.id, &r.seq, &r.refTable, &r.fromCol, &r.toCol, &r.onUp, &r.onDel, &match) == nil {
+			rows = append(rows, r)
+		}
+	}
+	if err := fkRows.Err(); err != nil {
+		fkRows.Close()
+		return nil, fmt.Errorf("sqlite: inspect foreign keys %s.%s: %w", dbName, tblName, err)
+	}
+	fkRows.Close()
+
+	grouped := make(map[int][]rawRow)
+	var idOrder []int
+	for _, r := range rows {
+		if _, exists := grouped[r.id]; !exists {
+			idOrder = append(idOrder, r.id)
+		}
+		grouped[r.id] = append(grouped[r.id], r)
+	}
+
+	out := make([]rebuildFK, 0, len(idOrder))
+	for _, id := range idOrder {
+		grp := grouped[id]
+		sort.Slice(grp, func(i, j int) bool { return grp[i].seq < grp[j].seq })
+		rfk := rebuildFK{
+			id:       id,
+			name:     fmt.Sprintf("fk_%s_%d", tblName, id),
+			refTable: grp[0].refTable,
+			onUpdate: grp[0].onUp,
+			onDelete: grp[0].onDel,
+			aliases:  []string{fmt.Sprintf("fk_%s_%d", tblName, id)},
+		}
+		for _, r := range grp {
+			rfk.aliases = append(rfk.aliases, fmt.Sprintf("fk_%s_%d_%d", tblName, r.id, r.seq))
+			toCol := r.toCol
+			if toCol == "" {
+				toCol = c.lookupPKColumnByPos(ctx, dbName, r.refTable, r.seq+1)
+			}
+			rfk.fromCols = append(rfk.fromCols, r.fromCol)
+			rfk.toCols = append(rfk.toCols, toCol)
+		}
+		out = append(out, rfk)
+	}
+	return out, nil
+}
+
+func slicesContainsString(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+func containsSQLIdent(sqlText, targetIdent string) bool {
+	n := len(sqlText)
+	for i := 0; i < n; {
+		i = skipSpaceAndComments(sqlText, i)
+		if i >= n {
+			return false
+		}
+		if sqlText[i] == '\'' {
+			next, _ := skipQuotedToken(sqlText, i)
+			i = next
+			continue
+		}
+		if tok, next, ok := readSQLiteIdentToken(sqlText, i); ok {
+			if strings.EqualFold(tok, targetIdent) {
+				return true
+			}
+			i = next
+			continue
+		}
+		i++
+	}
+	return false
+}
+
+func extractTableCheckConstraints(origDDL string) []string {
+	// Locate outer (...) body of CREATE TABLE.
+	n := len(origDDL)
+	openIdx := -1
+	closeIdx := -1
+	depth := 0
+	for i := 0; i < n; {
+		if origDDL[i] == '-' && i+1 < n && origDDL[i+1] == '-' {
+			i += 2
+			for i < n && origDDL[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if origDDL[i] == '/' && i+1 < n && origDDL[i+1] == '*' {
+			end := strings.Index(origDDL[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i = i + 2 + end + 2
+			continue
+		}
+		if next, skipped := skipQuotedToken(origDDL, i); skipped {
+			i = next
+			continue
+		}
+		switch origDDL[i] {
+		case '(':
+			if depth == 0 && openIdx < 0 {
+				openIdx = i
+			}
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+				if depth == 0 && openIdx >= 0 {
+					closeIdx = i
+				}
+			}
+		}
+		if closeIdx >= 0 {
+			break
+		}
+		i++
+	}
+	if openIdx < 0 || closeIdx <= openIdx {
+		return nil
+	}
+
+	body := origDDL[openIdx+1 : closeIdx]
+	var items []string
+	start := 0
+	depth = 0
+	for i := 0; i < len(body); {
+		if body[i] == '-' && i+1 < len(body) && body[i+1] == '-' {
+			i += 2
+			for i < len(body) && body[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if body[i] == '/' && i+1 < len(body) && body[i+1] == '*' {
+			end := strings.Index(body[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i = i + 2 + end + 2
+			continue
+		}
+		if next, skipped := skipQuotedToken(body, i); skipped {
+			i = next
+			continue
+		}
+		switch body[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				items = append(items, strings.TrimSpace(body[start:i]))
+				start = i + 1
+			}
+		}
+		i++
+	}
+	if tail := strings.TrimSpace(body[start:]); tail != "" {
+		items = append(items, tail)
+	}
+
+	var checks []string
+	for _, item := range items {
+		tok1, p1, ok1 := readSQLiteIdentToken(item, 0)
+		if !ok1 {
+			continue
+		}
+		if strings.EqualFold(tok1, "CHECK") {
+			checks = append(checks, item)
+			continue
+		}
+		if strings.EqualFold(tok1, "CONSTRAINT") {
+			if _, p2, ok2 := readSQLiteIdentToken(item, p1); ok2 {
+				if tok3, _, ok3 := readSQLiteIdentToken(item, p2); ok3 && strings.EqualFold(tok3, "CHECK") {
+					checks = append(checks, item)
+				}
+			}
+		}
+	}
+	return checks
+}
+
+// qualifyCreateObjectSQL prefixes CREATE [UNIQUE] INDEX / CREATE [TEMP] TRIGGER statements
+// with dbName when operating on an attached SQLite database.
+func qualifyCreateObjectSQL(rawSQL, kind, dbName string) string {
+	if dbName == "" || strings.EqualFold(dbName, defaultDatabaseName) {
+		return rawSQL
+	}
+	pos := 0
+	for {
+		tok, next, ok := readSQLiteIdentToken(rawSQL, pos)
+		if !ok {
+			return rawSQL
+		}
+		pos = next
+		if strings.EqualFold(tok, kind) {
+			break
+		}
+	}
+	// Skip optional IF NOT EXISTS.
+	tok, next, ok := readSQLiteIdentToken(rawSQL, pos)
+	if !ok {
+		return rawSQL
+	}
+	if strings.EqualFold(tok, "IF") {
+		if notTok, p2, ok2 := readSQLiteIdentToken(rawSQL, next); ok2 && strings.EqualFold(notTok, "NOT") {
+			if exTok, p3, ok3 := readSQLiteIdentToken(rawSQL, p2); ok3 && strings.EqualFold(exTok, "EXISTS") {
+				pos = p3
+			}
+		}
+	}
+	nameStart := skipSpaceAndComments(rawSQL, pos)
+	_, afterName, okName := readSQLiteIdentToken(rawSQL, nameStart)
+	if !okName {
+		return rawSQL
+	}
+	afterName = skipSpaceAndComments(rawSQL, afterName)
+	if afterName < len(rawSQL) && rawSQL[afterName] == '.' {
+		// Already schema-qualified.
+		return rawSQL
+	}
+	return rawSQL[:nameStart] + QuoteIdentifier(dbName) + "." + rawSQL[nameStart:]
 }
 
 func unquoteSQLiteDefaultLiteral(raw string) (string, bool) {
@@ -1171,23 +1546,33 @@ func (c *Conn) execBatchTableOps(ctx context.Context, dbName string, tables []st
 		return &db.DDLResult{SQL: previewSQL, Executed: true}, nil
 	}
 
-	var allRows [][]any
-	var resultCols []db.ResultColumn
+	var realRows [][]any
+	var realCols []db.ResultColumn
 	for _, s := range stmts {
-		res, err := c.execMaintenanceQuery(ctx, s, false)
+		res, isRealRows, err := c.execMaintenanceQueryWithMeta(ctx, s, false)
 		if err != nil {
 			return nil, err
 		}
-		if len(resultCols) == 0 && len(res.Columns) > 0 {
-			resultCols = res.Columns
+		if isRealRows {
+			if len(realCols) == 0 && len(res.Columns) > 0 {
+				realCols = res.Columns
+			}
+			realRows = append(realRows, res.Rows...)
 		}
-		allRows = append(allRows, res.Rows...)
+	}
+	if len(realRows) > 0 {
+		return &db.DDLResult{
+			SQL:      previewSQL,
+			Executed: true,
+			Columns:  realCols,
+			Rows:     realRows,
+		}, nil
 	}
 	return &db.DDLResult{
 		SQL:      previewSQL,
 		Executed: true,
-		Columns:  resultCols,
-		Rows:     allRows,
+		Columns:  []db.ResultColumn{{Name: "Status", Type: "TEXT"}},
+		Rows:     [][]any{{"ok"}},
 	}, nil
 }
 
@@ -1198,35 +1583,41 @@ func (c *Conn) sqliteSequenceExists(ctx context.Context, dbName string) bool {
 }
 
 func (c *Conn) execMaintenanceQuery(ctx context.Context, stmt string, preview bool) (*db.DDLResult, error) {
+	res, _, err := c.execMaintenanceQueryWithMeta(ctx, stmt, preview)
+	return res, err
+}
+
+func (c *Conn) execMaintenanceQueryWithMeta(ctx context.Context, stmt string, preview bool) (*db.DDLResult, bool, error) {
 	if preview {
-		return &db.DDLResult{SQL: stmt + ";", Executed: false}, nil
+		return &db.DDLResult{SQL: stmt + ";", Executed: false}, false, nil
 	}
 	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(stmt)), "PRAGMA ") {
 		sqlConn, err := c.db.Conn(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("sqlite: acquire maintenance connection: %w", err)
+			return nil, false, fmt.Errorf("sqlite: acquire maintenance connection: %w", err)
 		}
 		defer sqlConn.Close()
 		cols, rows, _, err := execSelectStatement(ctx, sqlConn, stmt, defaultQueryMaxRows)
 		if err != nil {
-			return nil, fmt.Errorf("sqlite: %s: %w", stmt, err)
+			return nil, false, fmt.Errorf("sqlite: %s: %w", stmt, err)
 		}
 		if len(rows) == 0 {
 			cols = []db.ResultColumn{{Name: "Status", Type: "TEXT"}}
 			rows = [][]any{{"ok"}}
+			return &db.DDLResult{SQL: stmt + ";", Executed: true, Columns: cols, Rows: rows}, false, nil
 		}
-		return &db.DDLResult{SQL: stmt + ";", Executed: true, Columns: cols, Rows: rows}, nil
+		return &db.DDLResult{SQL: stmt + ";", Executed: true, Columns: cols, Rows: rows}, true, nil
 	}
 
 	if _, err := c.db.ExecContext(ctx, stmt); err != nil {
-		return nil, fmt.Errorf("sqlite: %s: %w", stmt, err)
+		return nil, false, fmt.Errorf("sqlite: %s: %w", stmt, err)
 	}
 	return &db.DDLResult{
 		SQL:      stmt + ";",
 		Executed: true,
 		Columns:  []db.ResultColumn{{Name: "Status", Type: "TEXT"}},
 		Rows:     [][]any{{"ok"}},
-	}, nil
+	}, false, nil
 }
 
 // DatabaseOperation executes database-wide SQLite maintenance operations.

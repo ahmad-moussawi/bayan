@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 
@@ -17,6 +18,8 @@ import (
 )
 
 const defaultDatabaseName = "main"
+
+var memDBCounter atomic.Uint64
 
 func init() {
 	db.Register(db.EngineSQLite, &Driver{})
@@ -95,6 +98,13 @@ func (d *Driver) Open(ctx context.Context, cfg db.ConnectionConfig) (db.Conn, er
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("sqlite: read version: %w", err)
 	}
+	if !isMemory {
+		var masterCount int
+		if err := sqlDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master").Scan(&masterCount); err != nil {
+			_ = sqlDB.Close()
+			return nil, fmt.Errorf("sqlite: verify database %q: %w", resolvedPath, err)
+		}
+	}
 
 	return &Conn{
 		db:       sqlDB,
@@ -113,8 +123,10 @@ func buildSQLiteDSN(resolvedPath string, readOnly, createIfMissing bool) string 
 	}
 
 	if resolvedPath == ":memory:" {
+		id := memDBCounter.Add(1)
+		q.Set("mode", "memory")
 		q.Set("cache", "shared")
-		return "file::memory:?" + q.Encode()
+		return fmt.Sprintf("file:woodb_mem_%d?%s", id, q.Encode())
 	}
 
 	switch {

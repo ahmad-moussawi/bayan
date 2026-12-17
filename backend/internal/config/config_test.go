@@ -256,4 +256,41 @@ func TestSQLiteServerPathValidation(t *testing.T) {
 	if _, err := cfg.ValidateSQLitePath(missingFile, true); err != nil {
 		t.Fatalf("expected missing SQLite path with createIfMissing inside allowed dir to pass: %v", err)
 	}
+
+	// Dangling symlink pointing outside allowedDir must be rejected even when createIfMissing=true.
+	danglingOutside := filepath.Join(allowedDir, "dangling.sqlite")
+	if err := os.Symlink(filepath.Join(otherDir, "nonexistent_outside.sqlite"), danglingOutside); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ValidateSQLitePath(danglingOutside, true); err == nil {
+		t.Fatal("expected dangling symlink to outside file to be rejected even when createIfMissing=true")
+	}
+
+	// Intra-directory symlink pointing to wrong extension must fail allowed_sqlite_patterns check.
+	intraPatternBypass := filepath.Join(allowedDir, "disguised.sqlite")
+	if err := os.Symlink(wrongExtFile, intraPatternBypass); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ValidateSQLitePath(intraPatternBypass, false); err == nil {
+		t.Fatal("expected intra-directory symlink to non-matching extension to be rejected")
+	}
+
+	// Directory matching pattern must be rejected.
+	dirWithExt := filepath.Join(allowedDir, "folder.sqlite")
+	if err := os.MkdirAll(dirWithExt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ValidateSQLitePath(dirWithExt, false); err == nil {
+		t.Fatal("expected directory path to be rejected as SQLite database")
+	}
+
+	// ReadOnly server preset with CreateIfMissing=true on missing file must fail validate().
+	roYAML := filepath.Join(tmp, "ro_sqlite.yaml")
+	roCfgContent := "mode: server\nallowed_sqlite_dirs:\n  - " + allowedDir + "\nservers:\n  - id: ro-missing\n    engine: sqlite\n    database: " + filepath.Join(allowedDir, "ro_new.sqlite") + "\n    read_only: true\n    create_if_missing: true\n"
+	if err := os.WriteFile(roYAML, []byte(roCfgContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(roYAML, Overrides{}); err == nil {
+		t.Fatal("expected validate() to reject read_only SQLite preset pointing to missing file even when create_if_missing=true")
+	}
 }

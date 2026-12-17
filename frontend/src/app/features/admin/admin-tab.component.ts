@@ -452,7 +452,7 @@ const PRIVILEGE_LIST = [
               [(ngModel)]="varFilter"
               name="varFilter"
               type="search"
-              placeholder="Filter global variables (e.g. max_connections)..."
+              [placeholder]="isSqlite() ? 'Filter PRAGMAs (e.g. journal_mode)...' : 'Filter global variables (e.g. max_connections)...'"
               class="w-80 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 font-mono"
             />
             <button

@@ -2,10 +2,16 @@ package sqlite
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"strings"
 	"unicode"
+	"unicode/utf8"
+
+	"woodb/internal/db"
 )
+
+const maxImportStatementBytes = 64 * 1024 * 1024 // 64 MiB per statement guard
 
 // SplitStatements splits a SQLite SQL script into individual statements while respecting
 // comments, string/identifier literals, and CREATE TRIGGER ... BEGIN ... END blocks.
@@ -16,6 +22,23 @@ func SplitStatements(sqlText string) []string {
 		return nil
 	})
 	return out
+}
+
+func readBoundedLine(br *bufio.Reader, maxBytes int) (string, error) {
+	frag, err := br.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		return string(frag), err
+	}
+	var b strings.Builder
+	b.Write(frag)
+	for err == bufio.ErrBufferFull {
+		if b.Len() > maxBytes {
+			return "", fmt.Errorf("%w: SQL statement line exceeds %d bytes", db.ErrInvalidInput, maxBytes)
+		}
+		frag, err = br.ReadSlice('\n')
+		b.Write(frag)
+	}
+	return b.String(), err
 }
 
 func readSQLiteImportStream(r io.Reader, onStmt func(string) error) error {
@@ -46,7 +69,7 @@ func readSQLiteImportStream(r io.Reader, onStmt func(string) error) error {
 		stmt := strings.TrimSpace(buf.String())
 		buf.Reset()
 		resetTriggerState()
-		if stmt == "" {
+		if !hasSQLContent(stmt) {
 			return nil
 		}
 		return onStmt(stmt)
@@ -106,7 +129,12 @@ func readSQLiteImportStream(r io.Reader, onStmt func(string) error) error {
 	}
 
 	for {
-		line, err := br.ReadString('\n')
+		line, err := readBoundedLine(br, maxImportStatementBytes)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			if len(line) == 0 {
+				return err
+			}
+		}
 		n := len(line)
 		for i := 0; i < n; {
 			ch := line[i]
@@ -248,6 +276,10 @@ func readSQLiteImportStream(r io.Reader, onStmt func(string) error) error {
 			i++
 		}
 
+		if buf.Len() > maxImportStatementBytes {
+			return fmt.Errorf("%w: SQL statement exceeds %d bytes", db.ErrInvalidInput, maxImportStatementBytes)
+		}
+
 		if err != nil {
 			if err == io.EOF {
 				break
@@ -274,23 +306,142 @@ func hasSQLContent(s string) bool {
 }
 
 func stripLeadingComments(s string) string {
-	for {
-		s = strings.TrimLeftFunc(s, unicode.IsSpace)
-		switch {
-		case strings.HasPrefix(s, "--"):
-			idx := strings.IndexByte(s, '\n')
-			if idx == -1 {
-				return ""
-			}
-			s = s[idx+1:]
-		case strings.HasPrefix(s, "/*"):
-			end := strings.Index(s[2:], "*/")
-			if end == -1 {
-				return ""
-			}
-			s = s[2+end+2:]
-		default:
-			return s
-		}
+	idx := skipSpaceAndComments(s, 0)
+	if idx >= len(s) {
+		return ""
 	}
+	return s[idx:]
+}
+
+// skipSpaceAndComments advances pos past whitespace, `-- ...` line comments, and `/* ... */` block comments.
+func skipSpaceAndComments(s string, pos int) int {
+	n := len(s)
+	for pos < n {
+		r, w := utf8.DecodeRuneInString(s[pos:])
+		if unicode.IsSpace(r) {
+			pos += w
+			continue
+		}
+		if s[pos] == '-' && pos+1 < n && s[pos+1] == '-' {
+			pos += 2
+			for pos < n && s[pos] != '\n' {
+				pos++
+			}
+			continue
+		}
+		if s[pos] == '/' && pos+1 < n && s[pos+1] == '*' {
+			end := strings.Index(s[pos+2:], "*/")
+			if end < 0 {
+				return n
+			}
+			pos = pos + 2 + end + 2
+			continue
+		}
+		break
+	}
+	return pos
+}
+
+// skipQuotedToken advances past a `'...'`, `"..."`, `` `...` ``, or `[...]` token starting at pos.
+func skipQuotedToken(s string, pos int) (int, bool) {
+	n := len(s)
+	if pos >= n {
+		return pos, false
+	}
+	switch s[pos] {
+	case '\'', '"', '`':
+		q := s[pos]
+		i := pos + 1
+		for i < n {
+			if s[i] == q {
+				if i+1 < n && s[i+1] == q {
+					i += 2
+					continue
+				}
+				return i + 1, true
+			}
+			i++
+		}
+		return n, true
+	case '[':
+		i := pos + 1
+		for i < n {
+			if s[i] == ']' {
+				return i + 1, true
+			}
+			i++
+		}
+		return n, true
+	default:
+		return pos, false
+	}
+}
+
+// readSQLiteIdentToken skips leading whitespace/comments and reads an unquoted or quoted SQLite identifier.
+func readSQLiteIdentToken(s string, pos int) (string, int, bool) {
+	pos = skipSpaceAndComments(s, pos)
+	n := len(s)
+	if pos >= n {
+		return "", pos, false
+	}
+	switch s[pos] {
+	case '"', '`':
+		q := s[pos]
+		end, _ := skipQuotedToken(s, pos)
+		if end <= pos+1 || s[end-1] != q {
+			return "", pos, false
+		}
+		inner := s[pos+1 : end-1]
+		return strings.ReplaceAll(inner, string([]byte{q, q}), string(q)), end, true
+	case '[':
+		end, _ := skipQuotedToken(s, pos)
+		if end <= pos+1 || s[end-1] != ']' {
+			return "", pos, false
+		}
+		return s[pos+1 : end-1], end, true
+	default:
+		if !isWordByte(s[pos]) {
+			return "", pos, false
+		}
+		start := pos
+		for pos < n && isWordByte(s[pos]) {
+			pos++
+		}
+		return s[start:pos], pos, true
+	}
+}
+
+// stripSQLiteQuotesAndComments replaces string literals, quoted identifiers, and comments with spaces
+// so keyword matching inspects only unquoted SQL structure.
+func stripSQLiteQuotesAndComments(sqlText string) string {
+	var b strings.Builder
+	b.Grow(len(sqlText))
+	n := len(sqlText)
+	for i := 0; i < n; {
+		if sqlText[i] == '-' && i+1 < n && sqlText[i+1] == '-' {
+			b.WriteByte(' ')
+			i += 2
+			for i < n && sqlText[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if sqlText[i] == '/' && i+1 < n && sqlText[i+1] == '*' {
+			b.WriteByte(' ')
+			end := strings.Index(sqlText[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i = i + 2 + end + 2
+			continue
+		}
+		if next, ok := skipQuotedToken(sqlText, i); ok {
+			b.WriteByte(' ')
+			i = next
+			continue
+		}
+		b.WriteByte(sqlText[i])
+		i++
+	}
+	return b.String()
 }

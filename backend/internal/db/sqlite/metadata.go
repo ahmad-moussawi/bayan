@@ -14,10 +14,70 @@ import (
 )
 
 var (
-	reNumericCountPrefix = regexp.MustCompile(`^\d+`)
-	reSQLiteWithoutRowID = regexp.MustCompile(`(?i)\bWITHOUT\s+ROWID\b`)
-	reSQLiteStrict       = regexp.MustCompile(`(?i)\bSTRICT\b`)
+	reNumericCountPrefix  = regexp.MustCompile(`^\d+`)
+	reSQLiteWithoutRowID  = regexp.MustCompile(`(?i)\bWITHOUT\s+ROWID\b`)
+	reSQLiteStrict        = regexp.MustCompile(`(?i)\bSTRICT\b`)
+	reSQLiteAutoIncrement = regexp.MustCompile(`(?i)\bAUTOINCREMENT\b`)
 )
+
+func extractTableOptionsSuffix(rawDDL string) string {
+	depth := 0
+	lastClose := -1
+	n := len(rawDDL)
+	for i := 0; i < n; {
+		if rawDDL[i] == '-' && i+1 < n && rawDDL[i+1] == '-' {
+			i += 2
+			for i < n && rawDDL[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if rawDDL[i] == '/' && i+1 < n && rawDDL[i+1] == '*' {
+			end := strings.Index(rawDDL[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i = i + 2 + end + 2
+			continue
+		}
+		if next, skipped := skipQuotedToken(rawDDL, i); skipped {
+			i = next
+			continue
+		}
+		switch rawDDL[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth == 1 {
+				lastClose = i
+			}
+			if depth > 0 {
+				depth--
+			}
+		}
+		i++
+	}
+	if lastClose < 0 || lastClose+1 >= n {
+		return ""
+	}
+	return stripSQLiteQuotesAndComments(rawDDL[lastClose+1:])
+}
+
+func detectTableEngine(rawDDL string) string {
+	suffix := extractTableOptionsSuffix(rawDDL)
+	hasWithoutRowID := reSQLiteWithoutRowID.MatchString(suffix)
+	hasStrict := reSQLiteStrict.MatchString(suffix)
+	switch {
+	case hasWithoutRowID && hasStrict:
+		return "WITHOUT ROWID, STRICT"
+	case hasWithoutRowID:
+		return "WITHOUT ROWID"
+	case hasStrict:
+		return "STRICT"
+	default:
+		return "SQLite"
+	}
+}
 
 func sqliteMasterTable(dbName string) string {
 	return QuoteIdentifier(dbName) + ".sqlite_master"
@@ -196,14 +256,7 @@ func (c *Conn) ListObjects(ctx context.Context, database string) (*db.DatabaseOb
 		}
 
 		totalSize := dbstatSizes[o.name]
-		eng := "SQLite"
-		upperDDL := strings.ToUpper(o.sql)
-		switch {
-		case strings.Contains(upperDDL, "WITHOUT ROWID"):
-			eng = "WITHOUT ROWID"
-		case strings.Contains(upperDDL, "STRICT"):
-			eng = "STRICT"
-		}
+		eng := detectTableEngine(o.sql)
 
 		var autoInc *int64
 		if seq, ok := seqValues[o.name]; ok {
@@ -306,15 +359,10 @@ func (c *Conn) GetTableSchema(ctx context.Context, database, table string) (*db.
 		return nil, fmt.Errorf("sqlite: lookup relation %s.%s: %w", dbName, tblName, err)
 	}
 
-	upperDDL := strings.ToUpper(rawSQL)
-	hasAutoIncKeyword := strings.Contains(upperDDL, "AUTOINCREMENT")
-	engineLabel := "SQLite"
+	hasAutoIncKeyword := reSQLiteAutoIncrement.MatchString(stripSQLiteQuotesAndComments(rawSQL))
+	engineLabel := detectTableEngine(rawSQL)
 	if objType == "view" {
 		engineLabel = "VIEW"
-	} else if strings.Contains(upperDDL, "WITHOUT ROWID") {
-		engineLabel = "WITHOUT ROWID"
-	} else if strings.Contains(upperDDL, "STRICT") {
-		engineLabel = "STRICT"
 	}
 
 	schema := &db.TableSchema{
@@ -460,7 +508,7 @@ func (c *Conn) GetTableSchema(ctx context.Context, database, table string) (*db.
 		for _, fk := range rawFKs {
 			toCol := fk.toCol
 			if toCol == "" {
-				toCol = c.lookupFirstPKColumn(ctx, dbName, fk.refTable)
+				toCol = c.lookupPKColumnByPos(ctx, dbName, fk.refTable, fk.seq+1)
 			}
 			fkName := fmt.Sprintf("fk_%s_%d_%d", tblName, fk.id, fk.seq)
 			schema.ForeignKeys = append(schema.ForeignKeys, db.ForeignKeyInfo{
@@ -497,7 +545,10 @@ func (c *Conn) fetchIndexColumns(ctx context.Context, dbName, idxName string) []
 	return cols
 }
 
-func (c *Conn) lookupFirstPKColumn(ctx context.Context, dbName, refTable string) string {
+func (c *Conn) lookupPKColumnByPos(ctx context.Context, dbName, refTable string, pos int) string {
+	if pos < 1 {
+		pos = 1
+	}
 	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA %s.table_info(%s)", QuoteIdentifier(dbName), quoteStringLiteral(refTable)))
 	if err != nil {
 		return ""
@@ -508,7 +559,7 @@ func (c *Conn) lookupFirstPKColumn(ctx context.Context, dbName, refTable string)
 		var name, typ string
 		var dflt sql.NullString
 		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil {
-			if pk == 1 {
+			if pk == pos {
 				return name
 			}
 		}

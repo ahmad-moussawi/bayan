@@ -53,14 +53,7 @@ func (c *Conn) ListProgrammables(ctx context.Context, database string) (*db.Data
 				Status: "VALID",
 			})
 		} else {
-			timing := ""
-			if m := reTriggerTiming.FindString(sqlText); m != "" {
-				timing = strings.ToUpper(strings.Join(strings.Fields(m), " "))
-			}
-			event := ""
-			if matches := reTriggerEvent.FindAllString(sqlText, 1); len(matches) > 0 {
-				event = strings.ToUpper(matches[0])
-			}
+			timing, event := parseTriggerTimingAndEvent(sqlText)
 			out.Triggers = append(out.Triggers, db.ProgrammableSummary{
 				Name:   name,
 				Kind:   "trigger",
@@ -74,6 +67,64 @@ func (c *Conn) ListProgrammables(ctx context.Context, database string) (*db.Data
 		return nil, fmt.Errorf("sqlite: list programmables: %w", err)
 	}
 	return out, nil
+}
+
+func parseTriggerTimingAndEvent(sqlText string) (timing, event string) {
+	pos := 0
+	tok, next, ok := readSQLiteIdentToken(sqlText, pos)
+	if !ok || !strings.EqualFold(tok, "CREATE") {
+		return "", ""
+	}
+	pos = next
+	tok, next, ok = readSQLiteIdentToken(sqlText, pos)
+	if !ok {
+		return "", ""
+	}
+	if strings.EqualFold(tok, "TEMP") || strings.EqualFold(tok, "TEMPORARY") {
+		pos = next
+		tok, next, ok = readSQLiteIdentToken(sqlText, pos)
+		if !ok {
+			return "", ""
+		}
+	}
+	if !strings.EqualFold(tok, "TRIGGER") {
+		return "", ""
+	}
+	pos = next
+
+	// Skip optional IF NOT EXISTS, then [schema.]trigger_name.
+	tok, next, ok = readSQLiteIdentToken(sqlText, pos)
+	if !ok {
+		return "", ""
+	}
+	if strings.EqualFold(tok, "IF") {
+		pos = next
+		if notTok, n2, ok2 := readSQLiteIdentToken(sqlText, pos); ok2 && strings.EqualFold(notTok, "NOT") {
+			if exTok, n3, ok3 := readSQLiteIdentToken(sqlText, n2); ok3 && strings.EqualFold(exTok, "EXISTS") {
+				pos = n3
+				tok, next, ok = readSQLiteIdentToken(sqlText, pos)
+				if !ok {
+					return "", ""
+				}
+			}
+		}
+	}
+	pos = next
+	pos = skipSpaceAndComments(sqlText, pos)
+	if pos < len(sqlText) && sqlText[pos] == '.' {
+		if _, afterName, ok2 := readSQLiteIdentToken(sqlText, pos+1); ok2 {
+			pos = afterName
+		}
+	}
+
+	tail := stripSQLiteQuotesAndComments(sqlText[pos:])
+	if m := reTriggerTiming.FindString(tail); m != "" {
+		timing = strings.ToUpper(strings.Join(strings.Fields(m), " "))
+	}
+	if m := reTriggerEvent.FindString(tail); m != "" {
+		event = strings.ToUpper(m)
+	}
+	return timing, event
 }
 
 func (c *Conn) ShowCreateProgrammable(ctx context.Context, database, kind, name string) (string, error) {

@@ -209,8 +209,10 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(srv.Database) == "" {
 				return fmt.Errorf("servers[%d] (%s): database file path is required for sqlite", i, srv.ID)
 			}
+			effectiveCreate := srv.CreateIfMissing && !srv.ReadOnly && !c.ReadOnly
+			srv.CreateIfMissing = effectiveCreate
 			if c.Mode == ModeServer {
-				cleaned, err := c.ValidateSQLitePath(srv.Database, srv.CreateIfMissing)
+				cleaned, err := c.ValidateSQLitePath(srv.Database, effectiveCreate)
 				if err != nil {
 					return fmt.Errorf("servers[%d] (%s): %w", i, srv.ID, err)
 				}
@@ -258,12 +260,17 @@ func (c *Config) ValidateSQLitePath(rawPath string, createIfMissing bool) (strin
 		return "", fmt.Errorf("resolve sqlite path: %w", err)
 	}
 
+	resolvedPath, err := resolveSQLiteTargetForContainment(absPath, createIfMissing)
+	if err != nil {
+		return "", err
+	}
+
 	patterns := c.AllowedSQLitePatterns
 	if len(patterns) == 0 {
 		patterns = defaultSQLitePatterns
 	}
-	baseLower := strings.ToLower(filepath.Base(absPath))
-	slashPathLower := strings.ToLower(filepath.ToSlash(absPath))
+	baseLower := strings.ToLower(filepath.Base(resolvedPath))
+	slashPathLower := strings.ToLower(filepath.ToSlash(resolvedPath))
 	matchedPattern := false
 	for _, pat := range patterns {
 		p := strings.ToLower(strings.TrimSpace(pat))
@@ -280,12 +287,7 @@ func (c *Config) ValidateSQLitePath(rawPath string, createIfMissing bool) (strin
 		}
 	}
 	if !matchedPattern {
-		return "", fmt.Errorf("sqlite path %q does not match allowed_sqlite_patterns", filepath.Base(absPath))
-	}
-
-	resolvedPath, err := resolveSQLiteTargetForContainment(absPath, createIfMissing)
-	if err != nil {
-		return "", err
+		return "", fmt.Errorf("sqlite path %q does not match allowed_sqlite_patterns", filepath.Base(resolvedPath))
 	}
 
 	for _, rawDir := range c.AllowedSQLiteDirs {
@@ -311,12 +313,26 @@ func (c *Config) ValidateSQLitePath(rawPath string, createIfMissing bool) (strin
 }
 
 func resolveSQLiteTargetForContainment(absPath string, createIfMissing bool) (string, error) {
-	resolved, err := filepath.EvalSymlinks(absPath)
-	if err == nil {
+	linfo, lerr := os.Lstat(absPath)
+	if lerr == nil {
+		resolved, err := filepath.EvalSymlinks(absPath)
+		if err != nil {
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("sqlite path %q is a broken symlink", absPath)
+			}
+			return "", fmt.Errorf("inspect sqlite path %q: %w", absPath, err)
+		}
+		info, statErr := os.Stat(resolved)
+		if statErr != nil {
+			return "", fmt.Errorf("inspect sqlite path %q: %w", absPath, statErr)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("sqlite path %q is a directory", absPath)
+		}
 		return resolved, nil
 	}
-	if !os.IsNotExist(err) {
-		return "", fmt.Errorf("inspect sqlite path %q: %w", absPath, err)
+	if !os.IsNotExist(lerr) {
+		return "", fmt.Errorf("inspect sqlite path %q: %w", absPath, lerr)
 	}
 	if !createIfMissing {
 		return "", fmt.Errorf("sqlite path %q does not exist", absPath)
@@ -325,6 +341,10 @@ func resolveSQLiteTargetForContainment(absPath string, createIfMissing bool) (st
 	resolvedDir, dirErr := filepath.EvalSymlinks(dir)
 	if dirErr != nil {
 		return "", fmt.Errorf("sqlite parent directory %q does not exist: %w", dir, dirErr)
+	}
+	dirInfo, dirStatErr := os.Stat(resolvedDir)
+	if dirStatErr != nil || !dirInfo.IsDir() {
+		return "", fmt.Errorf("sqlite parent path %q is not a directory", dir)
 	}
 	return filepath.Join(resolvedDir, filepath.Base(absPath)), nil
 }

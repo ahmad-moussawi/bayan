@@ -446,7 +446,8 @@ import {
                           [(ngModel)]="form.readOnly"
                           name="connReadOnly"
                           type="checkbox"
-                          class="rounded border-[var(--border-subtle)]"
+                          [disabled]="(mode() === 'preset' && !!selectedPreset()?.readOnly) || !!configService.config()?.readOnly"
+                          class="rounded border-[var(--border-subtle)] disabled:opacity-40"
                         />
                         <svg lucideLock [size]="11"></svg>
                         <span>Read-only session</span>
@@ -613,7 +614,8 @@ import {
                           [(ngModel)]="form.readOnly"
                           name="connReadOnly"
                           type="checkbox"
-                          class="rounded border-[var(--border-subtle)]"
+                          [disabled]="(mode() === 'preset' && !!selectedPreset()?.readOnly) || !!configService.config()?.readOnly"
+                          class="rounded border-[var(--border-subtle)] disabled:opacity-40"
                         />
                         <svg lucideLock [size]="11"></svg>
                         <span>Read-only session</span>
@@ -977,7 +979,10 @@ export class ConnectionManagerDialogComponent {
 
   readonly filteredSaved = computed(() => {
     const q = this.filterText().trim().toLowerCase();
-    const list = this.connectionStore.connections();
+    const isLocal = this.isLocalMode();
+    const list = this.connectionStore
+      .connections()
+      .filter((c) => isLocal || c.engine !== 'sqlite');
     if (!q) {
       return list;
     }
@@ -986,6 +991,8 @@ export class ConnectionManagerDialogComponent {
         c.name.toLowerCase().includes(q) ||
         (c.host ?? '').toLowerCase().includes(q) ||
         (c.socket ?? '').toLowerCase().includes(q) ||
+        (c.database ?? '').toLowerCase().includes(q) ||
+        (c.engine ?? '').toLowerCase().includes(q) ||
         c.username.toLowerCase().includes(q)
     );
   });
@@ -1000,7 +1007,9 @@ export class ConnectionManagerDialogComponent {
       (s) =>
         s.name.toLowerCase().includes(q) ||
         (s.host ?? '').toLowerCase().includes(q) ||
-        (s.socket ?? '').toLowerCase().includes(q)
+        (s.socket ?? '').toLowerCase().includes(q) ||
+        (s.database ?? '').toLowerCase().includes(q) ||
+        (s.engine ?? '').toLowerCase().includes(q)
     );
   });
 

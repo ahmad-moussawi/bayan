@@ -2,11 +2,13 @@ package sqlite
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -254,7 +256,9 @@ func (c *Conn) exportSQL(
 		return err
 	}
 
-	_ = writeLine(fmt.Sprintf("-- WooDB SQLite Export (%s)", time.Now().UTC().Format(time.RFC3339)))
+	if err := writeLine(fmt.Sprintf("-- WooDB SQLite Export (%s)", time.Now().UTC().Format(time.RFC3339))); err != nil {
+		return err
+	}
 	if disableFK {
 		if err := writeLine("PRAGMA foreign_keys = OFF;"); err != nil {
 			return err
@@ -311,18 +315,28 @@ func (c *Conn) exportSQL(
 			extraQ := fmt.Sprintf(`SELECT sql FROM %s
 				WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL
 				ORDER BY CASE type WHEN 'index' THEN 1 ELSE 2 END, name`, master)
-			if eRows, eErr := c.db.QueryContext(ctx, extraQ, tgt.Name); eErr == nil {
-				for eRows.Next() {
-					var s string
-					if eRows.Scan(&s) == nil && strings.TrimSpace(s) != "" {
-						if err := writeLine(strings.TrimRight(s, "; \r\n\t") + ";"); err != nil {
-							eRows.Close()
-							return err
-						}
+			eRows, eErr := c.db.QueryContext(ctx, extraQ, tgt.Name)
+			if eErr != nil {
+				return fmt.Errorf("sqlite: query indexes/triggers for %s: %w", tgt.Name, eErr)
+			}
+			for eRows.Next() {
+				var s string
+				if scanErr := eRows.Scan(&s); scanErr != nil {
+					eRows.Close()
+					return fmt.Errorf("sqlite: scan index/trigger for %s: %w", tgt.Name, scanErr)
+				}
+				if strings.TrimSpace(s) != "" {
+					if err := writeLine(strings.TrimRight(s, "; \r\n\t") + ";"); err != nil {
+						eRows.Close()
+						return err
 					}
 				}
-				eRows.Close()
 			}
+			if rowErr := eRows.Err(); rowErr != nil {
+				eRows.Close()
+				return fmt.Errorf("sqlite: read indexes/triggers for %s: %w", tgt.Name, rowErr)
+			}
+			eRows.Close()
 		}
 
 		if err := writeLine(""); err != nil {
@@ -335,18 +349,44 @@ func (c *Conn) exportSQL(
 	// Views (emitted when exporting schema structure cleanly)
 	if req.IncludeStructure && len(req.Tables) == 0 {
 		vQ := fmt.Sprintf("SELECT name, COALESCE(sql, '') FROM %s WHERE type = 'view' ORDER BY name", master)
-		if vRows, vErr := c.db.QueryContext(ctx, vQ); vErr == nil {
-			for vRows.Next() {
-				var vName, vSQL string
-				if vRows.Scan(&vName, &vSQL) == nil && strings.TrimSpace(vSQL) != "" {
-					if dropTable {
-						_ = writeLine(fmt.Sprintf("DROP VIEW IF EXISTS %s;", QuoteIdentifier(vName)))
-					}
-					_ = writeLine(strings.TrimRight(vSQL, "; \r\n\t") + ";")
+		vRows, vErr := c.db.QueryContext(ctx, vQ)
+		if vErr != nil {
+			return fmt.Errorf("sqlite: query views: %w", vErr)
+		}
+		type viewDDL struct {
+			name string
+			sql  string
+		}
+		var views []viewDDL
+		for vRows.Next() {
+			var v viewDDL
+			if scanErr := vRows.Scan(&v.name, &v.sql); scanErr != nil {
+				vRows.Close()
+				return fmt.Errorf("sqlite: scan view: %w", scanErr)
+			}
+			if strings.TrimSpace(v.sql) != "" {
+				views = append(views, v)
+			}
+		}
+		if rowErr := vRows.Err(); rowErr != nil {
+			vRows.Close()
+			return fmt.Errorf("sqlite: read views: %w", rowErr)
+		}
+		vRows.Close()
+		for _, v := range views {
+			if dropTable {
+				if err := writeLine(fmt.Sprintf("DROP VIEW IF EXISTS %s;", QuoteIdentifier(v.name))); err != nil {
+					return err
 				}
 			}
-			vRows.Close()
-			_ = writeLine("")
+			if err := writeLine(strings.TrimRight(v.sql, "; \r\n\t") + ";"); err != nil {
+				return err
+			}
+		}
+		if len(views) > 0 {
+			if err := writeLine(""); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -354,14 +394,24 @@ func (c *Conn) exportSQL(
 	if resetSequences && (req.IncludeStructure || req.IncludeData) {
 		seqs := c.loadSQLiteSequences(ctx, dbName)
 		if len(seqs) > 0 {
+			wroteSeq := false
 			for tblName, seq := range seqs {
 				if _, ok := exportedSet[tblName]; !ok {
 					continue
 				}
-				_ = writeLine(fmt.Sprintf("DELETE FROM sqlite_sequence WHERE name = %s;", quoteStringLiteral(tblName)))
-				_ = writeLine(fmt.Sprintf("INSERT INTO sqlite_sequence (name, seq) VALUES (%s, %d);", quoteStringLiteral(tblName), seq))
+				wroteSeq = true
+				if err := writeLine(fmt.Sprintf("DELETE FROM sqlite_sequence WHERE name = %s;", quoteStringLiteral(tblName))); err != nil {
+					return err
+				}
+				if err := writeLine(fmt.Sprintf("INSERT INTO sqlite_sequence (name, seq) VALUES (%s, %d);", quoteStringLiteral(tblName), seq)); err != nil {
+					return err
+				}
 			}
-			_ = writeLine("")
+			if wroteSeq {
+				if err := writeLine(""); err != nil {
+					return err
+				}
+			}
 		}
 	}
 
@@ -531,11 +581,7 @@ func writeSQLiteLiteral(bw *bufio.Writer, val any, isBin bool, hexScratch []byte
 		_, err := bw.WriteString("0")
 		return err
 	case []byte:
-		if isBin || hasNUL(v) || !utf8.Valid(v) {
-			return writeHexBlob(bw, v, hexScratch)
-		}
-		_, err := bw.WriteString(quoteStringLiteral(string(v)))
-		return err
+		return writeHexBlob(bw, v, hexScratch)
 	case string:
 		_, err := bw.WriteString(quoteStringLiteral(v))
 		return err
@@ -611,6 +657,12 @@ func (c *Conn) exportCSV(ctx context.Context, dbName, tblName, nl string, w io.W
 					rec[i] = "0x" + hex.EncodeToString(b)
 				} else {
 					rec[i] = string(b)
+				}
+			} else if tm, ok := val.(time.Time); ok {
+				if tm.Nanosecond() > 0 {
+					rec[i] = tm.Format("2006-01-02 15:04:05.999999999Z07:00")
+				} else {
+					rec[i] = tm.Format("2006-01-02 15:04:05")
 				}
 			} else {
 				rec[i] = fmt.Sprint(val)
@@ -727,25 +779,69 @@ func (c *byteCountingReader) Read(p []byte) (int, error) {
 
 func (c *byteCountingReader) Count() int64 { return c.n.Load() }
 
+func openOptionalGzipReader(r io.Reader) (*byteCountingReader, io.Reader, func(), error) {
+	cr := &byteCountingReader{r: r}
+	br := bufio.NewReaderSize(cr, 64*1024)
+	hdr, err := br.Peek(2)
+	if err == nil && len(hdr) == 2 && hdr[0] == 0x1f && hdr[1] == 0x8b {
+		gz, gzErr := gzip.NewReader(br)
+		if gzErr != nil {
+			return cr, nil, func() {}, fmt.Errorf("open gzip stream: %w", gzErr)
+		}
+		return cr, gz, func() { _ = gz.Close() }, nil
+	}
+	return cr, br, func() {}, nil
+}
+
 func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, totalBytes int64, stopOnError bool, onProgress func(db.ImportProgress)) error {
-	if _, err := resolveDBName(database); err != nil {
+	var processed int
+	var affected int64
+	var cr *byteCountingReader
+	emit := func(phase, errMsg string) {
+		if onProgress == nil {
+			return
+		}
+		var read int64
+		if cr != nil {
+			read = cr.Count()
+		}
+		onProgress(db.ImportProgress{
+			Phase:        phase,
+			Processed:    processed,
+			RowsAffected: affected,
+			BytesRead:    read,
+			TotalBytes:   totalBytes,
+			Error:        errMsg,
+		})
+	}
+	fail := func(err error) error {
+		emit("error", err.Error())
 		return err
 	}
-	if c.cfg.ReadOnly {
-		return db.ErrReadOnly
+
+	if _, err := resolveDBName(database); err != nil {
+		return fail(err)
 	}
+	if c.cfg.ReadOnly {
+		return fail(db.ErrReadOnly)
+	}
+
+	var stream io.Reader
+	var closeStream func()
+	var err error
+	cr, stream, closeStream, err = openOptionalGzipReader(r)
+	if err != nil {
+		return fail(err)
+	}
+	defer closeStream()
 
 	sqlConn, err := c.db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("sqlite: acquire import connection: %w", err)
+		return fail(fmt.Errorf("sqlite: acquire import connection: %w", err))
 	}
 	defer sqlConn.Close()
 
-	cr := &byteCountingReader{r: r}
-	var processed int
-	var affected int64
 	lastReport := time.Now()
-
 	report := func(force bool) {
 		if onProgress == nil {
 			return
@@ -754,15 +850,17 @@ func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, tota
 			return
 		}
 		lastReport = time.Now()
-		onProgress(db.ImportProgress{
-			Phase:        "running",
-			Processed:    processed,
-			RowsAffected: affected,
-			BytesRead:    cr.Count(),
-			TotalBytes:   totalBytes,
-		})
+		emit("running", "")
 	}
 	report(true)
+
+	ctrl := db.ImportControllerFromContext(ctx)
+	waitCtrl := func() error {
+		if ctrl != nil {
+			return ctrl.Wait(ctx, func() { emit("paused", "") }, func() { emit("running", "") })
+		}
+		return ctx.Err()
+	}
 
 	inExplicitTx := false
 	defer func() {
@@ -772,14 +870,11 @@ func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, tota
 		_, _ = sqlConn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
 	}()
 
-	err = readSQLiteImportStream(cr, func(stmt string) error {
-		if err := ctx.Err(); err != nil {
-			return err
+	err = readSQLiteImportStream(stream, func(stmt string) error {
+		if waitErr := waitCtrl(); waitErr != nil {
+			return waitErr
 		}
 		upper := strings.ToUpper(strings.TrimSpace(stripLeadingComments(stmt)))
-		if strings.HasPrefix(upper, "BEGIN") {
-			inExplicitTx = true
-		}
 		res, execErr := sqlConn.ExecContext(ctx, stmt)
 		if execErr != nil {
 			if stopOnError {
@@ -789,7 +884,10 @@ func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, tota
 			report(false)
 			return nil
 		}
-		if strings.HasPrefix(upper, "COMMIT") || strings.HasPrefix(upper, "END") || strings.HasPrefix(upper, "ROLLBACK") {
+		switch {
+		case strings.HasPrefix(upper, "BEGIN"):
+			inExplicitTx = true
+		case strings.HasPrefix(upper, "COMMIT"), strings.HasPrefix(upper, "END"), strings.HasPrefix(upper, "ROLLBACK"):
 			inExplicitTx = false
 		}
 		processed++
@@ -800,49 +898,76 @@ func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, tota
 		return nil
 	})
 	if err != nil {
-		return err
+		return fail(err)
 	}
 
 	if inExplicitTx {
 		if _, cErr := sqlConn.ExecContext(ctx, "COMMIT"); cErr != nil {
-			return fmt.Errorf("sqlite: commit import transaction: %w", cErr)
+			return fail(fmt.Errorf("sqlite: commit import transaction: %w", cErr))
 		}
 		inExplicitTx = false
 	}
 
-	if onProgress != nil {
-		onProgress(db.ImportProgress{
-			Phase:        "done",
-			Processed:    processed,
-			RowsAffected: affected,
-			BytesRead:    cr.Count(),
-			TotalBytes:   totalBytes,
-		})
-	}
+	emit("done", "")
 	return nil
 }
 
 func (c *Conn) ImportCSV(ctx context.Context, database, table string, r io.Reader, totalBytes int64, hasHeader bool, onProgress func(db.ImportProgress)) error {
-	if c.cfg.ReadOnly {
-		return db.ErrReadOnly
+	var processed int
+	var affected int64
+	var cr *byteCountingReader
+	emit := func(phase, errMsg string) {
+		if onProgress == nil {
+			return
+		}
+		var read int64
+		if cr != nil {
+			read = cr.Count()
+		}
+		onProgress(db.ImportProgress{
+			Phase:        phase,
+			Processed:    processed,
+			RowsAffected: affected,
+			BytesRead:    read,
+			TotalBytes:   totalBytes,
+			Error:        errMsg,
+		})
 	}
-	schema, err := c.GetTableSchema(ctx, database, table)
-	if err != nil {
+	fail := func(err error) error {
+		emit("error", err.Error())
 		return err
 	}
 
-	cr := &byteCountingReader{r: r}
-	csvReader := csv.NewReader(cr)
+	if c.cfg.ReadOnly {
+		return fail(db.ErrReadOnly)
+	}
+	schema, err := c.GetTableSchema(ctx, database, table)
+	if err != nil {
+		return fail(err)
+	}
+
+	var stream io.Reader
+	var closeStream func()
+	cr, stream, closeStream, err = openOptionalGzipReader(r)
+	if err != nil {
+		return fail(err)
+	}
+	defer closeStream()
+
+	csvReader := csv.NewReader(stream)
 	csvReader.ReuseRecord = true
 
 	var targetCols []string
 	var firstDataRow []string
 	firstRec, err := csvReader.Read()
 	if err != nil {
-		if err == io.EOF {
-			return fmt.Errorf("%w: CSV input is empty", db.ErrInvalidInput)
+		if errors.Is(err, io.EOF) {
+			return fail(fmt.Errorf("%w: CSV input is empty", db.ErrInvalidInput))
 		}
-		return fmt.Errorf("sqlite: read CSV header: %w", err)
+		return fail(fmt.Errorf("sqlite: read CSV header: %w", err))
+	}
+	if len(firstRec) == 0 {
+		return fail(fmt.Errorf("%w: CSV input contains no columns", db.ErrInvalidInput))
 	}
 
 	validCols := make(map[string]struct{}, len(schema.Columns))
@@ -855,7 +980,7 @@ func (c *Conn) ImportCSV(ctx context.Context, database, table string, r io.Reade
 		for i, colName := range firstRec {
 			trimmed := strings.TrimSpace(strings.TrimPrefix(colName, "\ufeff"))
 			if _, ok := validCols[trimmed]; !ok {
-				return fmt.Errorf("%w: CSV header column %q not found in %s.%s", db.ErrInvalidInput, trimmed, schema.Database, schema.Name)
+				return fail(fmt.Errorf("%w: CSV header column %q not found in %s.%s", db.ErrInvalidInput, trimmed, schema.Database, schema.Name))
 			}
 			targetCols[i] = trimmed
 		}
@@ -867,10 +992,13 @@ func (c *Conn) ImportCSV(ctx context.Context, database, table string, r io.Reade
 			targetCols = append(targetCols, col.Name)
 		}
 		if len(firstRec) > len(targetCols) {
-			return fmt.Errorf("%w: CSV row has %d columns, table has %d writable columns", db.ErrInvalidInput, len(firstRec), len(targetCols))
+			return fail(fmt.Errorf("%w: CSV row has %d columns, table has %d writable columns", db.ErrInvalidInput, len(firstRec), len(targetCols)))
 		}
 		targetCols = targetCols[:len(firstRec)]
 		firstDataRow = append([]string(nil), firstRec...)
+	}
+	if len(targetCols) == 0 {
+		return fail(fmt.Errorf("%w: no target columns for CSV import", db.ErrInvalidInput))
 	}
 
 	qCols := make([]string, len(targetCols))
@@ -887,18 +1015,16 @@ func (c *Conn) ImportCSV(ctx context.Context, database, table string, r io.Reade
 
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("sqlite: begin CSV import tx: %w", err)
+		return fail(fmt.Errorf("sqlite: begin CSV import tx: %w", err))
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx, insertSQL)
 	if err != nil {
-		return fmt.Errorf("sqlite: prepare CSV insert: %w", err)
+		return fail(fmt.Errorf("sqlite: prepare CSV insert: %w", err))
 	}
 	defer stmt.Close()
 
-	var processed int
-	var affected int64
 	lastReport := time.Now()
 	report := func(force bool) {
 		if onProgress == nil {
@@ -908,15 +1034,17 @@ func (c *Conn) ImportCSV(ctx context.Context, database, table string, r io.Reade
 			return
 		}
 		lastReport = time.Now()
-		onProgress(db.ImportProgress{
-			Phase:        "running",
-			Processed:    processed,
-			RowsAffected: affected,
-			BytesRead:    cr.Count(),
-			TotalBytes:   totalBytes,
-		})
+		emit("running", "")
 	}
 	report(true)
+
+	ctrl := db.ImportControllerFromContext(ctx)
+	waitCtrl := func() error {
+		if ctrl != nil {
+			return ctrl.Wait(ctx, func() { emit("paused", "") }, func() { emit("running", "") })
+		}
+		return ctx.Err()
+	}
 
 	execRow := func(rec []string) error {
 		if len(rec) != len(targetCols) {
@@ -936,38 +1064,33 @@ func (c *Conn) ImportCSV(ctx context.Context, database, table string, r io.Reade
 	}
 
 	if firstDataRow != nil {
+		if waitErr := waitCtrl(); waitErr != nil {
+			return fail(waitErr)
+		}
 		if err := execRow(firstDataRow); err != nil {
-			return err
+			return fail(err)
 		}
 	}
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
+		if waitErr := waitCtrl(); waitErr != nil {
+			return fail(waitErr)
 		}
 		rec, err := csvReader.Read()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("sqlite: parse CSV row %d: %w", processed+1, err)
+			return fail(fmt.Errorf("sqlite: parse CSV row %d: %w", processed+1, err))
 		}
 		if err := execRow(rec); err != nil {
-			return err
+			return fail(err)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("sqlite: commit CSV import tx: %w", err)
+		return fail(fmt.Errorf("sqlite: commit CSV import tx: %w", err))
 	}
 
-	if onProgress != nil {
-		onProgress(db.ImportProgress{
-			Phase:        "done",
-			Processed:    processed,
-			RowsAffected: affected,
-			BytesRead:    cr.Count(),
-			TotalBytes:   totalBytes,
-		})
-	}
+	emit("done", "")
 	return nil
 }

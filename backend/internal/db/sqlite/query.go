@@ -22,7 +22,7 @@ func (c *Conn) ExecuteQuery(ctx context.Context, req db.ExecuteQueryRequest, onC
 		return nil, fmt.Errorf("%w: sql must not be empty", db.ErrInvalidInput)
 	}
 
-	if req.ReadOnly {
+	if req.ReadOnly || c.cfg.ReadOnly {
 		for idx, stmt := range statements {
 			if !isReadOnlyStatement(stmt) {
 				return nil, fmt.Errorf("%w: statement %d is not permitted in read-only mode", db.ErrReadOnly, idx+1)
@@ -167,7 +167,8 @@ func expectsRows(stmt string) bool {
 	case "SELECT", "VALUES", "EXPLAIN":
 		return true
 	case "PRAGMA":
-		return !strings.Contains(upper, "=")
+		_, hasEquals, _, _ := parsePragmaStmt(cleaned)
+		return !hasEquals
 	case "WITH":
 		return true
 	}
@@ -203,56 +204,150 @@ func isReadOnlyStatement(stmt string) bool {
 	}
 }
 
-var readOnlyPragmaNames = map[string]bool{
-	"TABLE_INFO":        true,
-	"TABLE_XINFO":       true,
-	"TABLE_LIST":        true,
-	"INDEX_LIST":        true,
-	"INDEX_INFO":        true,
-	"INDEX_XINFO":       true,
-	"FOREIGN_KEY_LIST":  true,
-	"FOREIGN_KEY_CHECK": true,
-	"INTEGRITY_CHECK":   true,
-	"QUICK_CHECK":       true,
-	"DATABASE_LIST":     true,
+// readOnlyNoArgPragmas contains PRAGMAs that are strictly read-only when invoked with no argument or assignment.
+// Mutating bare PRAGMAs such as OPTIMIZE, WAL_CHECKPOINT, SHRINK_MEMORY, and INCREMENTAL_VACUUM are excluded.
+var readOnlyNoArgPragmas = map[string]bool{
+	"APPLICATION_ID":     true,
+	"AUTO_VACUUM":        true,
+	"BUSY_TIMEOUT":       true,
+	"CACHE_SIZE":         true,
+	"COLLATION_LIST":     true,
+	"COMPILE_OPTIONS":    true,
+	"DATA_VERSION":       true,
+	"DATABASE_LIST":      true,
+	"ENCODING":           true,
+	"FOREIGN_KEY_CHECK":  true,
+	"FOREIGN_KEYS":       true,
+	"FREELIST_COUNT":     true,
+	"FUNCTION_LIST":      true,
+	"INTEGRITY_CHECK":    true,
+	"JOURNAL_MODE":       true,
+	"LOCKING_MODE":       true,
+	"MODULE_LIST":        true,
+	"MAX_PAGE_COUNT":     true,
+	"PAGE_COUNT":         true,
+	"PAGE_SIZE":          true,
+	"PRAGMA_LIST":        true,
+	"QUERY_ONLY":         true,
+	"QUICK_CHECK":        true,
+	"READ_UNCOMMITTED":   true,
+	"RECURSIVE_TRIGGERS": true,
+	"SCHEMA_VERSION":     true,
+	"SECURE_DELETE":      true,
+	"SYNCHRONOUS":        true,
+	"TABLE_LIST":         true,
+	"TEMP_STORE":         true,
+	"USER_VERSION":       true,
+	"WAL_AUTOCHECKPOINT": true,
+}
+
+// readOnlyInspectionArgPragmas contains inspection PRAGMAs that remain read-only when invoked with (arg).
+// Writable scalar settings (USER_VERSION, FOREIGN_KEYS, etc.) are intentionally excluded because PRAGMA foo(val) writes in SQLite.
+var readOnlyInspectionArgPragmas = map[string]bool{
+	"COLLATION_LIST":    true,
 	"COMPILE_OPTIONS":   true,
-	"COLLATION_LIST":  true,
+	"DATABASE_LIST":     true,
+	"FOREIGN_KEY_CHECK": true,
+	"FOREIGN_KEY_LIST":  true,
 	"FUNCTION_LIST":     true,
+	"INDEX_INFO":        true,
+	"INDEX_LIST":        true,
+	"INDEX_XINFO":       true,
+	"INTEGRITY_CHECK":   true,
 	"MODULE_LIST":       true,
 	"PRAGMA_LIST":       true,
-	"ENCODING":          true,
-	"PAGE_COUNT":        true,
-	"PAGE_SIZE":         true,
-	"FREELIST_COUNT":    true,
-	"JOURNAL_MODE":      true,
-	"SYNCHRONOUS":       true,
-	"FOREIGN_KEYS":      true,
-	"CACHE_SIZE":        true,
-	"TEMP_STORE":        true,
-	"BUSY_TIMEOUT":      true,
-	"AUTO_VACUUM":       true,
-	"USER_VERSION":      true,
-	"APPLICATION_ID":    true,
+	"QUICK_CHECK":       true,
+	"TABLE_INFO":        true,
+	"TABLE_LIST":        true,
+	"TABLE_XINFO":       true,
+}
+
+func parsePragmaStmt(cleaned string) (name string, hasEquals bool, hasParens bool, trailingJunk bool) {
+	pos := len("PRAGMA")
+	if len(cleaned) < pos {
+		return "", false, false, true
+	}
+	ident1, nextPos, ok := readSQLiteIdentToken(cleaned, pos)
+	if !ok {
+		return "", false, false, true
+	}
+	nextPos = skipSpaceAndComments(cleaned, nextPos)
+	if nextPos < len(cleaned) && cleaned[nextPos] == '.' {
+		ident2, afterName, ok2 := readSQLiteIdentToken(cleaned, nextPos+1)
+		if !ok2 {
+			return "", false, false, true
+		}
+		name = strings.ToUpper(ident2)
+		pos = skipSpaceAndComments(cleaned, afterName)
+	} else {
+		name = strings.ToUpper(ident1)
+		pos = nextPos
+	}
+
+	if pos >= len(cleaned) {
+		return name, false, false, false
+	}
+	if cleaned[pos] == ';' {
+		tail := skipSpaceAndComments(cleaned, pos+1)
+		return name, false, false, tail < len(cleaned)
+	}
+	if cleaned[pos] == '=' {
+		return name, true, false, false
+	}
+	if cleaned[pos] != '(' {
+		return name, false, false, true
+	}
+
+	depth := 1
+	i := pos + 1
+	n := len(cleaned)
+	for i < n && depth > 0 {
+		if cleaned[i] == '-' && i+1 < n && cleaned[i+1] == '-' {
+			i += 2
+			for i < n && cleaned[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if cleaned[i] == '/' && i+1 < n && cleaned[i+1] == '*' {
+			end := strings.Index(cleaned[i+2:], "*/")
+			if end < 0 {
+				return name, false, true, true
+			}
+			i = i + 2 + end + 2
+			continue
+		}
+		if next, skipped := skipQuotedToken(cleaned, i); skipped {
+			i = next
+			continue
+		}
+		switch cleaned[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		i++
+	}
+	if depth != 0 {
+		return name, false, true, true
+	}
+	tail := skipSpaceAndComments(cleaned, i)
+	if tail < n && cleaned[tail] == ';' {
+		tail = skipSpaceAndComments(cleaned, tail+1)
+	}
+	return name, false, true, tail < n
 }
 
 func isReadOnlyPragma(cleaned string) bool {
-	rest := strings.TrimSpace(cleaned[len("PRAGMA"):])
-	if strings.Contains(rest, "=") {
+	name, hasEquals, hasParens, trailingJunk := parsePragmaStmt(cleaned)
+	if name == "" || hasEquals || trailingJunk {
 		return false
 	}
-	if dot := strings.IndexByte(rest, '.'); dot >= 0 {
-		rest = strings.TrimSpace(rest[dot+1:])
+	if hasParens {
+		return readOnlyInspectionArgPragmas[name]
 	}
-	paren := strings.IndexByte(rest, '(')
-	name := rest
-	if paren >= 0 {
-		name = strings.TrimSpace(rest[:paren])
-	}
-	name = strings.ToUpper(strings.Trim(name, `"`))
-	if paren < 0 {
-		return true
-	}
-	return readOnlyPragmaNames[name]
+	return readOnlyNoArgPragmas[name]
 }
 
 func firstKeyword(upper string) string {

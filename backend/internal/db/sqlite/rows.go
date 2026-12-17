@@ -382,6 +382,7 @@ func buildKeyPredicate(schema *db.TableSchema, key map[string]any) (string, []an
 
 	var parts []string
 	var args []any
+	usedBlobPlaceholder := false
 	for _, name := range useCols {
 		if _, ok := colSet[name]; !ok {
 			return "", nil, false, fmt.Errorf("%w: unknown key column %q", db.ErrInvalidInput, name)
@@ -397,7 +398,8 @@ func buildKeyPredicate(schema *db.TableSchema, key map[string]any) (string, []an
 		if s, isStr := val.(string); isStr {
 			if m := reBlobPlaceholder.FindStringSubmatch(s); len(m) == 2 {
 				if size, err := strconv.Atoi(m[1]); err == nil {
-					parts = append(parts, fmt.Sprintf("length(%s) = ?", QuoteIdentifier(name)))
+					usedBlobPlaceholder = true
+					parts = append(parts, fmt.Sprintf("length(CAST(%s AS BLOB)) = ?", QuoteIdentifier(name)))
 					args = append(args, size)
 					continue
 				}
@@ -407,7 +409,8 @@ func buildKeyPredicate(schema *db.TableSchema, key map[string]any) (string, []an
 		args = append(args, val)
 	}
 
-	return strings.Join(parts, " AND "), args, usedPK, nil
+	exactPK := usedPK && !usedBlobPlaceholder
+	return strings.Join(parts, " AND "), args, exactPK, nil
 }
 
 func buildUpdateSQL(schema *db.TableSchema, key map[string]any, changes map[string]any) (string, []any, error) {
@@ -429,32 +432,41 @@ func buildUpdateSQL(schema *db.TableSchema, key map[string]any, changes map[stri
 		args = append(args, v)
 	}
 
-	whereSQL, whereArgs, usedPK, err := buildKeyPredicate(schema, key)
+	whereSQL, whereArgs, exactPK, err := buildKeyPredicate(schema, key)
 	if err != nil {
 		return "", nil, err
 	}
 	args = append(args, whereArgs...)
 
 	rel := qualifiedRelation(schema.Database, schema.Name)
+	isWithoutRowID := strings.Contains(strings.ToUpper(schema.Engine), "WITHOUT ROWID")
 	var stmt string
-	if usedPK || strings.EqualFold(schema.Engine, "WITHOUT ROWID") {
+	switch {
+	case exactPK:
 		stmt = fmt.Sprintf("UPDATE %s SET %s WHERE %s", rel, strings.Join(setParts, ", "), whereSQL)
-	} else {
+	case isWithoutRowID:
+		return "", nil, fmt.Errorf("%w: cannot target a single row on WITHOUT ROWID table using a binary placeholder key", db.ErrInvalidInput)
+	default:
 		stmt = fmt.Sprintf("UPDATE %s SET %s WHERE rowid = (SELECT rowid FROM %s WHERE %s LIMIT 1)", rel, strings.Join(setParts, ", "), rel, whereSQL)
 	}
 	return stmt, args, nil
 }
 
 func buildDeleteSQL(schema *db.TableSchema, key map[string]any) (string, []any, error) {
-	whereSQL, args, usedPK, err := buildKeyPredicate(schema, key)
+	whereSQL, args, exactPK, err := buildKeyPredicate(schema, key)
 	if err != nil {
 		return "", nil, err
 	}
 	rel := qualifiedRelation(schema.Database, schema.Name)
-	if usedPK || strings.EqualFold(schema.Engine, "WITHOUT ROWID") {
+	isWithoutRowID := strings.Contains(strings.ToUpper(schema.Engine), "WITHOUT ROWID")
+	switch {
+	case exactPK:
 		return fmt.Sprintf("DELETE FROM %s WHERE %s", rel, whereSQL), args, nil
+	case isWithoutRowID:
+		return "", nil, fmt.Errorf("%w: cannot target a single row on WITHOUT ROWID table using a binary placeholder key", db.ErrInvalidInput)
+	default:
+		return fmt.Sprintf("DELETE FROM %s WHERE rowid = (SELECT rowid FROM %s WHERE %s LIMIT 1)", rel, rel, whereSQL), args, nil
 	}
-	return fmt.Sprintf("DELETE FROM %s WHERE rowid = (SELECT rowid FROM %s WHERE %s LIMIT 1)", rel, rel, whereSQL), args, nil
 }
 
 func (c *Conn) UpdateRow(ctx context.Context, database, table string, key map[string]any, changes map[string]any) (int64, error) {

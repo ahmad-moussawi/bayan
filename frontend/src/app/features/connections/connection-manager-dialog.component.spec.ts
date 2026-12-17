@@ -336,7 +336,31 @@ describe('ConnectionManagerDialogComponent', () => {
     expect(fixture.nativeElement.querySelector('#conn-host')).toBeNull();
     expect(fixture.nativeElement.querySelector('input[name="connUsername"]')).toBeNull();
 
-    // Server mode hides ad-hoc SQLite while keeping pre-configured SQLite presets selectable.
+    // Server mode hides ad-hoc SQLite (including saved SQLite connections) while keeping pre-configured SQLite presets selectable.
+    const savedSqlite: SavedConnection = {
+      id: 'conn-sqlite',
+      name: 'Local Scratch DB',
+      color: 'emerald',
+      engine: 'sqlite',
+      transport: 'file',
+      username: '',
+      rememberPassword: false,
+      hasSavedPassword: false,
+      database: '/tmp/scratch.sqlite',
+      createIfMissing: false,
+      tls: 'false',
+      readOnly: false,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    connectionsSig.set([savedPg, savedSqlite]);
+
+    // Local mode filter matches SQLite by file path.
+    comp.filterText.set('/tmp/scratch');
+    fixture.detectChanges();
+    expect(comp.filteredSaved().map((c) => c.id)).toEqual(['conn-sqlite']);
+    comp.filterText.set('');
+
     configSig.set({
       mode: 'server',
       readOnly: false,
@@ -350,11 +374,26 @@ describe('ConnectionManagerDialogComponent', () => {
           name: 'Preset SQLite',
           engine: 'sqlite',
           database: '/var/lib/woodb/app.sqlite',
+          readOnly: true,
         },
       ],
     });
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('[data-engine-option="sqlite"]')).toBeNull();
+    expect(comp.filteredSaved().some((c) => c.engine === 'sqlite')).toBe(false);
     expect(fixture.nativeElement.textContent).toContain('Preset SQLite');
+
+    // Read-only preset locks the read-only checkbox.
+    const presetBtn = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>
+    ).find((b) => b.textContent?.includes('Preset SQLite'))!;
+    presetBtn.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const roCheckbox = fixture.nativeElement.querySelector(
+      'input[name="connReadOnly"]'
+    ) as HTMLInputElement;
+    expect(roCheckbox.disabled).toBe(true);
   });
 });

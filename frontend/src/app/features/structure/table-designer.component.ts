@@ -168,16 +168,18 @@ const SQLITE_COMMON_TYPES = [
               </select>
             </label>
           }
-          <label class="block">
-            <span class="mb-1 block font-medium text-[var(--text-muted)]">Comment</span>
-            <input
-              [(ngModel)]="comment"
-              name="comment"
-              type="text"
-              placeholder="Optional comment"
-              class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5"
-            />
-          </label>
+          @if (!isSqlite()) {
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Comment</span>
+              <input
+                [(ngModel)]="comment"
+                name="comment"
+                type="text"
+                placeholder="Optional comment"
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5"
+              />
+            </label>
+          }
         </div>
 
         <!-- Columns -->
@@ -206,7 +208,9 @@ const SQLITE_COMMON_TYPES = [
                   <th class="px-2.5 py-2 text-center">{{ isPostgres() ? 'Identity' : 'AI' }}</th>
                   <th class="px-2.5 py-2">Default</th>
                   <th class="px-2.5 py-2 text-center">Expr</th>
-                  <th class="px-2.5 py-2">Comment</th>
+                  @if (!isSqlite()) {
+                    <th class="px-2.5 py-2">Comment</th>
+                  }
                   <th class="px-2.5 py-2"></th>
                 </tr>
               </thead>
@@ -256,14 +260,16 @@ const SQLITE_COMMON_TYPES = [
                         title="Treat default as SQL expression (e.g. CURRENT_TIMESTAMP)"
                       />
                     </td>
-                    <td class="p-1.5">
-                      <input
-                        [(ngModel)]="col.comment"
-                        [name]="'col_cmt_' + i"
-                        type="text"
-                        class="w-32 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1"
-                      />
-                    </td>
+                    @if (!isSqlite()) {
+                      <td class="p-1.5">
+                        <input
+                          [(ngModel)]="col.comment"
+                          [name]="'col_cmt_' + i"
+                          type="text"
+                          class="w-32 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1"
+                        />
+                      </td>
+                    }
                     <td class="p-1.5 text-right">
                       <button
                         type="button"

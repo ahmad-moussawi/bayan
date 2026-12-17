@@ -2691,7 +2691,11 @@ export class TableBrowserComponent {
     if (this.isPostgres() && (trimmed.includes('::') || upper.endsWith('()'))) {
       return true;
     }
-    if (this.isSqlite() && (trimmed.startsWith('(') && trimmed.endsWith(')'))) {
+    if (
+      this.isSqlite() &&
+      ((trimmed.startsWith('(') && trimmed.endsWith(')')) ||
+        /^[+-]?\d+(?:\.\d+)?$/.test(trimmed))
+    ) {
       return true;
     }
     return false;
