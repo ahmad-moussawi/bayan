@@ -6,11 +6,13 @@ import {
   BatchTableOperationRequest,
   CharsetInfo,
   CreateDatabaseRequest,
+  CreateSchemaRequest,
   CreateTableRequest,
   CreateUserRequest,
   DDLResult,
   DatabaseInfo,
   DatabaseObjects,
+  DatabaseOperationRequest,
   DatabaseProgrammables,
   ExecuteQueryRequest,
   ExecuteQueryResponse,
@@ -54,12 +56,54 @@ export class DbApiService {
     );
   }
 
-  async dropDatabase(database: string, preview = false): Promise<DDLResult> {
-    const params = preview ? new HttpParams().set('preview', 'true') : undefined;
+  async dropDatabase(database: string, preview = false, force = false): Promise<DDLResult> {
+    let params = new HttpParams();
+    if (preview) {
+      params = params.set('preview', 'true');
+    }
+    if (force) {
+      params = params.set('force', 'true');
+    }
     return firstValueFrom(
       this.http.delete<DDLResult>(`/api/v1/databases/${enc(database)}`, {
-        params,
+        params: params.keys().length > 0 ? params : undefined,
       })
+    );
+  }
+
+  async createSchema(database: string, req: CreateSchemaRequest): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.post<DDLResult>(`/api/v1/databases/${enc(database)}/schemas`, req)
+    );
+  }
+
+  async dropSchema(
+    database: string,
+    schema: string,
+    cascade = false,
+    preview = false
+  ): Promise<DDLResult> {
+    let params = new HttpParams();
+    if (cascade) {
+      params = params.set('cascade', 'true');
+    }
+    if (preview) {
+      params = params.set('preview', 'true');
+    }
+    return firstValueFrom(
+      this.http.delete<DDLResult>(
+        `/api/v1/databases/${enc(database)}/schemas/${enc(schema)}`,
+        { params: params.keys().length > 0 ? params : undefined }
+      )
+    );
+  }
+
+  async databaseOperation(
+    database: string,
+    req: Omit<DatabaseOperationRequest, 'database'>
+  ): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.post<DDLResult>(`/api/v1/databases/${enc(database)}/operations`, req)
     );
   }
 
@@ -69,10 +113,12 @@ export class DbApiService {
     );
   }
 
-  async getTableSchema(database: string, table: string): Promise<TableSchema> {
+  async getTableSchema(database: string, table: string, schema?: string): Promise<TableSchema> {
+    const params = schema ? new HttpParams().set('schema', schema) : undefined;
     return firstValueFrom(
       this.http.get<TableSchema>(
-        `/api/v1/databases/${enc(database)}/tables/${enc(table)}/schema`
+        `/api/v1/databases/${enc(database)}/tables/${enc(table)}/schema`,
+        { params }
       )
     );
   }
@@ -121,10 +167,12 @@ export class DbApiService {
     );
   }
 
-  async showCreateTable(database: string, table: string): Promise<string> {
+  async showCreateTable(database: string, table: string, schema?: string): Promise<string> {
+    const params = schema ? new HttpParams().set('schema', schema) : undefined;
     const res = await firstValueFrom(
       this.http.get<{ ddl: string }>(
-        `/api/v1/databases/${enc(database)}/tables/${enc(table)}/ddl`
+        `/api/v1/databases/${enc(database)}/tables/${enc(table)}/ddl`,
+        { params }
       )
     );
     return res.ddl;
@@ -141,27 +189,50 @@ export class DbApiService {
   async showCreateProgrammable(
     database: string,
     kind: string,
-    name: string
+    name: string,
+    schema?: string
   ): Promise<string> {
+    const params = schema ? new HttpParams().set('schema', schema) : undefined;
     const res = await firstValueFrom(
       this.http.get<{ ddl: string }>(
-        `/api/v1/databases/${enc(database)}/programmables/${enc(kind)}/${enc(name)}/ddl`
+        `/api/v1/databases/${enc(database)}/programmables/${enc(kind)}/${enc(name)}/ddl`,
+        { params }
       )
     );
     return res.ddl;
+  }
+
+  async refreshMaterializedView(
+    database: string,
+    name: string,
+    opts: { schema?: string; concurrently?: boolean; preview?: boolean } = {}
+  ): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.post<DDLResult>(
+        `/api/v1/databases/${enc(database)}/programmables/materialized_view/${enc(name)}/refresh`,
+        opts
+      )
+    );
   }
 
   async dropProgrammable(
     database: string,
     kind: string,
     name: string,
-    preview = false
+    preview = false,
+    schema?: string
   ): Promise<DDLResult> {
-    const params = preview ? new HttpParams().set('preview', 'true') : undefined;
+    let params = new HttpParams();
+    if (preview) {
+      params = params.set('preview', 'true');
+    }
+    if (schema) {
+      params = params.set('schema', schema);
+    }
     return firstValueFrom(
       this.http.delete<DDLResult>(
         `/api/v1/databases/${enc(database)}/programmables/${enc(kind)}/${enc(name)}`,
-        { params }
+        { params: params.keys().length > 0 ? params : undefined }
       )
     );
   }
@@ -170,6 +241,7 @@ export class DbApiService {
     database: string,
     table: string,
     opts: {
+      schema?: string;
       page: number;
       pageSize: number;
       sortColumn?: string;
@@ -182,6 +254,9 @@ export class DbApiService {
       .set('page', String(opts.page))
       .set('pageSize', String(opts.pageSize));
 
+    if (opts.schema) {
+      params = params.set('schema', opts.schema);
+    }
     if (opts.sortColumn) {
       params = params.set('sort', opts.sortColumn);
       if (opts.sortDir) {
@@ -206,12 +281,13 @@ export class DbApiService {
   async insertRow(
     database: string,
     table: string,
-    values: Record<string, unknown>
+    values: Record<string, unknown>,
+    schema?: string
   ): Promise<{ rowsAffected: number }> {
     return firstValueFrom(
       this.http.post<{ rowsAffected: number }>(
         `/api/v1/databases/${enc(database)}/tables/${enc(table)}/rows`,
-        { values }
+        { schema: schema || undefined, values }
       )
     );
   }
@@ -220,12 +296,13 @@ export class DbApiService {
     database: string,
     table: string,
     key: Record<string, unknown>,
-    changes: Record<string, unknown>
+    changes: Record<string, unknown>,
+    schema?: string
   ): Promise<{ rowsAffected: number }> {
     return firstValueFrom(
       this.http.patch<{ rowsAffected: number }>(
         `/api/v1/databases/${enc(database)}/tables/${enc(table)}/rows`,
-        { key, changes }
+        { schema: schema || undefined, key, changes }
       )
     );
   }
@@ -233,12 +310,13 @@ export class DbApiService {
   async deleteRows(
     database: string,
     table: string,
-    keys: Record<string, unknown>[]
+    keys: Record<string, unknown>[],
+    schema?: string
   ): Promise<{ rowsAffected: number }> {
     return firstValueFrom(
       this.http.delete<{ rowsAffected: number }>(
         `/api/v1/databases/${enc(database)}/tables/${enc(table)}/rows`,
-        { body: { keys } }
+        { body: { schema: schema || undefined, keys } }
       )
     );
   }
@@ -258,10 +336,15 @@ export class DbApiService {
     );
   }
 
-  async explainQuery(database: string | undefined, sql: string): Promise<ExplainResult> {
+  async explainQuery(
+    database: string | undefined,
+    sql: string,
+    schema?: string
+  ): Promise<ExplainResult> {
     return firstValueFrom(
       this.http.post<ExplainResult>('/api/v1/query/explain', {
         database: database || undefined,
+        schema: schema || undefined,
         sql,
       })
     );
@@ -366,6 +449,9 @@ export class DbApiService {
   buildExportUrl(opts: ExportOptions): string {
     const params = new URLSearchParams();
     params.set('database', opts.database);
+    if (opts.schema) {
+      params.set('schema', opts.schema);
+    }
     params.set('format', opts.format);
     if (opts.tables && opts.tables.length > 0) {
       params.set('tables', opts.tables.join(','));
@@ -388,8 +474,14 @@ export class DbApiService {
     if (opts.dropTable !== undefined) {
       params.set('dropTable', String(opts.dropTable));
     }
+    if (opts.dropCascade) {
+      params.set('dropCascade', 'true');
+    }
     if (opts.createIfNotExists) {
       params.set('createIfNotExists', 'true');
+    }
+    if (opts.createSchema) {
+      params.set('createSchema', 'true');
     }
     if (opts.createDatabase) {
       params.set('createDatabase', 'true');
@@ -411,6 +503,9 @@ export class DbApiService {
     }
     if (opts.includeAutoInc !== undefined) {
       params.set('includeAutoInc', String(opts.includeAutoInc));
+    }
+    if (opts.resetSequences !== undefined) {
+      params.set('resetSequences', String(opts.resetSequences));
     }
     if (opts.exportId) {
       params.set('exportId', opts.exportId);
@@ -506,6 +601,7 @@ export class DbApiService {
       importId: string;
       fileToken: string;
       database: string;
+      schema?: string;
       table?: string;
       format: 'sql' | 'csv';
       hasHeader?: boolean;

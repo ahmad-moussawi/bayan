@@ -25,12 +25,12 @@ import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
 
-const SYSTEM_DATABASES = new Set([
+const DEFAULT_SYSTEM_DATABASES = [
   'information_schema',
   'mysql',
   'performance_schema',
   'sys',
-]);
+];
 
 @Component({
   selector: 'app-database-dialogs',
@@ -230,7 +230,7 @@ const SYSTEM_DATABASES = new Set([
 
         <div class="grid grid-cols-2 gap-3">
           <label class="block">
-            <span class="mb-1 block font-medium text-[var(--text-muted)]">Charset</span>
+            <span class="mb-1 block font-medium text-[var(--text-muted)]">{{ isPostgres() ? 'Encoding' : 'Charset' }}</span>
             <select
               [(ngModel)]="newDbCharset"
               (ngModelChange)="onCharsetChange($event)"
@@ -251,13 +251,39 @@ const SYSTEM_DATABASES = new Set([
               name="newDbCollation"
               class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 text-xs"
             >
-              <option value="">Charset default</option>
+              <option value="">{{ isPostgres() ? 'Server default' : 'Charset default' }}</option>
               @for (col of availableCollations(); track col) {
                 <option [value]="col">{{ col }}</option>
               }
             </select>
           </label>
         </div>
+
+        @if (isPostgres()) {
+          <div class="grid grid-cols-2 gap-3">
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Owner (optional)</span>
+              <input
+                [(ngModel)]="newDbOwner"
+                name="newDbOwner"
+                type="text"
+                placeholder="Current role"
+                class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Template (optional)</span>
+              <input
+                [(ngModel)]="newDbTemplate"
+                name="newDbTemplate"
+                type="text"
+                placeholder="template0 / template1"
+                class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+          </div>
+        }
 
         @if (dbDialogPreviewSQL(); as sql) {
           <pre class="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
@@ -345,6 +371,18 @@ const SYSTEM_DATABASES = new Set([
             <pre class="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
           }
 
+          @if (isPostgres()) {
+            <label class="flex items-center gap-2 text-[var(--text-muted)]">
+              <input
+                [ngModel]="dropDbForce()"
+                (ngModelChange)="onDropForceChange($event)"
+                name="dropDbForce"
+                type="checkbox"
+              />
+              <span>Force disconnect active sessions (<code class="font-mono">WITH (FORCE)</code>)</span>
+            </label>
+          }
+
           <input
             [(ngModel)]="dropDbConfirmName"
             name="dropDbConfirmName"
@@ -395,6 +433,11 @@ export class DatabaseDialogsComponent {
   private readonly createDbInputRef = viewChild<ElementRef<HTMLInputElement>>('createDbInput');
 
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
+  readonly isPostgres = computed(() => this.auth.session()?.engine === 'postgres');
+  readonly systemDatabases = computed(() => {
+    const list = this.auth.session()?.capabilities?.systemDatabases;
+    return new Set((list && list.length > 0 ? list : DEFAULT_SYSTEM_DATABASES).map((d) => d.toLowerCase()));
+  });
 
   // Open DB dialog state
   readonly openSearch = signal('');
@@ -405,12 +448,15 @@ export class DatabaseDialogsComponent {
   newDbName = '';
   newDbCharset = 'utf8mb4';
   newDbCollation = 'utf8mb4_unicode_ci';
+  newDbOwner = '';
+  newDbTemplate = '';
   readonly dbDialogPreviewSQL = signal<string | null>(null);
   readonly dbDialogError = signal<string | null>(null);
   readonly dbDialogBusy = signal(false);
 
   // Drop DB dialog state
   readonly dropDbTarget = signal('');
+  readonly dropDbForce = signal(false);
   readonly dropDbPreviewSQL = signal<string | null>(null);
   dropDbConfirmName = '';
 
@@ -423,15 +469,17 @@ export class DatabaseDialogsComponent {
     return cs?.collations ?? [];
   });
 
-  readonly nonSystemDatabases = computed(() =>
-    this.schemaStore.databases().filter((d) => !SYSTEM_DATABASES.has(d.name.toLowerCase()))
-  );
+  readonly nonSystemDatabases = computed(() => {
+    const sys = this.systemDatabases();
+    return this.schemaStore.databases().filter((d) => !sys.has(d.name.toLowerCase()));
+  });
 
   readonly selectableDatabases = computed(() => {
     const q = this.openSearch().trim().toLowerCase();
     const includeSystem = this.showSystemDbs();
+    const sys = this.systemDatabases();
     return this.schemaStore.databases().filter((db) => {
-      if (!includeSystem && SYSTEM_DATABASES.has(db.name.toLowerCase())) {
+      if (!includeSystem && sys.has(db.name.toLowerCase())) {
         return false;
       }
       if (q && !db.name.toLowerCase().includes(q)) {
@@ -525,13 +573,23 @@ export class DatabaseDialogsComponent {
 
   private async showCreateDbDialog(): Promise<void> {
     this.newDbName = '';
+    this.newDbOwner = '';
+    this.newDbTemplate = '';
     this.dbDialogPreviewSQL.set(null);
     this.dbDialogError.set(null);
     await this.schemaStore.loadCharsets();
-    const utf8mb4 = this.schemaStore.charsets().find((c) => c.charset === 'utf8mb4');
-    if (utf8mb4) {
-      this.newDbCharset = utf8mb4.charset;
-      this.newDbCollation = utf8mb4.defaultCollation;
+    if (this.isPostgres()) {
+      this.newDbCharset = '';
+      this.newDbCollation = '';
+    } else {
+      const utf8mb4 = this.schemaStore.charsets().find((c) => c.charset === 'utf8mb4');
+      if (utf8mb4) {
+        this.newDbCharset = utf8mb4.charset;
+        this.newDbCollation = utf8mb4.defaultCollation;
+      } else {
+        this.newDbCharset = '';
+        this.newDbCollation = '';
+      }
     }
     const dlg = this.createDbDialogRef()?.nativeElement;
     if (dlg && !dlg.open) {
@@ -545,6 +603,10 @@ export class DatabaseDialogsComponent {
   }
 
   onCharsetChange(charset: string): void {
+    if (this.isPostgres()) {
+      this.newDbCollation = '';
+      return;
+    }
     const cs = this.schemaStore.charsets().find((c) => c.charset === charset);
     this.newDbCollation = cs?.defaultCollation ?? '';
   }
@@ -561,6 +623,8 @@ export class DatabaseDialogsComponent {
         name,
         charset: this.newDbCharset || undefined,
         collation: this.newDbCollation || undefined,
+        owner: this.newDbOwner.trim() || undefined,
+        template: this.newDbTemplate.trim() || undefined,
         preview,
       });
       if (preview) {
@@ -582,12 +646,14 @@ export class DatabaseDialogsComponent {
     }
     const active = this.schemaStore.activeDatabase();
     const nonSys = this.nonSystemDatabases();
+    const sys = this.systemDatabases();
     const initialTarget =
-      active && !SYSTEM_DATABASES.has(active.toLowerCase())
+      active && !sys.has(active.toLowerCase())
         ? active
         : (nonSys[0]?.name ?? '');
 
     this.dropDbConfirmName = '';
+    this.dropDbForce.set(false);
     this.dbDialogError.set(null);
     await this.onDropTargetChange(initialTarget);
     const dlg = this.dropDbDialogRef()?.nativeElement;
@@ -605,10 +671,25 @@ export class DatabaseDialogsComponent {
       return;
     }
     try {
-      const prev = await this.api.dropDatabase(target, true);
+      const prev = await this.api.dropDatabase(target, true, this.dropDbForce());
       this.dropDbPreviewSQL.set(prev.sql);
     } catch {
-      this.dropDbPreviewSQL.set(`DROP DATABASE \`${target}\``);
+      const q = this.auth.session()?.capabilities?.identifierQuote || '`';
+      this.dropDbPreviewSQL.set(`DROP DATABASE ${q}${target}${q}`);
+    }
+  }
+
+  async onDropForceChange(force: boolean): Promise<void> {
+    this.dropDbForce.set(force);
+    const target = this.dropDbTarget();
+    if (!target) {
+      return;
+    }
+    try {
+      const prev = await this.api.dropDatabase(target, true, force);
+      this.dropDbPreviewSQL.set(prev.sql);
+    } catch {
+      // Ignore preview refresh error
     }
   }
 
@@ -624,7 +705,7 @@ export class DatabaseDialogsComponent {
     this.dbDialogBusy.set(true);
     this.dbDialogError.set(null);
     try {
-      await this.api.dropDatabase(dbName, false);
+      await this.api.dropDatabase(dbName, false, this.dropDbForce());
       this.closeDropDbDialog();
       this.workspace.closeTabsForDatabase(dbName);
       this.schemaStore.closeDatabase(dbName);

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -29,6 +30,7 @@ type desktopExportHTTPRequest struct {
 	ExportID           string   `json:"exportId"`
 	Stream             bool     `json:"stream"`
 	Database           string   `json:"database"`
+	Schema             string   `json:"schema"`
 	Tables             []string `json:"tables"`
 	Format             string   `json:"format"`
 	IncludeStructure   *bool    `json:"includeStructure"`
@@ -37,7 +39,9 @@ type desktopExportHTTPRequest struct {
 	LineEnding         string   `json:"lineEnding"`
 	Gzip               bool     `json:"gzip"`
 	DropTable          *bool    `json:"dropTable"`
+	DropCascade        bool     `json:"dropCascade"`
 	CreateIfNotExists  bool     `json:"createIfNotExists"`
+	CreateSchema       bool     `json:"createSchema"`
 	CreateDatabase     bool     `json:"createDatabase"`
 	DisableForeignKeys *bool    `json:"disableForeignKeys"`
 	LockTables         bool     `json:"lockTables"`
@@ -45,12 +49,14 @@ type desktopExportHTTPRequest struct {
 	CompleteInserts    *bool    `json:"completeInserts"`
 	SingleTransaction  bool     `json:"singleTransaction"`
 	IncludeAutoInc     *bool    `json:"includeAutoInc"`
+	ResetSequences     *bool    `json:"resetSequences"`
 }
 
 type desktopImportHTTPRequest struct {
 	ImportID    string `json:"importId"`
 	FileToken   string `json:"fileToken"`
 	Database    string `json:"database"`
+	Schema      string `json:"schema"`
 	Table       string `json:"table"`
 	Format      string `json:"format"`
 	HasHeader   *bool  `json:"hasHeader"`
@@ -180,9 +186,15 @@ func handleDesktopExport(sessions *session.Manager, hooks *DesktopHooks) http.Ha
 
 		bc := &exportByteCounter{w: f}
 		var dst io.Writer = bc
+		var fileBW *bufio.Writer
 		var gw *gzip.Writer
 		if req.Gzip {
-			gw = gzip.NewWriter(bc)
+			fileBW = bufio.NewWriterSize(bc, 256*1024)
+			var gzErr error
+			gw, gzErr = gzip.NewWriterLevel(fileBW, gzip.BestSpeed)
+			if gzErr != nil {
+				gw = gzip.NewWriter(fileBW)
+			}
 			dst = gw
 		}
 
@@ -242,6 +254,7 @@ func handleDesktopExport(sessions *session.Manager, hooks *DesktopHooks) http.Ha
 
 		exportErr := sess.Conn.Export(expCtx, db.ExportRequest{
 			Database:           database,
+			Schema:             strings.TrimSpace(req.Schema),
 			Tables:             tables,
 			Format:             format,
 			IncludeStructure:   includeStructure,
@@ -249,7 +262,9 @@ func handleDesktopExport(sessions *session.Manager, hooks *DesktopHooks) http.Ha
 			BatchSize:          req.BatchSize,
 			LineEnding:         req.LineEnding,
 			DropTable:          req.DropTable,
+			DropCascade:        req.DropCascade,
 			CreateIfNotExists:  req.CreateIfNotExists,
+			CreateSchema:       req.CreateSchema,
 			CreateDatabase:     req.CreateDatabase,
 			DisableForeignKeys: req.DisableForeignKeys,
 			LockTables:         req.LockTables,
@@ -257,12 +272,18 @@ func handleDesktopExport(sessions *session.Manager, hooks *DesktopHooks) http.Ha
 			CompleteInserts:    req.CompleteInserts,
 			SingleTransaction:  req.SingleTransaction,
 			IncludeAutoInc:     req.IncludeAutoInc,
+			ResetSequences:     req.ResetSequences,
 			OnProgress:         onProgress,
 		}, dst)
 
 		if gw != nil {
 			if gzErr := gw.Close(); exportErr == nil && gzErr != nil {
 				exportErr = gzErr
+			}
+		}
+		if fileBW != nil {
+			if flushErr := fileBW.Flush(); exportErr == nil && flushErr != nil {
+				exportErr = flushErr
 			}
 		}
 		if closeErr := f.Close(); exportErr == nil && closeErr != nil {
@@ -399,6 +420,7 @@ func handleDesktopImport(sessions *session.Manager, store *pickedFileStore) http
 			sess,
 			strings.TrimSpace(req.ImportID),
 			database,
+			strings.TrimSpace(req.Schema),
 			strings.TrimSpace(req.Table),
 			format,
 			hasHeader,

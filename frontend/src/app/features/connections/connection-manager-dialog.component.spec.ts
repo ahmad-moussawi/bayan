@@ -249,4 +249,68 @@ describe('ConnectionManagerDialogComponent', () => {
     expect(loginSpy).toHaveBeenCalledTimes(1);
     expect(markUsedSpy).toHaveBeenCalledWith('conn-1');
   });
+
+  it('renders SVG engine icons in the engine picker and saved list, and switches defaults when PostgreSQL is clicked', async () => {
+    const savedPg: SavedConnection = {
+      id: 'conn-pg',
+      name: 'Analytics PG',
+      color: 'blue',
+      engine: 'postgres',
+      transport: 'tcp',
+      host: '127.0.0.1',
+      port: 5432,
+      username: 'postgres',
+      rememberPassword: false,
+      hasSavedPassword: false,
+      database: 'analytics',
+      tls: 'preferred',
+      readOnly: false,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    connectionsSig.set([savedPg]);
+
+    const fixture = TestBed.createComponent(ConnectionManagerDialogComponent);
+    const comp = fixture.componentInstance;
+    fixture.detectChanges();
+
+    managerOpenSeqSig.set(1);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    // Saved connection list renders PostgreSQL SVG asset icon.
+    const savedCard = fixture.nativeElement.querySelector(
+      '[title="Click to edit · Double-click to connect"]'
+    ) as HTMLElement;
+    expect(savedCard.querySelector('[data-engine-icon="postgres"] img')?.getAttribute('src')).toBe(
+      'icons/postgres.svg'
+    );
+
+    // Start new connection and verify MySQL, MariaDB, PostgreSQL radio buttons + icons.
+    comp.startNewConnection(true);
+    fixture.detectChanges();
+    expect(comp.form.engine).toBe('mysql');
+    expect(comp.form.port).toBe(3306);
+
+    const mysqlOpt = fixture.nativeElement.querySelector('[data-engine-option="mysql"]') as HTMLButtonElement;
+    const mariaOpt = fixture.nativeElement.querySelector('[data-engine-option="mariadb"]') as HTMLButtonElement;
+    const pgOpt = fixture.nativeElement.querySelector('[data-engine-option="postgres"]') as HTMLButtonElement;
+    expect(mysqlOpt.querySelector('[data-engine-icon="mysql"] img')?.getAttribute('src')).toBe(
+      'icons/mysql.svg'
+    );
+    expect(mariaOpt.querySelector('[data-engine-icon="mariadb"] img')?.getAttribute('src')).toBe(
+      'icons/mariadb.svg'
+    );
+    expect(pgOpt.querySelector('[data-engine-icon="postgres"] img')?.getAttribute('src')).toBe(
+      'icons/postgres.svg'
+    );
+    expect(mysqlOpt.getAttribute('aria-checked')).toBe('true');
+
+    pgOpt.click();
+    fixture.detectChanges();
+    expect(comp.form.engine).toBe('postgres');
+    expect(comp.form.port).toBe(5432);
+    expect(comp.form.username).toBe('postgres');
+    expect(pgOpt.getAttribute('aria-checked')).toBe('true');
+  });
 });

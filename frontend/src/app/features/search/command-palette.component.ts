@@ -305,10 +305,13 @@ export class CommandPaletteComponent {
     }
     this.schemaStore.setActiveDatabase(r.database);
     if (r.kind === 'table' || r.kind === 'view') {
-      this.workspace.openTableTab(r.database, r.table || r.name);
+      this.workspace.openTableTab(r.database, r.table || r.name, undefined, r.schema);
+    } else if (r.kind === 'materialized_view') {
+      this.workspace.openProgrammableTab(r.database, 'materialized_view', r.name, r.schema);
     } else if (r.kind === 'routine') {
-      const progKind = (r.detail?.toLowerCase() === 'function' ? 'function' : 'procedure') as ProgrammableKind;
-      this.workspace.openProgrammableTab(r.database, progKind, r.name);
+      const lower = (r.detail ?? '').toLowerCase();
+      const progKind = (lower.includes('function') ? 'function' : 'procedure') as ProgrammableKind;
+      this.workspace.openProgrammableTab(r.database, progKind, r.name, r.schema);
     }
   }
 }

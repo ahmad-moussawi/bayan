@@ -26,3 +26,18 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  postgres:
+    image: postgres:17
+    container_name: woodb-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: woodb
+      POSTGRES_DB: woodb_dev
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d woodb_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10

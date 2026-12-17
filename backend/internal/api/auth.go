@@ -260,7 +260,7 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 				}
 				port := srv.Port
 				if port == 0 && srv.Socket == "" {
-					port = 3306
+					port = defaultPortForEngine(srv.Engine)
 				}
 				var sshCfg *sshtunnel.Config
 				if srv.SSH != nil || (req.SSH != nil && req.SSH.Enabled) {
@@ -308,9 +308,10 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 		}
 	}
 
+	defaultPort := defaultPortForEngine(engine)
 	port := req.Port
 	if port == 0 && socket == "" {
-		port = 3306
+		port = defaultPort
 	}
 
 	label := strings.TrimSpace(req.Label)
@@ -318,7 +319,7 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 		label = host
 		if socket != "" {
 			label = socket
-		} else if port != 3306 {
+		} else if port != defaultPort {
 			label = fmt.Sprintf("%s:%d", host, port)
 		}
 		if sshCfg != nil {
@@ -397,6 +398,13 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return err
 	}
 	return nil
+}
+
+func defaultPortForEngine(engine string) int {
+	if strings.EqualFold(strings.TrimSpace(engine), db.EnginePostgres) {
+		return 5432
+	}
+	return 3306
 }
 
 func isHTTPS(r *http.Request) bool {

@@ -306,4 +306,99 @@ describe('TransferTabComponent', () => {
     expect(impProg.textContent).toContain('4.0 KB / 4.0 KB');
     expect(impProg.textContent).toContain('100%');
   });
+
+  it('supports PostgreSQL schema selector and batched INSERT / ON CONFLICT / COPY SQL options', async () => {
+    await TestBed.resetTestingModule();
+    const buildExportUrlSpy = vi.fn().mockReturnValue('/api/v1/transfer/export?mock=1');
+
+    await TestBed.configureTestingModule({
+      imports: [TransferTabComponent],
+      providers: [
+        provideHttpClient(),
+        {
+          provide: ConfigService,
+          useValue: { config: signal({ mode: 'local', desktop: false, readOnly: false, version: '0.1', supportedEngines: ['postgres'], servers: [] }) },
+        },
+        {
+          provide: AuthService,
+          useValue: {
+            session: signal({
+              id: 'pg1',
+              label: 'Local PG',
+              engine: 'postgres',
+              username: 'postgres',
+              readOnly: false,
+              serverVersion: '17.2',
+              capabilities: {
+                engine: 'postgres',
+                hierarchy: 'db-schema-table',
+                supportsSchemas: true,
+                supportsUsers: true,
+                supportsProcessList: true,
+                supportsRoutines: true,
+                supportsExplain: true,
+                exportOptions: {
+                  dropTable: true,
+                  dropCascade: true,
+                  createIfNotExists: true,
+                  createSchema: true,
+                  onConflictDoNothing: true,
+                  copyData: true,
+                  completeInserts: true,
+                  singleTransaction: true,
+                  resetSequences: true,
+                },
+              },
+            }),
+            csrfToken: signal('csrf'),
+          },
+        },
+        {
+          provide: DbApiService,
+          useValue: {
+            buildExportUrl: buildExportUrlSpy,
+            listObjects: vi.fn().mockResolvedValue({
+              database: 'analytics',
+              schemas: [{ name: 'public' }, { name: 'reporting' }],
+              objects: [{ name: 'orders', schema: 'reporting', type: 'table' }],
+              columns: {},
+            }),
+          },
+        },
+      ],
+    }).compileComponents();
+
+    const schemaStore = TestBed.inject(SchemaStoreService);
+    schemaStore.databases.set([{ name: 'analytics' }]);
+    schemaStore.openedDatabases.set(['analytics']);
+    schemaStore.activeDatabase.set('analytics');
+
+    const fixture = TestBed.createComponent(TransferTabComponent);
+    fixture.componentRef.setInput('initialDatabase', 'analytics');
+    fixture.componentRef.setInput('initialSchema', 'reporting');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+    const advEl = hostEl.querySelector('[data-testid="advanced-export-options"]') as HTMLElement;
+    expect(advEl.textContent).toContain('CREATE SCHEMA IF NOT EXISTS');
+    expect(advEl.textContent).toContain('ON CONFLICT DO NOTHING');
+    expect(advEl.textContent).toContain('COPY ... FROM stdin');
+    expect(advEl.textContent).toContain('Reset serial/identity sequences');
+    expect(advEl.textContent).not.toContain('Disable foreign key checks');
+
+    expect(comp.insertMode).toBe('insert');
+    comp.dropCascade = true;
+    comp.createSchema = true;
+    comp.resetSequences = true;
+    comp.insertMode = 'copy';
+
+    const opts = comp.buildCurrentExportOptions();
+    expect(opts.schema).toBe('reporting');
+    expect(opts.dropCascade).toBe(true);
+    expect(opts.createSchema).toBe(true);
+    expect(opts.resetSequences).toBe(true);
+    expect(opts.insertMode).toBe('copy');
+  });
 });

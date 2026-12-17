@@ -184,6 +184,7 @@ export class TableBatchDialogComponent {
   readonly completed = output<{ database: string; action: string; tables: string[] }>();
 
   readonly database = signal('');
+  readonly schema = signal<string | undefined>(undefined);
   readonly tables = signal<string[]>([]);
   readonly action = signal<string>('truncate');
   readonly ignoreForeignKeys = signal(false);
@@ -241,8 +242,9 @@ export class TableBatchDialogComponent {
     return 'Execute';
   });
 
-  open(database: string, tables: string[], action: string): void {
+  open(database: string, tables: string[], action: string, schema?: string): void {
     this.database.set(database);
+    this.schema.set(schema);
     this.tables.set([...tables]);
     this.action.set(action);
     this.ignoreForeignKeys.set(false);
@@ -288,7 +290,8 @@ export class TableBatchDialogComponent {
       return;
     }
     try {
-      const res = await this.api.batchTableOperation(dbName, {
+      const req = {
+        ...(this.schema() ? { schema: this.schema() } : {}),
         tables: tbls,
         action: this.action(),
         ignoreForeignKeys: this.ignoreForeignKeys(),
@@ -296,7 +299,8 @@ export class TableBatchDialogComponent {
         restartIdentity: this.restartIdentity(),
         ifExists: this.ifExists(),
         preview: true,
-      });
+      };
+      const res = await this.api.batchTableOperation(dbName, req);
       this.previewSQL.set(res.sql);
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Failed to preview SQL'));
@@ -313,7 +317,8 @@ export class TableBatchDialogComponent {
     this.running.set(true);
     this.error.set(null);
     try {
-      const res = await this.api.batchTableOperation(dbName, {
+      const req = {
+        ...(this.schema() ? { schema: this.schema() } : {}),
         tables: tbls,
         action: this.action(),
         ignoreForeignKeys: this.ignoreForeignKeys(),
@@ -321,15 +326,17 @@ export class TableBatchDialogComponent {
         restartIdentity: this.restartIdentity(),
         ifExists: this.ifExists(),
         preview: false,
-      });
+      };
+      const res = await this.api.batchTableOperation(dbName, req);
       this.result.set(res);
       if (res.sql) {
         this.previewSQL.set(res.sql);
       }
 
       if (this.action() === 'drop') {
+        const sch = this.schema();
         for (const tbl of tbls) {
-          this.workspace.closeTableTab(dbName, tbl);
+          this.workspace.closeTableTab(dbName, tbl, sch);
         }
       }
       await this.schemaStore.refreshDatabase(dbName);

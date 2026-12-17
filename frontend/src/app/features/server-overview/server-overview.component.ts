@@ -24,12 +24,12 @@ import { ConnectionStoreService } from '../../core/services/connection-store.ser
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
 
-const SYSTEM_DATABASES = new Set([
+const DEFAULT_SYSTEM_DATABASES = [
   'information_schema',
   'mysql',
   'performance_schema',
   'sys',
-]);
+];
 
 @Component({
   selector: 'app-server-overview',
@@ -344,11 +344,17 @@ export class ServerOverviewComponent {
 
   readonly openedSet = computed(() => new Set(this.schemaStore.openedDatabases()));
 
+  readonly systemDatabases = computed(() => {
+    const list = this.authService.session()?.capabilities?.systemDatabases;
+    return new Set((list && list.length > 0 ? list : DEFAULT_SYSTEM_DATABASES).map((d) => d.toLowerCase()));
+  });
+
   readonly visibleDatabases = computed(() => {
     const q = this.filterText().trim().toLowerCase();
     const includeSystem = this.showSystemDbs();
+    const sys = this.systemDatabases();
     return this.schemaStore.databases().filter((db) => {
-      if (!includeSystem && SYSTEM_DATABASES.has(db.name.toLowerCase())) {
+      if (!includeSystem && sys.has(db.name.toLowerCase())) {
         return false;
       }
       if (q) {
@@ -361,7 +367,7 @@ export class ServerOverviewComponent {
   });
 
   isSystemDb(name: string): boolean {
-    return SYSTEM_DATABASES.has(name.toLowerCase());
+    return this.systemDatabases().has(name.toLowerCase());
   }
 
   refreshDatabases(): void {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -64,6 +65,7 @@ func handleExport(sessions *session.Manager) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "invalid_input", "database is required")
 			return
 		}
+		schemaName := strings.TrimSpace(q.Get("schema"))
 
 		format := strings.ToLower(strings.TrimSpace(q.Get("format")))
 		if format == "" {
@@ -127,9 +129,15 @@ func handleExport(sessions *session.Manager) http.HandlerFunc {
 
 		bc := &exportByteCounter{w: w}
 		var dst io.Writer = bc
+		var outBW *bufio.Writer
 		var gw *gzip.Writer
 		if useGzip {
-			gw = gzip.NewWriter(bc)
+			outBW = bufio.NewWriterSize(bc, 128*1024)
+			var gzErr error
+			gw, gzErr = gzip.NewWriterLevel(outBW, gzip.BestSpeed)
+			if gzErr != nil {
+				gw = gzip.NewWriter(outBW)
+			}
 			dst = gw
 		}
 
@@ -157,6 +165,7 @@ func handleExport(sessions *session.Manager) http.HandlerFunc {
 
 		err := sess.Conn.Export(expCtx, db.ExportRequest{
 			Database:           database,
+			Schema:             schemaName,
 			Tables:             tables,
 			Format:             format,
 			IncludeStructure:   includeStructure,
@@ -164,7 +173,9 @@ func handleExport(sessions *session.Manager) http.HandlerFunc {
 			BatchSize:          batchSize,
 			LineEnding:         lineEnding,
 			DropTable:          optionalQueryBool(q, "dropTable"),
+			DropCascade:        queryBoolTrue(q, "dropCascade"),
 			CreateIfNotExists:  queryBoolTrue(q, "createIfNotExists"),
+			CreateSchema:       queryBoolTrue(q, "createSchema"),
 			CreateDatabase:     queryBoolTrue(q, "createDatabase"),
 			DisableForeignKeys: optionalQueryBool(q, "disableForeignKeys"),
 			LockTables:         queryBoolTrue(q, "lockTables"),
@@ -172,12 +183,18 @@ func handleExport(sessions *session.Manager) http.HandlerFunc {
 			CompleteInserts:    optionalQueryBool(q, "completeInserts"),
 			SingleTransaction:  queryBoolTrue(q, "singleTransaction"),
 			IncludeAutoInc:     optionalQueryBool(q, "includeAutoInc"),
+			ResetSequences:     optionalQueryBool(q, "resetSequences"),
 			OnProgress:         onProgress,
 		}, dst)
 
 		if gw != nil {
 			if gzErr := gw.Close(); err == nil && gzErr != nil {
 				err = gzErr
+			}
+		}
+		if outBW != nil {
+			if flushErr := outBW.Flush(); err == nil && flushErr != nil {
+				err = flushErr
 			}
 		}
 
@@ -339,6 +356,7 @@ func handleImport(sessions *session.Manager) http.HandlerFunc {
 		var (
 			importID    string
 			database    string
+			schemaName  string
 			table       string
 			format      = "sql"
 			hasHeader   = true
@@ -375,6 +393,8 @@ func handleImport(sessions *session.Manager) http.HandlerFunc {
 				importID = val
 			case "database":
 				database = val
+			case "schema":
+				schemaName = val
 			case "table":
 				table = val
 			case "format":
@@ -403,7 +423,7 @@ func handleImport(sessions *session.Manager) http.HandlerFunc {
 			totalBytes = r.ContentLength
 		}
 
-		executeStreamingImport(w, r, sessions, sess, importID, database, table, format, hasHeader, stopOnError, totalBytes, filePart)
+		executeStreamingImport(w, r, sessions, sess, importID, database, schemaName, table, format, hasHeader, stopOnError, totalBytes, filePart)
 	}
 }
 
@@ -414,6 +434,7 @@ func executeStreamingImport(
 	sess *session.Session,
 	importID string,
 	database string,
+	schemaName string,
 	table string,
 	format string,
 	hasHeader bool,
@@ -430,7 +451,7 @@ func executeStreamingImport(
 		return
 	}
 	defer sessions.UnregisterImport(sess.ID, importID)
-	impCtx := db.WithImportController(r.Context(), ctrl)
+	impCtx := db.WithSchema(db.WithImportController(r.Context(), ctrl), strings.TrimSpace(schemaName))
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

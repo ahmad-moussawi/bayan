@@ -47,20 +47,35 @@ func handleDropDatabase() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
 		preview := strings.EqualFold(r.URL.Query().Get("preview"), "true")
-		if !preview && r.Body != nil {
+		force := strings.EqualFold(r.URL.Query().Get("force"), "true")
+		if r.Body != nil {
 			var body struct {
 				Preview bool `json:"preview"`
+				Force   bool `json:"force"`
 			}
 			if err := decodeJSON(w, r, &body); err != nil && err != io.EOF {
 				writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
 				return
 			}
-			preview = body.Preview
+			if body.Preview {
+				preview = true
+			}
+			if body.Force {
+				force = true
+			}
 		}
 		if !preview && !requireWritable(w, sess) {
 			return
 		}
-		res, err := sess.Conn.DropDatabase(r.Context(), r.PathValue("db"), preview)
+		var (
+			res *db.DDLResult
+			err error
+		)
+		if fdm, ok := sess.Conn.(db.ForceDropDatabaseManager); ok {
+			res, err = fdm.DropDatabaseWithOptions(r.Context(), r.PathValue("db"), force, preview)
+		} else {
+			res, err = sess.Conn.DropDatabase(r.Context(), r.PathValue("db"), preview)
+		}
 		if err != nil {
 			writeDBError(w, err)
 			return
@@ -112,6 +127,16 @@ func handleAlterTable() http.HandlerFunc {
 	}
 }
 
+func isReadOnlyMaintenanceAction(caps db.Capabilities, action string) bool {
+	act := strings.ToLower(strings.TrimSpace(action))
+	for _, m := range caps.MaintenanceActions {
+		if strings.EqualFold(m.ID, act) {
+			return m.ReadOnly
+		}
+	}
+	return act == "check"
+}
+
 func handleTableOperation() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
@@ -122,7 +147,7 @@ func handleTableOperation() http.HandlerFunc {
 		}
 		req.Database = r.PathValue("db")
 		req.Table = r.PathValue("table")
-		if !req.Preview && req.Action != "check" && !requireWritable(w, sess) {
+		if !req.Preview && !isReadOnlyMaintenanceAction(sess.Conn.Capabilities(), req.Action) && !requireWritable(w, sess) {
 			return
 		}
 		res, err := sess.Conn.TableOperation(r.Context(), req)
@@ -144,7 +169,7 @@ func handleBatchTableOperation() http.HandlerFunc {
 		}
 		req.Database = r.PathValue("db")
 		req.Action = strings.ToLower(strings.TrimSpace(req.Action))
-		if !req.Preview && req.Action != "check" && !requireWritable(w, sess) {
+		if !req.Preview && !isReadOnlyMaintenanceAction(sess.Conn.Capabilities(), req.Action) && !requireWritable(w, sess) {
 			return
 		}
 		res, err := sess.Conn.BatchTableOperation(r.Context(), req)
@@ -159,7 +184,8 @@ func handleBatchTableOperation() http.HandlerFunc {
 func handleShowCreateTable() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
-		ddl, err := sess.Conn.ShowCreateTable(r.Context(), r.PathValue("db"), r.PathValue("table"))
+		ctx := db.WithSchema(r.Context(), strings.TrimSpace(r.URL.Query().Get("schema")))
+		ddl, err := sess.Conn.ShowCreateTable(ctx, r.PathValue("db"), r.PathValue("table"))
 		if err != nil {
 			writeDBError(w, err)
 			return
@@ -183,8 +209,9 @@ func handleListProgrammables() http.HandlerFunc {
 func handleShowCreateProgrammable() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
+		ctx := db.WithSchema(r.Context(), strings.TrimSpace(r.URL.Query().Get("schema")))
 		ddl, err := sess.Conn.ShowCreateProgrammable(
-			r.Context(),
+			ctx,
 			r.PathValue("db"),
 			r.PathValue("kind"),
 			r.PathValue("name"),
@@ -201,26 +228,159 @@ func handleDropProgrammable() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
 		preview := strings.EqualFold(r.URL.Query().Get("preview"), "true")
-		if !preview && r.Body != nil {
+		schemaName := strings.TrimSpace(r.URL.Query().Get("schema"))
+		if r.Body != nil {
 			var body struct {
-				Preview bool `json:"preview"`
+				Preview bool   `json:"preview"`
+				Schema  string `json:"schema"`
 			}
 			if err := decodeJSON(w, r, &body); err != nil && err != io.EOF {
 				writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
 				return
 			}
-			preview = body.Preview
+			if body.Preview {
+				preview = true
+			}
+			if strings.TrimSpace(body.Schema) != "" {
+				schemaName = strings.TrimSpace(body.Schema)
+			}
 		}
 		if !preview && !requireWritable(w, sess) {
 			return
 		}
+		ctx := db.WithSchema(r.Context(), schemaName)
 		res, err := sess.Conn.DropProgrammable(
-			r.Context(),
+			ctx,
 			r.PathValue("db"),
 			r.PathValue("kind"),
 			r.PathValue("name"),
 			preview,
 		)
+		if err != nil {
+			writeDBError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleCreateSchema() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		sm, ok := sess.Conn.(db.SchemaManager)
+		if !ok {
+			writeJSONError(w, http.StatusNotImplemented, "unsupported", "schemas are not supported by this engine")
+			return
+		}
+		var req db.CreateSchemaRequest
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+		req.Database = r.PathValue("db")
+		if !req.Preview && !requireWritable(w, sess) {
+			return
+		}
+		res, err := sm.CreateSchema(r.Context(), req)
+		if err != nil {
+			writeDBError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleDropSchema() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		sm, ok := sess.Conn.(db.SchemaManager)
+		if !ok {
+			writeJSONError(w, http.StatusNotImplemented, "unsupported", "schemas are not supported by this engine")
+			return
+		}
+		preview := strings.EqualFold(r.URL.Query().Get("preview"), "true")
+		cascade := strings.EqualFold(r.URL.Query().Get("cascade"), "true")
+		if r.Body != nil {
+			var body struct {
+				Preview bool `json:"preview"`
+				Cascade bool `json:"cascade"`
+			}
+			if err := decodeJSON(w, r, &body); err != nil && err != io.EOF {
+				writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+				return
+			}
+			if body.Preview {
+				preview = true
+			}
+			if body.Cascade {
+				cascade = true
+			}
+		}
+		if !preview && !requireWritable(w, sess) {
+			return
+		}
+		res, err := sm.DropSchema(r.Context(), r.PathValue("db"), r.PathValue("schema"), cascade, preview)
+		if err != nil {
+			writeDBError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleDatabaseOperation() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		dmm, ok := sess.Conn.(db.DatabaseMaintenanceManager)
+		if !ok {
+			writeJSONError(w, http.StatusNotImplemented, "unsupported", "database maintenance operations are not supported by this engine")
+			return
+		}
+		var req db.DatabaseOperationRequest
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+		req.Database = r.PathValue("db")
+		if !req.Preview && !requireWritable(w, sess) {
+			return
+		}
+		res, err := dmm.DatabaseOperation(r.Context(), req)
+		if err != nil {
+			writeDBError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleRefreshMaterializedView() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		mvm, ok := sess.Conn.(db.MaterializedViewManager)
+		if !ok {
+			writeJSONError(w, http.StatusNotImplemented, "unsupported", "materialized views are not supported by this engine")
+			return
+		}
+		var body struct {
+			Schema       string `json:"schema"`
+			Concurrently bool   `json:"concurrently"`
+			Preview      bool   `json:"preview"`
+		}
+		if r.Body != nil {
+			if err := decodeJSON(w, r, &body); err != nil && err != io.EOF {
+				writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+				return
+			}
+		}
+		schemaName := strings.TrimSpace(body.Schema)
+		if schemaName == "" {
+			schemaName = strings.TrimSpace(r.URL.Query().Get("schema"))
+		}
+		if !body.Preview && !requireWritable(w, sess) {
+			return
+		}
+		res, err := mvm.RefreshMaterializedView(r.Context(), r.PathValue("db"), schemaName, r.PathValue("name"), body.Concurrently, body.Preview)
 		if err != nil {
 			writeDBError(w, err)
 			return

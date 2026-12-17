@@ -798,7 +798,11 @@ func (c *Conn) ShowCreateTable(ctx context.Context, database, table string) (str
 	if err != nil {
 		return "", err
 	}
-	rows, err := c.db.QueryContext(ctx, "SHOW CREATE TABLE "+qualifiedTable(dbName, tblName))
+	return showCreateTableWithDB(ctx, c.db, dbName, tblName)
+}
+
+func showCreateTableWithDB(ctx context.Context, dbHandle *sql.DB, dbName, tblName string) (string, error) {
+	rows, err := dbHandle.QueryContext(ctx, "SHOW CREATE TABLE "+qualifiedTable(dbName, tblName))
 	if err != nil {
 		return "", fmt.Errorf("mysql: show create table: %w", err)
 	}

@@ -119,7 +119,12 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
   ],
   template: `
     <div (keydown)="onHostKeydown($event)" class="flex h-full flex-col overflow-hidden">
-      <app-workspace-breadcrumb [tabId]="tabId()" [database]="database()" [table]="table()">
+      <app-workspace-breadcrumb
+        [tabId]="tabId()"
+        [database]="database()"
+        [schemaName]="schemaName() || undefined"
+        [table]="table()"
+      >
         @if (subView() === 'data') {
           <div breadcrumb-actions class="flex items-center gap-1.5">
             <button
@@ -489,8 +494,15 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
         <div cdkScrollable class="min-h-0 flex-1 space-y-6 overflow-y-auto p-4 text-xs">
           @if (schema(); as s) {
             <div class="flex flex-wrap gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-              <div><span class="text-[var(--text-muted)]">Engine:</span> <strong>{{ s.engine || '-' }}</strong></div>
-              <div><span class="text-[var(--text-muted)]">Collation:</span> <strong>{{ s.collation || '-' }}</strong></div>
+              @if (schemaName()) {
+                <div><span class="text-[var(--text-muted)]">Schema:</span> <strong class="font-mono">{{ schemaName() }}</strong></div>
+              }
+              @if (!isPostgres() || s.engine) {
+                <div><span class="text-[var(--text-muted)]">Engine:</span> <strong>{{ s.engine || '-' }}</strong></div>
+              }
+              @if (!isPostgres() || s.collation) {
+                <div><span class="text-[var(--text-muted)]">Collation:</span> <strong>{{ s.collation || '-' }}</strong></div>
+              }
               @if (s.comment) {
                 <div><span class="text-[var(--text-muted)]">Comment:</span> {{ s.comment }}</div>
               }
@@ -690,6 +702,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
         <app-table-operations
           class="min-h-0 flex-1"
           [database]="database()"
+          [schemaName]="schemaName()"
           [table]="table()"
         />
       }
@@ -1010,7 +1023,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             </label>
             <label class="flex items-center gap-1.5">
               <input [(ngModel)]="colForm.autoIncrement" name="colFormAI" type="checkbox" />
-              <span>AUTO_INCREMENT</span>
+              <span>{{ isPostgres() ? 'Identity' : 'AUTO_INCREMENT' }}</span>
             </label>
             <label class="flex items-center gap-1.5">
               <input [(ngModel)]="colForm.defaultExpr" name="colFormExpr" type="checkbox" />
@@ -1089,9 +1102,9 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
               name="idxFormType"
               class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1"
             >
-              <option value="BTREE">BTREE</option>
-              <option value="HASH">HASH</option>
-              <option value="FULLTEXT">FULLTEXT</option>
+              @for (m of indexMethods(); track m) {
+                <option [value]="m">{{ m }}</option>
+              }
             </select>
           </div>
 
@@ -1278,6 +1291,7 @@ export class TableBrowserComponent {
 
   readonly tabId = input<string | undefined>(undefined);
   readonly database = input.required<string>();
+  readonly schemaName = input<string>('');
   readonly table = input.required<string>();
   readonly initialSubView = input<'data' | 'structure' | 'operations' | undefined>(undefined);
 
@@ -1360,6 +1374,14 @@ export class TableBrowserComponent {
   private pendingDropAlter: AlterTableRequest | null = null;
 
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
+  readonly isPostgres = computed(
+    () => this.auth.session()?.capabilities?.engine === 'postgres'
+  );
+  readonly indexMethods = computed(() =>
+    this.isPostgres()
+      ? ['BTREE', 'HASH', 'GIN', 'GIST', 'BRIN']
+      : ['BTREE', 'HASH', 'FULLTEXT']
+  );
   readonly selectedCount = computed(() => this.selectedRowIndices().size);
   readonly pageColumns = computed(() => this.rowPage()?.columns ?? []);
   readonly totalTableWidth = computed(() => {
@@ -1447,6 +1469,7 @@ export class TableBrowserComponent {
     effect(() => {
       const db = this.database();
       const tbl = this.table();
+      const sch = this.schemaName();
       untracked(() => {
         this.page.set(1);
         this.sortColumn.set('');
@@ -1460,7 +1483,7 @@ export class TableBrowserComponent {
         this.editingCell.set(null);
         this.columnWidths.set({});
         this.clearPendingState();
-        void this.loadAll(db, tbl);
+        void this.loadAll(db, tbl, sch || undefined);
       });
     });
 
@@ -1585,16 +1608,17 @@ export class TableBrowserComponent {
   }
 
   async refresh(): Promise<void> {
-    await this.loadAll(this.database(), this.table());
+    await this.loadAll(this.database(), this.table(), this.schemaName() || undefined);
   }
 
-  private async loadAll(db: string, tbl: string): Promise<void> {
+  private async loadAll(db: string, tbl: string, sch = this.schemaName() || undefined): Promise<void> {
     this.loading.set(true);
     this.error.set(null);
     try {
       const [schemaRes, rowsRes] = await Promise.all([
-        this.api.getTableSchema(db, tbl),
+        sch ? this.api.getTableSchema(db, tbl, sch) : this.api.getTableSchema(db, tbl),
         this.api.queryRows(db, tbl, {
+          ...(sch ? { schema: sch } : {}),
           page: this.page(),
           pageSize: this.pageSize(),
           sortColumn: this.sortColumn(),
@@ -1625,7 +1649,9 @@ export class TableBrowserComponent {
     this.loading.set(true);
     this.error.set(null);
     try {
+      const sch = this.schemaName() || undefined;
       const rowsRes = await this.api.queryRows(this.database(), this.table(), {
+        ...(sch ? { schema: sch } : {}),
         page: this.page(),
         pageSize: this.pageSize(),
         sortColumn: this.sortColumn(),
@@ -2475,12 +2501,13 @@ export class TableBrowserComponent {
           changes[e.columnName] = e.newValue;
         }
         try {
-          await this.api.updateRow(
-            this.database(),
-            this.table(),
-            this.buildRowKey(rowIdx),
-            changes
-          );
+          const sch = this.schemaName() || undefined;
+          const rowKey = this.buildRowKey(rowIdx);
+          if (sch) {
+            await this.api.updateRow(this.database(), this.table(), rowKey, changes, sch);
+          } else {
+            await this.api.updateRow(this.database(), this.table(), rowKey, changes);
+          }
           if (this.destroyed) {
             return false;
           }
@@ -2532,7 +2559,13 @@ export class TableBrowserComponent {
     this.saving.set(true);
     this.error.set(null);
     try {
-      await this.api.updateRow(this.database(), this.table(), this.buildRowKey(idx), changes);
+      const sch = this.schemaName() || undefined;
+      const rowKey = this.buildRowKey(idx);
+      if (sch) {
+        await this.api.updateRow(this.database(), this.table(), rowKey, changes, sch);
+      } else {
+        await this.api.updateRow(this.database(), this.table(), rowKey, changes);
+      }
       await this.loadRowsOnly();
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Failed to update row'));
@@ -2569,7 +2602,12 @@ export class TableBrowserComponent {
     this.saving.set(true);
     this.error.set(null);
     try {
-      await this.api.insertRow(this.database(), this.table(), values);
+      const sch = this.schemaName() || undefined;
+      if (sch) {
+        await this.api.insertRow(this.database(), this.table(), values, sch);
+      } else {
+        await this.api.insertRow(this.database(), this.table(), values);
+      }
       this.closeInsertDialog();
       await this.loadRowsOnly();
     } catch (err: unknown) {
@@ -2599,7 +2637,12 @@ export class TableBrowserComponent {
     this.saving.set(true);
     this.error.set(null);
     try {
-      await this.api.deleteRows(this.database(), this.table(), keys);
+      const sch = this.schemaName() || undefined;
+      if (sch) {
+        await this.api.deleteRows(this.database(), this.table(), keys, sch);
+      } else {
+        await this.api.deleteRows(this.database(), this.table(), keys);
+      }
       this.closeDeleteDialog();
       await this.loadRowsOnly();
     } catch (err: unknown) {
@@ -2627,7 +2670,7 @@ export class TableBrowserComponent {
       this.colEditingOrigName = null;
       this.colForm = {
         name: '',
-        type: 'VARCHAR(255)',
+        type: this.isPostgres() ? 'varchar(255)' : 'VARCHAR(255)',
         nullable: true,
         defaultValue: '',
         defaultExpr: false,
@@ -2732,11 +2775,17 @@ export class TableBrowserComponent {
     await this.openDropAlter({ action: 'drop_fk', foreignKeyName: fkName, preview: true });
   }
 
+  private withSchemaAlter(req: AlterTableRequest): AlterTableRequest {
+    const sch = this.schemaName() || undefined;
+    return sch ? { ...req, schema: sch } : req;
+  }
+
   private async openDropAlter(req: AlterTableRequest): Promise<void> {
-    this.pendingDropAlter = { ...req, preview: false };
+    const scoped = this.withSchemaAlter(req);
+    this.pendingDropAlter = { ...scoped, preview: false };
     this.alterPreviewSQL.set(null);
     try {
-      const res = await this.api.alterTable(this.database(), this.table(), req);
+      const res = await this.api.alterTable(this.database(), this.table(), scoped);
       this.alterPreviewSQL.set(res.sql);
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Unable to preview DDL'));
@@ -2765,7 +2814,11 @@ export class TableBrowserComponent {
     this.saving.set(true);
     this.error.set(null);
     try {
-      const res = await this.api.alterTable(this.database(), this.table(), req);
+      const res = await this.api.alterTable(
+        this.database(),
+        this.table(),
+        this.withSchemaAlter(req)
+      );
       if (preview) {
         this.alterPreviewSQL.set(res.sql);
       } else {

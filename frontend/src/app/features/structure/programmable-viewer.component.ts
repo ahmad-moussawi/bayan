@@ -29,17 +29,37 @@ import { SqlEditorComponent } from '../sql-editor/sql-editor.component';
           <span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300">
             {{ kind() }}
           </span>
-          <span class="font-mono font-semibold">{{ database() }}.{{ name() }}</span>
+          <span class="font-mono font-semibold">
+            {{ database() }}.{{ schemaName() ? schemaName() + '.' : '' }}{{ name() }}
+          </span>
         </div>
 
-        <div class="flex items-center gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          @if (kind() === 'materialized_view' && !isReadOnly()) {
+            <button
+              type="button"
+              (click)="refreshMatView(false)"
+              [disabled]="refreshing() || loading()"
+              class="rounded bg-[var(--accent)] px-2.5 py-1 font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+            >
+              {{ refreshing() ? 'Refreshing...' : 'Refresh Data' }}
+            </button>
+            <button
+              type="button"
+              (click)="refreshMatView(true)"
+              [disabled]="refreshing() || loading()"
+              class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 font-medium disabled:opacity-50"
+            >
+              Refresh Concurrently
+            </button>
+          }
           <button
             type="button"
             (click)="load()"
             [disabled]="loading()"
             class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 font-medium"
           >
-            Refresh
+            Reload DDL
           </button>
           <button
             type="button"
@@ -72,6 +92,11 @@ import { SqlEditorComponent } from '../sql-editor/sql-editor.component';
       @if (error(); as err) {
         <div class="border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
           {{ err }}
+        </div>
+      }
+      @if (notice(); as msg) {
+        <div class="border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+          {{ msg }}
         </div>
       }
 
@@ -133,6 +158,7 @@ export class ProgrammableViewerComponent {
 
   readonly tabId = input.required<string>();
   readonly database = input.required<string>();
+  readonly schemaName = input<string>('');
   readonly kind = input.required<ProgrammableKind>();
   readonly name = input.required<string>();
 
@@ -140,19 +166,25 @@ export class ProgrammableViewerComponent {
 
   readonly ddl = signal('');
   readonly loading = signal(false);
+  readonly refreshing = signal(false);
   readonly dropping = signal(false);
   readonly copied = signal(false);
   readonly error = signal<string | null>(null);
+  readonly notice = signal<string | null>(null);
   readonly dropPreviewSQL = signal<string | null>(null);
 
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
-  readonly dialect = computed<'mysql' | 'mariadb'>(() =>
-    this.auth.session()?.engine === 'mariadb' ? 'mariadb' : 'mysql'
-  );
+  readonly dialect = computed<'mysql' | 'mariadb' | 'postgres'>(() => {
+    const eng = this.auth.session()?.engine;
+    if (eng === 'postgres') return 'postgres';
+    if (eng === 'mariadb') return 'mariadb';
+    return 'mysql';
+  });
 
   constructor() {
     effect(() => {
       this.database();
+      this.schemaName();
       this.kind();
       this.name();
       void this.load();
@@ -162,12 +194,15 @@ export class ProgrammableViewerComponent {
   async load(): Promise<void> {
     this.loading.set(true);
     this.error.set(null);
+    this.notice.set(null);
     this.copied.set(false);
     try {
+      const sch = this.schemaName() || undefined;
       const text = await this.api.showCreateProgrammable(
         this.database(),
         this.kind(),
-        this.name()
+        this.name(),
+        sch
       );
       this.ddl.set(text);
     } catch (err: unknown) {
@@ -177,13 +212,31 @@ export class ProgrammableViewerComponent {
     }
   }
 
+  async refreshMatView(concurrently: boolean): Promise<void> {
+    this.refreshing.set(true);
+    this.error.set(null);
+    this.notice.set(null);
+    try {
+      const res = await this.api.refreshMaterializedView(this.database(), this.name(), {
+        schema: this.schemaName() || undefined,
+        concurrently,
+      });
+      await this.schemaStore.refreshDatabase(this.database());
+      this.notice.set(res.sql || `Refreshed materialized view ${this.name()}`);
+    } catch (err: unknown) {
+      this.error.set(extractApiError(err, 'Failed to refresh materialized view'));
+    } finally {
+      this.refreshing.set(false);
+    }
+  }
+
   copyDDL(): void {
     this.clipboard.copy(this.ddl());
     this.copied.set(true);
   }
 
   openInSqlTab(): void {
-    this.workspace.addSqlTab(this.database(), this.ddl());
+    this.workspace.addSqlTab(this.database(), this.ddl(), this.schemaName() || undefined);
   }
 
   async openDropDialog(): Promise<void> {
@@ -192,12 +245,14 @@ export class ProgrammableViewerComponent {
         this.database(),
         this.kind(),
         this.name(),
-        true
+        true,
+        this.schemaName() || undefined
       );
       this.dropPreviewSQL.set(res.sql);
     } catch {
+      const prefix = this.schemaName() ? `${this.schemaName()}.` : `${this.database()}.`;
       this.dropPreviewSQL.set(
-        `DROP ${this.kind().toUpperCase()} \`${this.database()}\`.\`${this.name()}\``
+        `DROP ${this.kind().replace('_', ' ').toUpperCase()} ${prefix}${this.name()}`
       );
     }
     this.dropDialogRef()?.nativeElement.showModal();
@@ -215,7 +270,8 @@ export class ProgrammableViewerComponent {
         this.database(),
         this.kind(),
         this.name(),
-        false
+        false,
+        this.schemaName() || undefined
       );
       this.closeDropDialog();
       await this.schemaStore.refreshDatabase(this.database());

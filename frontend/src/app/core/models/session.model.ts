@@ -15,29 +15,46 @@ export interface TableOpCapabilities {
 
 export interface ExportOptionCapabilities {
   dropTable?: boolean;
+  dropCascade?: boolean;
   createIfNotExists?: boolean;
+  createSchema?: boolean;
   createDatabase?: boolean;
   disableForeignKeys?: boolean;
   lockTables?: boolean;
   insertIgnore?: boolean;
   replaceInto?: boolean;
+  onConflictDoNothing?: boolean;
+  copyData?: boolean;
   completeInserts?: boolean;
   singleTransaction?: boolean;
   includeAutoInc?: boolean;
+  resetSequences?: boolean;
 }
 
 export interface Capabilities {
   engine: string;
   hierarchy: string;
   identifierQuote?: string;
+  defaultPort?: number;
   supportsUsers: boolean;
   supportsProcessList: boolean;
   supportsRoutines: boolean;
   supportsExplain: boolean;
   supportsShowDDL?: boolean;
+  supportsSchemas?: boolean;
+  supportsMaterializedViews?: boolean;
+  supportsUserHost?: boolean;
+  ddlViewLabel?: string;
+  systemDatabases?: string[];
+  availablePrivileges?: string[];
   maintenanceActions?: MaintenanceAction[];
+  databaseMaintenanceActions?: MaintenanceAction[];
   tableOps?: TableOpCapabilities;
   exportOptions?: ExportOptionCapabilities;
+}
+
+export function defaultPortForEngine(engine?: string): number {
+  return engine?.trim().toLowerCase() === 'postgres' ? 5432 : 3306;
 }
 
 export interface SessionInfo {
@@ -70,7 +87,7 @@ export function sessionPersistenceKey(sess: SessionInfo): string {
   }
   const target = sess.socket?.trim()
     ? `socket:${sess.socket.trim()}`
-    : `${(sess.host ?? 'localhost').trim()}:${sess.port ?? 3306}`;
+    : `${(sess.host ?? 'localhost').trim()}:${sess.port ?? defaultPortForEngine(sess.engine)}`;
   return `adhoc:${(sess.engine || 'mysql').toLowerCase()}:${sess.username.trim().toLowerCase()}@${target.toLowerCase()}`;
 }
 

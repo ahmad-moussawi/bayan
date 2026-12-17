@@ -23,7 +23,7 @@ const (
 	defaultServerAddr = "0.0.0.0:8080"
 )
 
-var validServerEngines = []string{"mysql", "mariadb"}
+var validServerEngines = []string{"mysql", "mariadb", "postgres"}
 
 // SSHPreset describes optional pre-configured SSH bastion target details.
 type SSHPreset struct {

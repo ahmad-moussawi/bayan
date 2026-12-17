@@ -18,9 +18,14 @@ export function quoteIdent(name: string, quoteChar = '`'): string {
 export function qualifyTableName(
   database: string,
   table: string,
-  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null
+  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null,
+  schema?: string
 ): string {
   const q = caps?.identifierQuote || '`';
+  if (caps?.hierarchy === 'db-schema-table') {
+    const sch = schema?.trim() || 'public';
+    return `${quoteIdent(sch, q)}.${quoteIdent(table, q)}`;
+  }
   if (caps?.hierarchy === 'table' || !database.trim()) {
     return quoteIdent(table, q);
   }
@@ -31,37 +36,40 @@ export function buildSelectSnippet(
   database: string,
   table: string,
   schemaOrCols: TableSchema | readonly string[] | undefined,
-  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null
+  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null,
+  schema?: string
 ): string {
   const q = caps?.identifierQuote || '`';
   const cols = extractColumnNames(schemaOrCols);
   const selectCols =
     cols.length > 0 ? cols.map((c) => quoteIdent(c, q)).join(', ') : '*';
-  return `SELECT ${selectCols}\nFROM ${qualifyTableName(database, table, caps)}\nLIMIT 100;\n`;
+  return `SELECT ${selectCols}\nFROM ${qualifyTableName(database, table, caps, schema)}\nLIMIT 100;\n`;
 }
 
 export function buildCountSnippet(
   database: string,
   table: string,
-  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null
+  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null,
+  schema?: string
 ): string {
-  return `SELECT COUNT(*) AS row_count\nFROM ${qualifyTableName(database, table, caps)};\n`;
+  return `SELECT COUNT(*) AS row_count\nFROM ${qualifyTableName(database, table, caps, schema)};\n`;
 }
 
 export function buildInsertSnippet(
   database: string,
   table: string,
   schemaOrCols: TableSchema | readonly string[] | undefined,
-  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null
+  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null,
+  schema?: string
 ): string {
   const q = caps?.identifierQuote || '`';
-  const qualified = qualifyTableName(database, table, caps);
+  const qualified = qualifyTableName(database, table, caps, schema);
   const colInfos = extractInsertColumns(schemaOrCols);
   if (colInfos.length === 0) {
     return `INSERT INTO ${qualified} ()\nVALUES ();\n`;
   }
   const colList = colInfos.map((c) => quoteIdent(c.name, q)).join(', ');
-  const placeholders = colInfos.map((c) => placeholderForColumn(c)).join(', ');
+  const placeholders = colInfos.map((c) => placeholderForColumn(c, q === '"')).join(', ');
   return `INSERT INTO ${qualified} (${colList})\nVALUES (${placeholders});\n`;
 }
 
@@ -69,10 +77,11 @@ export function buildUpdateSnippet(
   database: string,
   table: string,
   schemaOrCols: TableSchema | readonly string[] | undefined,
-  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null
+  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null,
+  schema?: string
 ): string {
   const q = caps?.identifierQuote || '`';
-  const qualified = qualifyTableName(database, table, caps);
+  const qualified = qualifyTableName(database, table, caps, schema);
   const pkCols = extractPrimaryKeyColumns(schemaOrCols);
   const pkSet = new Set(pkCols);
   const colInfos = extractAllColumnInfos(schemaOrCols);
@@ -80,7 +89,7 @@ export function buildUpdateSnippet(
   const setCols = colInfos.filter((c) => !c.autoIncrement && !pkSet.has(c.name));
   const assignments =
     setCols.length > 0
-      ? setCols.map((c) => `  ${quoteIdent(c.name, q)} = ${placeholderForColumn(c)}`).join(',\n')
+      ? setCols.map((c) => `  ${quoteIdent(c.name, q)} = ${placeholderForColumn(c, q === '"')}`).join(',\n')
       : `  ${quoteIdent(colInfos[0]?.name || 'column_name', q)} = NULL`;
 
   const whereClause = buildWhereKeyClause(pkCols, colInfos, q);
@@ -91,10 +100,11 @@ export function buildDeleteSnippet(
   database: string,
   table: string,
   schemaOrCols: TableSchema | readonly string[] | undefined,
-  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null
+  caps?: Pick<Capabilities, 'identifierQuote' | 'hierarchy'> | null,
+  schema?: string
 ): string {
   const q = caps?.identifierQuote || '`';
-  const qualified = qualifyTableName(database, table, caps);
+  const qualified = qualifyTableName(database, table, caps, schema);
   const pkCols = extractPrimaryKeyColumns(schemaOrCols);
   const colInfos = extractAllColumnInfos(schemaOrCols);
   const whereClause = buildWhereKeyClause(pkCols, colInfos, q);
@@ -160,7 +170,7 @@ function buildWhereKeyClause(
   return keys.map((k) => `${quoteIdent(k, quoteChar)} = ?`).join(' AND ');
 }
 
-function placeholderForColumn(col: ColumnInfo): string {
+function placeholderForColumn(col: ColumnInfo, isPg = false): string {
   if (col.default !== undefined && col.default !== null && col.default !== '') {
     const t = (col.type || '').toLowerCase();
     if (/^(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|bit|boolean|bool)/.test(t)) {
@@ -169,7 +179,7 @@ function placeholderForColumn(col: ColumnInfo): string {
   }
   const t = (col.type || '').toLowerCase();
   if (t === 'boolean' || t === 'bool' || t.startsWith('tinyint(1)')) {
-    return '0';
+    return isPg ? 'false' : '0';
   }
   if (/^(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|year)/.test(t)) {
     return '0';

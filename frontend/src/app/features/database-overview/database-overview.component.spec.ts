@@ -58,6 +58,7 @@ describe('formatBytes', () => {
 
 describe('DatabaseOverviewComponent', () => {
   let batchOpSpy: ReturnType<typeof vi.fn>;
+  let dbOpSpy: ReturnType<typeof vi.fn>;
   let sessionSig: ReturnType<typeof signal<SessionInfo | null>>;
   let readOnlyCfgSig: ReturnType<typeof signal<{ readOnly: boolean } | null>>;
 
@@ -68,6 +69,10 @@ describe('DatabaseOverviewComponent', () => {
     batchOpSpy = vi.fn().mockResolvedValue({
       sql: 'TRUNCATE TABLE `app`.`orders`;\nTRUNCATE TABLE `app`.`users`;',
       executed: false,
+    });
+    dbOpSpy = vi.fn().mockResolvedValue({
+      sql: 'VACUUM ANALYZE',
+      executed: true,
     });
 
     await TestBed.configureTestingModule({
@@ -86,6 +91,7 @@ describe('DatabaseOverviewComponent', () => {
           provide: DbApiService,
           useValue: {
             batchTableOperation: batchOpSpy,
+            databaseOperation: dbOpSpy,
             listDatabases: vi.fn().mockResolvedValue([{ name: 'app', charset: 'utf8mb4', collation: 'utf8mb4_0900_ai_ci' }]),
             listObjects: vi.fn().mockResolvedValue({
               database: 'app',
@@ -341,5 +347,78 @@ describe('DatabaseOverviewComponent', () => {
     expect(sysBar?.textContent).toContain('Export');
     expect(sysBar?.textContent).not.toContain('Truncate');
     expect(sysBar?.textContent).not.toContain('Drop');
+  });
+
+  it('renders PostgreSQL schemas, Dead Tuples metric, and DB Maintenance actions', async () => {
+    const schemaStore = TestBed.inject(SchemaStoreService);
+    schemaStore.databases.set([{ name: 'pgdb' }]);
+    schemaStore.objectsByDb.set({
+      pgdb: {
+        database: 'pgdb',
+        schemas: [{ name: 'public' }, { name: 'reporting' }],
+        objects: [
+          {
+            name: 'events',
+            schema: 'reporting',
+            type: 'table',
+            rows: 200,
+            dataLength: 32768,
+            indexLength: 8192,
+            totalSize: 40960,
+            deadTuples: 42,
+          },
+        ],
+        columns: {},
+      },
+    });
+
+    sessionSig.set(
+      makeSession({
+        engine: 'postgres',
+        capabilities: {
+          engine: 'postgres',
+          hierarchy: 'db-schema-table',
+          identifierQuote: '"',
+          supportsUsers: true,
+          supportsProcessList: true,
+          supportsRoutines: true,
+          supportsExplain: true,
+          supportsSchemas: true,
+          supportsMaterializedViews: true,
+          databaseMaintenanceActions: [
+            { id: 'vacuum_analyze', label: 'VACUUM ANALYZE', description: 'Reclaim storage and update planner stats' },
+          ],
+        },
+      })
+    );
+
+    const fixture = TestBed.createComponent(DatabaseOverviewComponent);
+    fixture.componentRef.setInput('database', 'pgdb');
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.textContent).toContain('Dead Tuples');
+    expect(host.textContent).toContain('42');
+    expect(host.textContent).toContain('reporting');
+    expect(host.querySelector('select[name="dbOverviewSchemaFilter"]')).toBeTruthy();
+
+    const dbMaintBtn = host.querySelector(
+      '[data-testid="db-maintenance-menu-container"] button'
+    ) as HTMLButtonElement;
+    expect(dbMaintBtn).toBeTruthy();
+    dbMaintBtn.click();
+    fixture.detectChanges();
+
+    const vacItem = [...host.querySelectorAll('[role="menuitem"]')].find((m) =>
+      m.textContent?.includes('VACUUM ANALYZE')
+    ) as HTMLButtonElement;
+    expect(vacItem).toBeTruthy();
+    vacItem.click();
+    await fixture.whenStable();
+
+    expect(dbOpSpy).toHaveBeenCalledWith('pgdb', {
+      action: 'vacuum_analyze',
+      preview: true,
+    });
   });
 });

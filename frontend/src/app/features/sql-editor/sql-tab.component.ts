@@ -71,6 +71,21 @@ import { SqlEditorComponent } from './sql-editor.component';
             }
           </select>
 
+          @if (supportsSchemas()) {
+            <select
+              [ngModel]="selectedSchema()"
+              (ngModelChange)="onSchemaChange($event)"
+              name="sqlSchema"
+              aria-label="Target schema"
+              class="rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 font-mono text-xs"
+            >
+              <option value="">(default search_path)</option>
+              @for (sch of schemas(); track sch.name) {
+                <option [value]="sch.name">{{ sch.name }}</option>
+              }
+            </select>
+          }
+
           <button
             type="button"
             (click)="run(sql())"
@@ -458,8 +473,10 @@ export class SqlTabComponent {
 
   readonly sql = input<string>('');
   readonly database = input<string | undefined>(undefined);
+  readonly schemaName = input<string | undefined>(undefined);
   readonly sqlChange = output<string>();
   readonly databaseChange = output<string>();
+  readonly schemaChange = output<string>();
 
   readonly running = signal(false);
   readonly error = signal<string | null>(null);
@@ -467,13 +484,23 @@ export class SqlTabComponent {
   readonly explainResult = signal<ExplainResult | null>(null);
   readonly selectedResultIndex = signal(0);
   readonly selectedDb = signal('');
+  readonly selectedSchema = signal('');
   readonly libraryOpen = signal(false);
   readonly libraryTab = signal<'history' | 'snippets'>('history');
   newSnippetName = '';
   private activeQueryId: string | null = null;
 
-  readonly dialect = computed<'mysql' | 'mariadb'>(() =>
-    this.auth.session()?.engine === 'mariadb' ? 'mariadb' : 'mysql'
+  readonly dialect = computed<'mysql' | 'mariadb' | 'postgres'>(() => {
+    const eng = this.auth.session()?.engine;
+    if (eng === 'postgres') return 'postgres';
+    if (eng === 'mariadb') return 'mariadb';
+    return 'mysql';
+  });
+
+  readonly supportsSchemas = computed(() => !!this.auth.session()?.capabilities?.supportsSchemas);
+
+  readonly schemas = computed(() =>
+    (this.schemaStore.objectsByDb()[this.selectedDb()]?.schemas ?? []).filter((s) => !s.isSystem)
   );
 
   readonly editorSchema = computed(() =>
@@ -504,6 +531,24 @@ export class SqlTabComponent {
       if (target && !this.selectedDb()) {
         this.selectedDb.set(target);
         void this.schemaStore.loadObjects(target);
+      }
+    });
+
+    effect(() => {
+      const inputSchema = this.schemaName();
+      if (inputSchema !== undefined) {
+        this.selectedSchema.set(inputSchema);
+      }
+    });
+
+    effect(() => {
+      if (!this.supportsSchemas()) {
+        return;
+      }
+      const list = this.schemas();
+      if (list.length > 0 && !this.selectedSchema()) {
+        const preferred = list.find((s) => s.name === 'public')?.name ?? list[0].name;
+        this.selectedSchema.set(preferred);
       }
     });
 
@@ -612,10 +657,17 @@ export class SqlTabComponent {
 
   onDbChange(db: string): void {
     this.selectedDb.set(db);
+    this.selectedSchema.set('');
     this.databaseChange.emit(db);
+    this.schemaChange.emit('');
     if (db) {
       void this.schemaStore.loadObjects(db);
     }
+  }
+
+  onSchemaChange(schema: string): void {
+    this.selectedSchema.set(schema);
+    this.schemaChange.emit(schema);
   }
 
   async run(sqlText: string): Promise<void> {
@@ -638,6 +690,7 @@ export class SqlTabComponent {
       const res = await this.api.executeQuery({
         queryId,
         database: this.selectedDb() || undefined,
+        schema: this.selectedSchema() || undefined,
         sql: sqlText,
       });
       this.response.set(res);
@@ -673,7 +726,10 @@ export class SqlTabComponent {
     this.error.set(null);
     this.response.set(null);
     try {
-      const exp = await this.api.explainQuery(this.selectedDb(), sqlText);
+      const sch = this.selectedSchema() || undefined;
+      const exp = sch
+        ? await this.api.explainQuery(this.selectedDb(), sqlText, sch)
+        : await this.api.explainQuery(this.selectedDb(), sqlText);
       this.explainResult.set(exp);
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'EXPLAIN failed'));

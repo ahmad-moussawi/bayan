@@ -407,7 +407,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
             </div>
             <div class="flex justify-between">
               <dt class="text-[var(--text-muted)]">Engines</dt>
-              <dd class="font-mono">{{ configService.config()?.supportedEngines?.join(', ') || 'mysql, mariadb' }}</dd>
+              <dd class="font-mono">{{ configService.config()?.supportedEngines?.join(', ') || 'mysql, mariadb, postgres' }}</dd>
             </div>
             @if (authService.session(); as sess) {
               <div class="flex justify-between">

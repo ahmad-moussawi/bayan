@@ -63,7 +63,7 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
               </p>
             </div>
 
-            <div class="grid gap-3 sm:grid-cols-2">
+            <div [class]="supportsSchemas() ? 'grid gap-3 sm:grid-cols-3' : 'grid gap-3 sm:grid-cols-2'">
               <label class="block">
                 <span class="mb-1 block font-medium text-[var(--text-muted)]">Database</span>
                 <select
@@ -78,6 +78,23 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
                   }
                 </select>
               </label>
+
+              @if (supportsSchemas()) {
+                <label class="block">
+                  <span class="mb-1 block font-medium text-[var(--text-muted)]">Schema</span>
+                  <select
+                    [ngModel]="exportSchema()"
+                    (ngModelChange)="onExportSchemaChange($event)"
+                    name="exportSchema"
+                    class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+                  >
+                    <option value="">All user schemas</option>
+                    @for (sch of schemasFor(exportDb()); track sch.name) {
+                      <option [value]="sch.name">{{ sch.name }}</option>
+                    }
+                  </select>
+                </label>
+              }
 
               <label class="block">
                 <span class="mb-1 block font-medium text-[var(--text-muted)]">Format</span>
@@ -111,7 +128,7 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
                   }
                 </div>
                 <div class="grid max-h-40 grid-cols-2 gap-1.5 overflow-y-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 sm:grid-cols-3">
-                  @for (tbl of availableTables(exportDb()); track tbl) {
+                  @for (tbl of availableTables(exportDb(), exportSchema()); track tbl) {
                     <label class="flex items-center gap-1.5 truncate">
                       <input
                         type="checkbox"
@@ -156,7 +173,7 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
                   class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
                 >
                   <option value="">Select table...</option>
-                  @for (tbl of availableTables(exportDb()); track tbl) {
+                  @for (tbl of availableTables(exportDb(), exportSchema()); track tbl) {
                     <option [value]="tbl">{{ tbl }}</option>
                   }
                 </select>
@@ -201,13 +218,25 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
                         @if (expCaps.createDatabase) {
                           <label class="flex items-center gap-2">
                             <input [(ngModel)]="createDatabase" name="expCreateDatabase" type="checkbox" />
-                            <span>Include CREATE DATABASE / USE</span>
+                            <span>Include CREATE DATABASE</span>
+                          </label>
+                        }
+                        @if (expCaps.createSchema) {
+                          <label class="flex items-center gap-2">
+                            <input [(ngModel)]="createSchema" name="expCreateSchema" type="checkbox" />
+                            <span>Include CREATE SCHEMA IF NOT EXISTS</span>
                           </label>
                         }
                         @if (expCaps.dropTable) {
                           <label class="flex items-center gap-2">
                             <input [(ngModel)]="dropTable" name="expDropTable" type="checkbox" />
                             <span>Add DROP TABLE IF EXISTS</span>
+                          </label>
+                        }
+                        @if (expCaps.dropCascade && dropTable) {
+                          <label class="flex items-center gap-2 pl-4">
+                            <input [(ngModel)]="dropCascade" name="expDropCascade" type="checkbox" />
+                            <span>Use CASCADE on DROP TABLE</span>
                           </label>
                         }
                         @if (expCaps.createIfNotExists) {
@@ -229,28 +258,40 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
                       <div class="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                         Data &amp; Transaction
                       </div>
-                      @if (includeData && (expCaps.insertIgnore || expCaps.replaceInto)) {
+                      @if (includeData && (expCaps.insertIgnore || expCaps.replaceInto || expCaps.onConflictDoNothing || expCaps.copyData)) {
                         <label class="block">
-                          <span class="mb-1 block text-[var(--text-muted)]">Insert Statement Mode</span>
+                          <span class="mb-1 block text-[var(--text-muted)]">Data Export Mode</span>
                           <select
                             [(ngModel)]="insertMode"
                             name="expInsertMode"
                             class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
                           >
-                            <option value="insert">INSERT INTO</option>
+                            <option value="insert">INSERT INTO (batched)</option>
                             @if (expCaps.insertIgnore) {
                               <option value="insert_ignore">INSERT IGNORE INTO</option>
                             }
                             @if (expCaps.replaceInto) {
                               <option value="replace">REPLACE INTO</option>
                             }
+                            @if (expCaps.onConflictDoNothing) {
+                              <option value="on_conflict_nothing">INSERT ... ON CONFLICT DO NOTHING</option>
+                            }
+                            @if (expCaps.copyData) {
+                              <option value="copy">COPY ... FROM stdin (pg_dump)</option>
+                            }
                           </select>
                         </label>
                       }
-                      @if (includeData && expCaps.completeInserts) {
+                      @if (includeData && expCaps.completeInserts && insertMode !== 'copy') {
                         <label class="flex items-center gap-2">
                           <input [(ngModel)]="completeInserts" name="expCompleteInserts" type="checkbox" />
                           <span>Complete inserts (include column names)</span>
+                        </label>
+                      }
+                      @if (includeData && expCaps.resetSequences) {
+                        <label class="flex items-center gap-2">
+                          <input [(ngModel)]="resetSequences" name="expResetSequences" type="checkbox" />
+                          <span>Reset serial/identity sequences (setval)</span>
                         </label>
                       }
                       @if (expCaps.disableForeignKeys) {
@@ -372,7 +413,7 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
                 Import is disabled because this session is in read-only mode.
               </div>
             } @else {
-              <div class="grid gap-3 sm:grid-cols-2">
+              <div [class]="supportsSchemas() ? 'grid gap-3 sm:grid-cols-3' : 'grid gap-3 sm:grid-cols-2'">
                 <label class="block">
                   <span class="mb-1 block font-medium text-[var(--text-muted)]">Target Database</span>
                   <select
@@ -387,6 +428,23 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
                     }
                   </select>
                 </label>
+
+                @if (supportsSchemas()) {
+                  <label class="block">
+                    <span class="mb-1 block font-medium text-[var(--text-muted)]">Target Schema</span>
+                    <select
+                      [ngModel]="importSchema()"
+                      (ngModelChange)="onImportSchemaChange($event)"
+                      name="importSchema"
+                      class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+                    >
+                      <option value="">Default (public / dump)</option>
+                      @for (sch of schemasFor(importDb()); track sch.name) {
+                        <option [value]="sch.name">{{ sch.name }}</option>
+                      }
+                    </select>
+                  </label>
+                }
 
                 <label class="block">
                   <span class="mb-1 block font-medium text-[var(--text-muted)]">Format</span>
@@ -412,7 +470,7 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
                       class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
                     >
                       <option value="">Select table...</option>
-                      @for (tbl of availableTables(importDb()); track tbl) {
+                      @for (tbl of availableTables(importDb(), importSchema()); track tbl) {
                         <option [value]="tbl">{{ tbl }}</option>
                       }
                     </select>
@@ -540,12 +598,16 @@ export class TransferTabComponent {
   private destroyed = false;
 
   readonly initialDatabase = input<string | undefined>(undefined);
+  readonly initialSchema = input<string | undefined>(undefined);
   readonly initialTable = input<string | undefined>(undefined);
   readonly initialTables = input<string[] | undefined>(undefined);
 
   readonly mode = signal<'export' | 'import'>('export');
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
   readonly isDesktop = computed(() => this.configService.config()?.desktop === true);
+  readonly supportsSchemas = computed(
+    () => !!this.auth.session()?.capabilities?.supportsSchemas
+  );
   readonly exportCaps = computed(() => this.auth.session()?.capabilities?.exportOptions);
   readonly hasAdvancedExportOptions = computed(() => {
     const c = this.exportCaps();
@@ -554,6 +616,7 @@ export class TransferTabComponent {
 
   // Export state
   readonly exportDb = signal('');
+  readonly exportSchema = signal('');
   readonly exportFormat = signal<'sql' | 'csv' | 'json'>('sql');
   readonly selectedSqlTables = signal<Set<string>>(new Set());
   readonly exporting = signal(false);
@@ -571,17 +634,21 @@ export class TransferTabComponent {
   lineEnding: 'lf' | 'crlf' = 'lf';
   exportGzip = false;
   dropTable = true;
+  dropCascade = false;
   createIfNotExists = false;
+  createSchema = true;
   createDatabase = false;
   disableForeignKeys = true;
   lockTables = false;
-  insertMode: 'insert' | 'insert_ignore' | 'replace' = 'insert';
+  insertMode: 'insert' | 'insert_ignore' | 'replace' | 'on_conflict_nothing' | 'copy' = 'insert';
   completeInserts = true;
   singleTransaction = false;
   includeAutoInc = true;
+  resetSequences = true;
 
   // Import state
   readonly importDb = signal('');
+  readonly importSchema = signal('');
   readonly importFormat = signal<'sql' | 'csv'>('sql');
   importTable = '';
   csvHasHeader = true;
@@ -641,6 +708,7 @@ export class TransferTabComponent {
     });
     effect(() => {
       const db = this.initialDatabase() || this.schemaStore.activeDatabase() || '';
+      const sch = this.initialSchema();
       const tbl = this.initialTable();
       const tbls = this.initialTables();
       untracked(() => {
@@ -649,6 +717,10 @@ export class TransferTabComponent {
         }
         if (db && !this.importDb()) {
           this.onImportDbChange(db);
+        }
+        if (sch) {
+          this.exportSchema.set(sch);
+          this.importSchema.set(sch);
         }
         if (tbl) {
           this.singleExportTable = tbl;
@@ -663,17 +735,45 @@ export class TransferTabComponent {
     });
   }
 
-  availableTables(db: string): string[] {
+  schemasFor(db: string) {
     if (!db) {
       return [];
     }
-    return (this.schemaStore.objectsByDb()[db]?.objects ?? [])
-      .filter((o) => o.type === 'table')
+    return (this.schemaStore.objectsByDb()[db]?.schemas ?? []).filter((s) => !s.isSystem);
+  }
+
+  availableTables(db: string, schemaFilter = ''): string[] {
+    if (!db) {
+      return [];
+    }
+    const entry = this.schemaStore.objectsByDb()[db];
+    if (!entry) {
+      return [];
+    }
+    const sysSchemas = new Set(
+      (entry.schemas ?? []).filter((s) => s.isSystem).map((s) => s.name)
+    );
+    return entry.objects
+      .filter((o) => {
+        if (o.type !== 'table') {
+          return false;
+        }
+        if (this.supportsSchemas()) {
+          if (schemaFilter) {
+            return (o.schema || 'public') === schemaFilter;
+          }
+          if (o.schema && sysSchemas.has(o.schema)) {
+            return false;
+          }
+        }
+        return true;
+      })
       .map((o) => o.name);
   }
 
   onExportDbChange(db: string): void {
     this.exportDb.set(db);
+    this.exportSchema.set('');
     this.selectedSqlTables.set(new Set());
     this.singleExportTable = '';
     if (db) {
@@ -681,12 +781,24 @@ export class TransferTabComponent {
     }
   }
 
+  onExportSchemaChange(sch: string): void {
+    this.exportSchema.set(sch);
+    this.selectedSqlTables.set(new Set());
+    this.singleExportTable = '';
+  }
+
   onImportDbChange(db: string): void {
     this.importDb.set(db);
+    this.importSchema.set('');
     this.importTable = '';
     if (db) {
       void this.schemaStore.loadObjects(db);
     }
+  }
+
+  onImportSchemaChange(sch: string): void {
+    this.importSchema.set(sch);
+    this.importTable = '';
   }
 
   toggleSqlTable(tbl: string, checked: boolean): void {
@@ -723,8 +835,10 @@ export class TransferTabComponent {
         : [this.singleExportTable];
     const caps = this.exportCaps();
 
+    const sch = this.exportSchema().trim();
     const opts: ExportOptions = {
       database: this.exportDb(),
+      ...(sch ? { schema: sch } : {}),
       tables,
       format: fmt,
       includeStructure: this.includeStructure,
@@ -738,8 +852,14 @@ export class TransferTabComponent {
       if (caps.dropTable) {
         opts.dropTable = this.dropTable;
       }
+      if (caps.dropCascade) {
+        opts.dropCascade = this.dropCascade;
+      }
       if (caps.createIfNotExists) {
         opts.createIfNotExists = this.createIfNotExists;
+      }
+      if (caps.createSchema) {
+        opts.createSchema = this.createSchema;
       }
       if (caps.createDatabase) {
         opts.createDatabase = this.createDatabase;
@@ -750,7 +870,12 @@ export class TransferTabComponent {
       if (caps.lockTables) {
         opts.lockTables = this.lockTables;
       }
-      if (caps.insertIgnore || caps.replaceInto) {
+      if (
+        caps.insertIgnore ||
+        caps.replaceInto ||
+        caps.onConflictDoNothing ||
+        caps.copyData
+      ) {
         opts.insertMode = this.insertMode;
       }
       if (caps.completeInserts) {
@@ -761,6 +886,9 @@ export class TransferTabComponent {
       }
       if (caps.includeAutoInc) {
         opts.includeAutoInc = this.includeAutoInc;
+      }
+      if (caps.resetSequences) {
+        opts.resetSequences = this.resetSequences;
       }
     }
     return opts;
@@ -979,6 +1107,7 @@ export class TransferTabComponent {
             importId,
             fileToken: desktopPicked.token,
             database: this.importDb(),
+            schema: this.importSchema().trim() || undefined,
             table: this.importFormat() === 'csv' ? this.importTable : undefined,
             format: this.importFormat(),
             hasHeader: this.csvHasHeader,
@@ -993,6 +1122,9 @@ export class TransferTabComponent {
         const form = new FormData();
         form.append('importId', importId);
         form.append('database', this.importDb());
+        if (this.importSchema().trim()) {
+          form.append('schema', this.importSchema().trim());
+        }
         form.append('format', this.importFormat());
         if (this.importFormat() === 'csv') {
           form.append('table', this.importTable);

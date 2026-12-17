@@ -41,13 +41,21 @@ func BuildDSN(cfg db.ConnectionConfig) (string, error) {
 }
 
 func buildDSN(cfg db.ConnectionConfig, overrideNet string) (string, error) {
+	return buildDSNWithOptions(cfg, overrideNet, true, 30*time.Second)
+}
+
+func buildExportDSN(cfg db.ConnectionConfig, overrideNet string) (string, error) {
+	return buildDSNWithOptions(cfg, overrideNet, false, 5*time.Minute)
+}
+
+func buildDSNWithOptions(cfg db.ConnectionConfig, overrideNet string, parseTime bool, readTimeout time.Duration) (string, error) {
 	mc := mysqldrv.NewConfig()
 	mc.User = cfg.Username
 	mc.Passwd = cfg.Password
 	mc.DBName = cfg.Database
-	mc.ParseTime = true
+	mc.ParseTime = parseTime
 	mc.Timeout = 10 * time.Second
-	mc.ReadTimeout = 30 * time.Second
+	mc.ReadTimeout = readTimeout
 	mc.WriteTimeout = 30 * time.Second
 	mc.AllowNativePasswords = true
 
@@ -126,6 +134,12 @@ func (d *Driver) Open(ctx context.Context, cfg db.ConnectionConfig) (db.Conn, er
 		return nil, err
 	}
 
+	exportDSN, err := buildExportDSN(cfg, dialNet)
+	if err != nil {
+		cleanupTunnel()
+		return nil, err
+	}
+
 	sqlDB, err := sql.Open("mysql", dsn)
 	if err != nil {
 		cleanupTunnel()
@@ -146,11 +160,12 @@ func (d *Driver) Open(ctx context.Context, cfg db.ConnectionConfig) (db.Conn, er
 	}
 
 	conn := &Conn{
-		db:      sqlDB,
-		tunnel:  tunnel,
-		dialNet: dialNet,
-		version: versionStr,
-		caps:    CapabilitiesFromVersion(versionStr),
+		db:        sqlDB,
+		exportDSN: exportDSN,
+		tunnel:    tunnel,
+		dialNet:   dialNet,
+		version:   versionStr,
+		caps:      CapabilitiesFromVersion(versionStr),
 	}
 	conn.SetPoolLimits(10, 2)
 	return conn, nil
@@ -177,11 +192,21 @@ func CapabilitiesFromVersion(version string) db.Capabilities {
 		Engine:              engine,
 		Hierarchy:           "db-table",
 		IdentifierQuote:     "`",
+		DefaultPort:         3306,
 		SupportsUsers:       true,
 		SupportsProcessList: true,
 		SupportsRoutines:    true,
 		SupportsExplain:     true,
 		SupportsShowDDL:     true,
+		SupportsUserHost:    true,
+		DDLViewLabel:        "SHOW CREATE TABLE",
+		SystemDatabases:     []string{"information_schema", "mysql", "performance_schema", "sys"},
+		AvailablePrivileges: []string{
+			"ALL PRIVILEGES", "SELECT", "INSERT", "UPDATE", "DELETE",
+			"CREATE", "ALTER", "DROP", "INDEX", "REFERENCES",
+			"CREATE VIEW", "SHOW VIEW", "CREATE ROUTINE", "ALTER ROUTINE",
+			"EXECUTE", "TRIGGER", "EVENT",
+		},
 		MaintenanceActions: []db.MaintenanceAction{
 			{ID: "optimize", Label: "Optimize Table", Description: "Reclaim unused space and defragment data/index pages"},
 			{ID: "analyze", Label: "Analyze Table", Description: "Update index cardinality statistics for the query optimizer"},
@@ -210,12 +235,40 @@ func CapabilitiesFromVersion(version string) db.Capabilities {
 
 // Conn wraps a *sql.DB connection pool for MySQL/MariaDB.
 type Conn struct {
-	db      *sql.DB
-	tunnel  *sshtunnel.Tunnel
-	dialNet string
-	mu      sync.RWMutex
-	version string
-	caps    db.Capabilities
+	db        *sql.DB
+	exportDSN string
+	tunnel    *sshtunnel.Tunnel
+	dialNet   string
+	mu        sync.RWMutex
+	version   string
+	caps      db.Capabilities
+}
+
+// openExportDB opens a dedicated raw-wire pool (ParseTime=false) for streaming exports.
+// It falls back cleanly to c.db if exportDSN is unset or if opening extra connections fails.
+func (c *Conn) openExportDB(ctx context.Context, maxConns int) (*sql.DB, bool, func()) {
+	if c.exportDSN == "" {
+		return c.db, true, func() {}
+	}
+	if maxConns <= 0 {
+		maxConns = 1
+	}
+	edb, err := sql.Open("mysql", c.exportDSN)
+	if err != nil {
+		return c.db, true, func() {}
+	}
+	edb.SetMaxOpenConns(maxConns)
+	edb.SetMaxIdleConns(maxConns)
+	edb.SetConnMaxIdleTime(30 * time.Second)
+
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	pingErr := edb.PingContext(pingCtx)
+	cancel()
+	if pingErr != nil {
+		_ = edb.Close()
+		return c.db, true, func() {}
+	}
+	return edb, false, func() { _ = edb.Close() }
 }
 
 func (c *Conn) Ping(ctx context.Context) error {

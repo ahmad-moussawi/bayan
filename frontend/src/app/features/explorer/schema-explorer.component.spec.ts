@@ -201,3 +201,124 @@ describe('SchemaExplorerComponent', () => {
     });
   });
 });
+
+describe('SchemaExplorerComponent (PostgreSQL 3-level)', () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await TestBed.configureTestingModule({
+      imports: [SchemaExplorerComponent],
+      providers: [
+        provideHttpClient(),
+        {
+          provide: AuthService,
+          useValue: {
+            session: signal({
+              id: 'pg1',
+              label: 'Local PG',
+              engine: 'postgres',
+              username: 'postgres',
+              readOnly: false,
+              serverVersion: '17.2',
+              capabilities: {
+                engine: 'postgres',
+                hierarchy: 'db-schema-table',
+                identifierQuote: '"',
+                defaultPort: 5432,
+                supportsUsers: true,
+                supportsProcessList: true,
+                supportsRoutines: true,
+                supportsExplain: true,
+                supportsShowDDL: true,
+                supportsSchemas: true,
+                supportsMaterializedViews: true,
+                ddlViewLabel: 'Table Definition (DDL)',
+                systemDatabases: ['template0', 'template1'],
+              },
+            }),
+          },
+        },
+        {
+          provide: DbApiService,
+          useValue: {
+            listDatabases: vi.fn().mockResolvedValue([{ name: 'analytics' }]),
+            listObjects: vi.fn().mockResolvedValue({
+              database: 'analytics',
+              schemas: [
+                { name: 'public' },
+                { name: 'pg_catalog', isSystem: true },
+              ],
+              objects: [
+                { name: 'events', schema: 'public', type: 'table', rows: 20 },
+                { name: 'mv_daily', schema: 'public', type: 'materialized_view' },
+                { name: 'pg_class', schema: 'pg_catalog', type: 'table', rows: 500 },
+              ],
+              columns: {},
+            }),
+            listProgrammables: vi.fn().mockResolvedValue({
+              database: 'analytics',
+              views: [],
+              triggers: [],
+              routines: [],
+              events: [],
+            }),
+          },
+        },
+      ],
+    }).compileComponents();
+
+    const schemaStore = TestBed.inject(SchemaStoreService);
+    schemaStore.databases.set([{ name: 'analytics' }]);
+    schemaStore.openedDatabases.set(['analytics']);
+    schemaStore.activeDatabase.set('analytics');
+    schemaStore.objectsByDb.set({
+      analytics: {
+        database: 'analytics',
+        schemas: [
+          { name: 'public' },
+          { name: 'pg_catalog', isSystem: true },
+        ],
+        objects: [
+          { name: 'events', schema: 'public', type: 'table', rows: 20 },
+          { name: 'mv_daily', schema: 'public', type: 'materialized_view' },
+          { name: 'pg_class', schema: 'pg_catalog', type: 'table', rows: 500 },
+        ],
+        columns: {},
+      },
+    });
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it('renders 3-level schema nodes, hides system schemas by default, and shows Refresh for materialized views', async () => {
+    const fixture = TestBed.createComponent(SchemaExplorerComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const hostEl: HTMLElement = fixture.nativeElement;
+    expect(hostEl.querySelector('[data-tree-schema="analytics.public"]')).toBeTruthy();
+    expect(hostEl.querySelector('[data-tree-schema="analytics.pg_catalog"]')).toBeNull();
+    expect(hostEl.querySelector('[data-tree-table="analytics.public.events"]')).toBeTruthy();
+
+    const sysToggle = hostEl.querySelector('input[name="showSystemSchemas"]') as HTMLInputElement;
+    expect(sysToggle).toBeTruthy();
+    sysToggle.click();
+    fixture.detectChanges();
+    expect(hostEl.querySelector('[data-tree-schema="analytics.pg_catalog"]')).toBeTruthy();
+
+    const mvNode = hostEl.querySelector(
+      '[data-tree-object="analytics.public.mv_daily"]'
+    ) as HTMLElement;
+    expect(mvNode).toBeTruthy();
+    mvNode.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 60 })
+    );
+    fixture.detectChanges();
+
+    const menuEl = hostEl.querySelector('[data-testid="explorer-context-menu"]') as HTMLElement;
+    expect(menuEl.textContent).toContain('Refresh Materialized View');
+    expect(menuEl.textContent).toContain('Refresh Concurrently');
+    expect(menuEl.textContent).toContain('Table Definition (DDL)');
+  });
+});

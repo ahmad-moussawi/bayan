@@ -16,7 +16,7 @@ import {
   ForeignKeySpec,
   IndexSpec,
 } from '../../core/models/database.model';
-import { extractApiError } from '../../core/services/auth.service';
+import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
@@ -48,7 +48,7 @@ interface DesignerFKRow {
   onUpdate: string;
 }
 
-const COMMON_TYPES = [
+const MYSQL_COMMON_TYPES = [
   'BIGINT UNSIGNED',
   'INT',
   'VARCHAR(255)',
@@ -59,6 +59,22 @@ const COMMON_TYPES = [
   'TIMESTAMP',
   'JSON',
   'BLOB',
+];
+
+const POSTGRES_COMMON_TYPES = [
+  'bigint',
+  'integer',
+  'smallint',
+  'text',
+  'varchar(255)',
+  'boolean',
+  'numeric(10,2)',
+  'double precision',
+  'timestamp with time zone',
+  'date',
+  'uuid',
+  'jsonb',
+  'bytea',
 ];
 
 @Component({
@@ -72,7 +88,9 @@ const COMMON_TYPES = [
         <div class="text-xs">
           <span class="font-semibold">Create Table</span>
           <span class="mx-1.5 text-[var(--text-muted)]">in</span>
-          <code class="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono">{{ database() }}</code>
+          <code class="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono">
+            {{ database() }}{{ schemaName() ? '.' + schemaName() : '' }}
+          </code>
         </div>
 
         <div class="flex items-center gap-2">
@@ -114,30 +132,32 @@ const COMMON_TYPES = [
               class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
             />
           </label>
-          <label class="block">
-            <span class="mb-1 block font-medium text-[var(--text-muted)]">Engine</span>
-            <select
-              [(ngModel)]="engine"
-              name="engine"
-              class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5"
-            >
-              <option value="InnoDB">InnoDB</option>
-              <option value="MyISAM">MyISAM</option>
-              <option value="MEMORY">MEMORY</option>
-            </select>
-          </label>
-          <label class="block">
-            <span class="mb-1 block font-medium text-[var(--text-muted)]">Charset</span>
-            <select
-              [(ngModel)]="charset"
-              name="charset"
-              class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5"
-            >
-              <option value="utf8mb4">utf8mb4</option>
-              <option value="utf8">utf8</option>
-              <option value="latin1">latin1</option>
-            </select>
-          </label>
+          @if (!isPostgres()) {
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Engine</span>
+              <select
+                [(ngModel)]="engine"
+                name="engine"
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5"
+              >
+                <option value="InnoDB">InnoDB</option>
+                <option value="MyISAM">MyISAM</option>
+                <option value="MEMORY">MEMORY</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="mb-1 block font-medium text-[var(--text-muted)]">Charset</span>
+              <select
+                [(ngModel)]="charset"
+                name="charset"
+                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5"
+              >
+                <option value="utf8mb4">utf8mb4</option>
+                <option value="utf8">utf8</option>
+                <option value="latin1">latin1</option>
+              </select>
+            </label>
+          }
           <label class="block">
             <span class="mb-1 block font-medium text-[var(--text-muted)]">Comment</span>
             <input
@@ -173,7 +193,7 @@ const COMMON_TYPES = [
                   <th class="px-2.5 py-2">Type</th>
                   <th class="px-2.5 py-2 text-center">Null</th>
                   <th class="px-2.5 py-2 text-center">PK</th>
-                  <th class="px-2.5 py-2 text-center">AI</th>
+                  <th class="px-2.5 py-2 text-center">{{ isPostgres() ? 'Identity' : 'AI' }}</th>
                   <th class="px-2.5 py-2">Default</th>
                   <th class="px-2.5 py-2 text-center">Expr</th>
                   <th class="px-2.5 py-2">Comment</th>
@@ -251,7 +271,7 @@ const COMMON_TYPES = [
             </table>
           </div>
           <datalist id="woodb-common-types">
-            @for (t of commonTypes; track t) {
+            @for (t of commonTypes(); track t) {
               <option [value]="t"></option>
             }
           </datalist>
@@ -292,9 +312,9 @@ const COMMON_TYPES = [
                     [name]="'idx_type_' + i"
                     class="col-span-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1"
                   >
-                    <option value="BTREE">BTREE</option>
-                    <option value="HASH">HASH</option>
-                    <option value="FULLTEXT">FULLTEXT</option>
+                    @for (m of indexMethods(); track m) {
+                      <option [value]="m">{{ m }}</option>
+                    }
                   </select>
                   <label class="col-span-2 flex items-center gap-1.5">
                     <input [(ngModel)]="idx.unique" [name]="'idx_uq_' + i" type="checkbox" />
@@ -412,13 +432,26 @@ const COMMON_TYPES = [
 })
 export class TableDesignerComponent {
   private readonly api = inject(DbApiService);
+  private readonly auth = inject(AuthService);
   private readonly schemaStore = inject(SchemaStoreService);
   private readonly workspace = inject(WorkspaceService);
 
   readonly tabId = input.required<string>();
   readonly database = input.required<string>();
+  readonly schemaName = input<string>('');
 
-  readonly commonTypes = COMMON_TYPES;
+  readonly isPostgres = computed(
+    () => this.auth.session()?.capabilities?.engine === 'postgres'
+  );
+  readonly commonTypes = computed(() =>
+    this.isPostgres() ? POSTGRES_COMMON_TYPES : MYSQL_COMMON_TYPES
+  );
+  readonly indexMethods = computed(() =>
+    this.isPostgres()
+      ? ['BTREE', 'HASH', 'GIN', 'GIST', 'BRIN']
+      : ['BTREE', 'HASH', 'FULLTEXT']
+  );
+
   tableName = '';
   engine = 'InnoDB';
   charset = 'utf8mb4';
@@ -452,10 +485,14 @@ export class TableDesignerComponent {
   readonly sqlPreview = signal<string | null>(null);
   readonly error = signal<string | null>(null);
   readonly busy = signal(false);
+  private initializedForPg = false;
 
   readonly existingTables = computed(() => {
     const objs = this.schemaStore.objectsByDb()[this.database()]?.objects ?? [];
-    return objs.filter((o) => o.type === 'table').map((o) => o.name);
+    const sch = this.schemaName();
+    return objs
+      .filter((o) => o.type === 'table' && (!sch || !o.schema || o.schema === sch))
+      .map((o) => o.name);
   });
 
   constructor() {
@@ -465,6 +502,23 @@ export class TableDesignerComponent {
         void this.schemaStore.loadObjects(db);
       }
     });
+
+    effect(() => {
+      if (this.isPostgres() && !this.initializedForPg) {
+        this.initializedForPg = true;
+        this.columns.update((cols) =>
+          cols.map((c) => {
+            if (c.name === 'id' && c.type === 'BIGINT UNSIGNED') {
+              return { ...c, type: 'bigint' };
+            }
+            if (c.name === 'created_at' && c.type === 'TIMESTAMP') {
+              return { ...c, type: 'timestamp with time zone' };
+            }
+            return c;
+          })
+        );
+      }
+    });
   }
 
   addColumn(): void {
@@ -472,7 +526,7 @@ export class TableDesignerComponent {
       ...list,
       {
         name: '',
-        type: 'VARCHAR(255)',
+        type: this.isPostgres() ? 'varchar(255)' : 'VARCHAR(255)',
         nullable: true,
         primaryKey: false,
         autoIncrement: false,
@@ -552,9 +606,10 @@ export class TableDesignerComponent {
       }));
 
     return {
+      schema: this.schemaName() || undefined,
       name: this.tableName.trim(),
-      engine: this.engine,
-      charset: this.charset,
+      engine: this.isPostgres() ? undefined : this.engine,
+      charset: this.isPostgres() ? undefined : this.charset,
       comment: this.comment.trim() || undefined,
       columns: cols,
       indexes: idxs,
@@ -588,8 +643,9 @@ export class TableDesignerComponent {
       await this.schemaStore.refreshDatabase(this.database());
       const createdName = req.name;
       const db = this.database();
+      const sch = this.schemaName() || undefined;
       this.workspace.closeTab(this.tabId());
-      this.workspace.openTableTab(db, createdName);
+      this.workspace.openTableTab(db, createdName, 'data', sch);
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Failed to create table'));
     } finally {

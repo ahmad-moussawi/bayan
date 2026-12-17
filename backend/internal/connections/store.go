@@ -424,7 +424,7 @@ func sanitizeConnection(input SavedConnection, existing *SavedConnection, now st
 		}
 		port = input.Port
 		if port <= 0 {
-			port = 3306
+			port = defaultPortForEngine(engine)
 		}
 	}
 
@@ -511,4 +511,11 @@ func newID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+func defaultPortForEngine(engine string) int {
+	if strings.EqualFold(strings.TrimSpace(engine), "postgres") {
+		return 5432
+	}
+	return 3306
 }

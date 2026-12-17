@@ -88,6 +88,39 @@ jobs:
           WOODB_INTEGRATION_PASS: woodb
         run: go test -tags=integration -race -count=1 -v ./internal/db/mysql/...
 
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: woodb
+          POSTGRES_DB: woodb_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d woodb_dev"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+
+      - name: Run integration tests against PostgreSQL
+        working-directory: backend
+        env:
+          WOODB_INTEGRATION_PG_HOST: 127.0.0.1
+          WOODB_INTEGRATION_PG_PORT: "5432"
+          WOODB_INTEGRATION_PG_USER: postgres
+          WOODB_INTEGRATION_PG_PASS: woodb
+          WOODB_INTEGRATION_PG_DB: woodb_dev
+        run: go test -tags=integration -race -count=1 -v ./internal/db/postgres/...
+
   desktop:
     strategy:
       fail-fast: false

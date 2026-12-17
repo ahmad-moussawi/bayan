@@ -22,6 +22,7 @@ import {
   LucideDownload,
   LucideEraser,
   LucideEye,
+  LucideLayers,
   LucidePlus,
   LucideRefreshCw,
   LucideSearch,
@@ -33,8 +34,10 @@ import {
   LucideX,
 } from '@lucide/angular';
 import { ObjectSummary } from '../../core/models/database.model';
+import { MaintenanceAction } from '../../core/models/session.model';
 import { AuthService } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
+import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
 import { formatBytes } from '../../shared/format.utils';
@@ -43,7 +46,7 @@ import { TableBatchDialogComponent } from '../explorer/table-batch-dialog.compon
 
 export { formatBytes };
 
-const SYSTEM_DATABASES = new Set([
+const FALLBACK_SYSTEM_DATABASES = new Set([
   'information_schema',
   'mysql',
   'performance_schema',
@@ -52,16 +55,18 @@ const SYSTEM_DATABASES = new Set([
 
 export type SortColumn =
   | 'name'
+  | 'schema'
   | 'rows'
   | 'dataLength'
   | 'indexLength'
   | 'totalSize'
   | 'dataFree'
+  | 'deadTuples'
   | 'engine'
   | 'collation';
 
 export type SortDirection = 'asc' | 'desc';
-export type ObjectTypeFilter = 'tables' | 'views' | 'all';
+export type ObjectTypeFilter = 'tables' | 'views' | 'materialized_views' | 'all';
 
 const NUMERIC_SORT_COLUMNS = new Set<SortColumn>([
   'rows',
@@ -69,6 +74,7 @@ const NUMERIC_SORT_COLUMNS = new Set<SortColumn>([
   'indexLength',
   'totalSize',
   'dataFree',
+  'deadTuples',
 ]);
 
 function effectiveTotalSize(obj: ObjectSummary): number {
@@ -94,6 +100,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
     LucideDownload,
     LucideEraser,
     LucideEye,
+    LucideLayers,
     LucidePlus,
     LucideRefreshCw,
     LucideSearch,
@@ -136,6 +143,9 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                 @if (stats().viewCount > 0) {
                   <span>· {{ stats().viewCount }} {{ stats().viewCount === 1 ? 'view' : 'views' }}</span>
                 }
+                @if (stats().matViewCount > 0) {
+                  <span>· {{ stats().matViewCount }} mat. {{ stats().matViewCount === 1 ? 'view' : 'views' }}</span>
+                }
               </div>
             </div>
           </div>
@@ -144,16 +154,51 @@ function effectiveTotalSize(obj: ObjectSummary): number {
             @if (!isReadOnly() && !isSystemDb()) {
               <button
                 type="button"
-                (click)="workspace.openCreateTableTab(database())"
+                (click)="workspace.openCreateTableTab(database(), schemaFilter() || undefined)"
                 class="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 font-semibold text-white hover:opacity-90 dark:text-slate-950"
               >
                 <svg lucidePlus [size]="13"></svg>
                 <span>New Table</span>
               </button>
             }
+            @if (availableDbMaintenanceActions().length > 0) {
+              <div class="relative" data-testid="db-maintenance-menu-container">
+                <button
+                  type="button"
+                  (click)="toggleDbMaintenanceMenu($event)"
+                  [attr.aria-expanded]="dbMaintMenuOpen()"
+                  aria-haspopup="menu"
+                  class="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 font-medium hover:opacity-85"
+                >
+                  <svg lucideWrench [size]="13"></svg>
+                  <span>DB Maintenance</span>
+                  <svg lucideChevronDown [size]="12"></svg>
+                </button>
+                @if (dbMaintMenuOpen()) {
+                  <div
+                    role="menu"
+                    class="absolute right-0 z-30 mt-1 w-56 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
+                  >
+                    @for (act of availableDbMaintenanceActions(); track act.id) {
+                      <button
+                        type="button"
+                        role="menuitem"
+                        (click)="openDbMaintenance(act)"
+                        class="flex w-full flex-col px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+                      >
+                        <span class="font-medium">{{ act.label }}</span>
+                        @if (act.description) {
+                          <span class="text-[10px] text-[var(--text-muted)]">{{ act.description }}</span>
+                        }
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+            }
             <button
               type="button"
-              (click)="workspace.addSqlTab(database())"
+              (click)="workspace.addSqlTab(database(), undefined, schemaFilter() || undefined)"
               class="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 font-medium hover:opacity-85"
             >
               <svg lucideTerminal [size]="13"></svg>
@@ -161,7 +206,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
             </button>
             <button
               type="button"
-              (click)="workspace.openTransferTab(database())"
+              (click)="workspace.openTransferTab(database(), undefined, undefined, schemaFilter() || undefined)"
               class="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 font-medium hover:opacity-85"
             >
               <svg lucideDownload [size]="13"></svg>
@@ -189,7 +234,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
             <div class="mt-0.5 flex items-baseline gap-2">
               <span class="font-mono text-sm font-semibold">{{ stats().tableCount }}</span>
               <span class="text-[11px] text-[var(--text-muted)]">
-                tables@if (stats().viewCount > 0) { · {{ stats().viewCount }} views}
+                tables@if (stats().viewCount > 0) { · {{ stats().viewCount }} views}@if (stats().matViewCount > 0) { · {{ stats().matViewCount }} MV}
               </span>
             </div>
           </div>
@@ -215,24 +260,56 @@ function effectiveTotalSize(obj: ObjectSummary): number {
             </div>
           </div>
 
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2">
-            <div class="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Overhead (Data Free)
+          @if (isPostgres()) {
+            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2">
+              <div class="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Dead Tuples
+              </div>
+              <div
+                class="mt-0.5 font-mono text-sm font-semibold"
+                [class.text-amber-600]="stats().deadTuples > 0"
+                [class.dark:text-amber-400]="stats().deadTuples > 0"
+              >
+                {{ stats().deadTuples.toLocaleString() }}
+              </div>
             </div>
-            <div
-              class="mt-0.5 font-mono text-sm font-semibold"
-              [class.text-amber-600]="stats().dataFree > 0"
-              [class.dark:text-amber-400]="stats().dataFree > 0"
-            >
-              {{ formatBytes(stats().dataFree) }}
+          } @else {
+            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2">
+              <div class="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Overhead (Data Free)
+              </div>
+              <div
+                class="mt-0.5 font-mono text-sm font-semibold"
+                [class.text-amber-600]="stats().dataFree > 0"
+                [class.dark:text-amber-400]="stats().dataFree > 0"
+              >
+                {{ formatBytes(stats().dataFree) }}
+              </div>
             </div>
-          </div>
+          }
         </div>
       </div>
 
       <!-- Filter & Batch Action Bar -->
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]/70 px-4 py-2">
         <div class="flex flex-wrap items-center gap-2">
+          @if (supportsSchemas()) {
+            <select
+              [ngModel]="schemaFilter()"
+              (ngModelChange)="onSchemaFilterChange($event)"
+              name="dbOverviewSchemaFilter"
+              aria-label="Filter by schema"
+              class="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-xs"
+            >
+              <option value="">All user schemas</option>
+              @for (sch of schemas(); track sch.name) {
+                <option [value]="sch.name">
+                  {{ sch.name }}{{ sch.isSystem ? ' (system)' : '' }}
+                </option>
+              }
+            </select>
+          }
+
           <div class="relative">
             <svg
               lucideSearch
@@ -275,6 +352,18 @@ function effectiveTotalSize(obj: ObjectSummary): number {
             >
               Views ({{ stats().viewCount }})
             </button>
+            @if (supportsMatViews() || stats().matViewCount > 0) {
+              <button
+                type="button"
+                (click)="typeFilter.set('materialized_views')"
+                [class.bg-[var(--bg-panel)]]="typeFilter() === 'materialized_views'"
+                [class.font-semibold]="typeFilter() === 'materialized_views'"
+                [class.shadow-[var(--shadow-xs)]]="typeFilter() === 'materialized_views'"
+                class="rounded px-2 py-0.5"
+              >
+                Mat. Views ({{ stats().matViewCount }})
+              </button>
+            }
             <button
               type="button"
               (click)="typeFilter.set('all')"
@@ -283,7 +372,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
               [class.shadow-[var(--shadow-xs)]]="typeFilter() === 'all'"
               class="rounded px-2 py-0.5"
             >
-              All ({{ allObjects().length }})
+              All ({{ visiblePoolObjects().length }})
             </button>
           </div>
         </div>
@@ -418,6 +507,24 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                     }
                   </button>
                 </th>
+                @if (supportsSchemas()) {
+                  <th scope="col" [attr.aria-sort]="ariaSort('schema')" class="px-3 py-2">
+                    <button
+                      type="button"
+                      (click)="toggleSort('schema')"
+                      class="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                    >
+                      <span>Schema</span>
+                      @if (sortColumn() === 'schema') {
+                        @if (sortDirection() === 'asc') {
+                          <svg lucideArrowUp [size]="12"></svg>
+                        } @else {
+                          <svg lucideArrowDown [size]="12"></svg>
+                        }
+                      }
+                    </button>
+                  </th>
+                }
                 <th scope="col" [attr.aria-sort]="ariaSort('rows')" class="px-3 py-2 text-right">
                   <button
                     type="button"
@@ -482,22 +589,41 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                     }
                   </button>
                 </th>
-                <th scope="col" [attr.aria-sort]="ariaSort('dataFree')" class="px-3 py-2 text-right">
-                  <button
-                    type="button"
-                    (click)="toggleSort('dataFree')"
-                    class="inline-flex items-center justify-end gap-1 hover:text-[var(--text-primary)]"
-                  >
-                    <span>Overhead</span>
-                    @if (sortColumn() === 'dataFree') {
-                      @if (sortDirection() === 'asc') {
-                        <svg lucideArrowUp [size]="12"></svg>
-                      } @else {
-                        <svg lucideArrowDown [size]="12"></svg>
+                @if (isPostgres()) {
+                  <th scope="col" [attr.aria-sort]="ariaSort('deadTuples')" class="px-3 py-2 text-right">
+                    <button
+                      type="button"
+                      (click)="toggleSort('deadTuples')"
+                      class="inline-flex items-center justify-end gap-1 hover:text-[var(--text-primary)]"
+                    >
+                      <span>Dead Tuples</span>
+                      @if (sortColumn() === 'deadTuples') {
+                        @if (sortDirection() === 'asc') {
+                          <svg lucideArrowUp [size]="12"></svg>
+                        } @else {
+                          <svg lucideArrowDown [size]="12"></svg>
+                        }
                       }
-                    }
-                  </button>
-                </th>
+                    </button>
+                  </th>
+                } @else {
+                  <th scope="col" [attr.aria-sort]="ariaSort('dataFree')" class="px-3 py-2 text-right">
+                    <button
+                      type="button"
+                      (click)="toggleSort('dataFree')"
+                      class="inline-flex items-center justify-end gap-1 hover:text-[var(--text-primary)]"
+                    >
+                      <span>Overhead</span>
+                      @if (sortColumn() === 'dataFree') {
+                        @if (sortDirection() === 'asc') {
+                          <svg lucideArrowUp [size]="12"></svg>
+                        } @else {
+                          <svg lucideArrowDown [size]="12"></svg>
+                        }
+                      }
+                    </button>
+                  </th>
+                }
                 <th scope="col" [attr.aria-sort]="ariaSort('engine')" class="px-3 py-2">
                   <button
                     type="button"
@@ -535,7 +661,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
             </thead>
 
             <tbody class="divide-y divide-[var(--border-subtle)] bg-[var(--bg-panel)]/40">
-              @for (obj of filteredSortedObjects(); track obj.type + ':' + obj.name) {
+              @for (obj of filteredSortedObjects(); track (obj.schema ?? '') + ':' + obj.type + ':' + obj.name) {
                 <tr
                   [class.bg-[var(--accent)]/10]="isSelected(obj)"
                   class="group hover:bg-[var(--bg-elevated)]/60"
@@ -556,12 +682,14 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                     <div class="flex min-w-0 items-center gap-1.5">
                       @if (obj.type === 'view') {
                         <svg lucideEye [size]="13" class="shrink-0 text-purple-600 dark:text-purple-400"></svg>
+                      } @else if (obj.type === 'materialized_view') {
+                        <svg lucideLayers [size]="13" class="shrink-0 text-cyan-600 dark:text-cyan-400"></svg>
                       } @else {
                         <svg lucideTable [size]="13" class="shrink-0 text-emerald-600 dark:text-emerald-400"></svg>
                       }
                       <button
                         type="button"
-                        (click)="openTable(obj.name, 'data', $event)"
+                        (click)="openTable(obj.name, 'data', $event, obj.schema)"
                         [title]="obj.comment || obj.name"
                         class="truncate font-medium hover:text-[var(--accent)] hover:underline"
                       >
@@ -571,24 +699,34 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                         <span class="rounded bg-purple-500/15 px-1 py-0.2 text-[9px] font-bold uppercase text-purple-700 dark:text-purple-300">
                           VIEW
                         </span>
+                      } @else if (obj.type === 'materialized_view') {
+                        <span class="rounded bg-cyan-500/15 px-1 py-0.2 text-[9px] font-bold uppercase text-cyan-700 dark:text-cyan-300">
+                          MAT VIEW
+                        </span>
                       }
                     </div>
                   </td>
 
+                  @if (supportsSchemas()) {
+                    <td class="px-3 py-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+                      {{ obj.schema || 'public' }}
+                    </td>
+                  }
+
                   <td class="px-3 py-1.5 text-right font-mono text-[11px]">
-                    {{ obj.type === 'table' ? (obj.rows ?? 0).toLocaleString() : '—' }}
+                    {{ obj.type === 'table' || obj.type === 'materialized_view' ? (obj.rows ?? 0).toLocaleString() : '—' }}
                   </td>
 
                   <td class="px-3 py-1.5 text-right font-mono text-[11px] text-[var(--text-muted)]">
-                    {{ obj.type === 'table' ? formatBytes(obj.dataLength ?? 0) : '—' }}
+                    {{ obj.type === 'table' || obj.type === 'materialized_view' ? formatBytes(obj.dataLength ?? 0) : '—' }}
                   </td>
 
                   <td class="px-3 py-1.5 text-right font-mono text-[11px] text-[var(--text-muted)]">
-                    {{ obj.type === 'table' ? formatBytes(obj.indexLength ?? 0) : '—' }}
+                    {{ obj.type === 'table' || obj.type === 'materialized_view' ? formatBytes(obj.indexLength ?? 0) : '—' }}
                   </td>
 
                   <td class="px-3 py-1.5 text-right">
-                    @if (obj.type === 'table') {
+                    @if (obj.type === 'table' || obj.type === 'materialized_view') {
                       <div class="flex flex-col items-end gap-0.5">
                         <span class="font-mono text-[11px] font-semibold">
                           {{ formatBytes(totalSizeOf(obj)) }}
@@ -605,15 +743,27 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                     }
                   </td>
 
-                  <td class="px-3 py-1.5 text-right font-mono text-[11px]">
-                    @if (obj.type === 'table' && (obj.dataFree ?? 0) > 0) {
-                      <span class="text-amber-600 dark:text-amber-400">
-                        {{ formatBytes(obj.dataFree) }}
-                      </span>
-                    } @else {
-                      <span class="text-[var(--text-muted)]">—</span>
-                    }
-                  </td>
+                  @if (isPostgres()) {
+                    <td class="px-3 py-1.5 text-right font-mono text-[11px]">
+                      @if ((obj.type === 'table' || obj.type === 'materialized_view') && (obj.deadTuples ?? 0) > 0) {
+                        <span class="text-amber-600 dark:text-amber-400">
+                          {{ (obj.deadTuples ?? 0).toLocaleString() }}
+                        </span>
+                      } @else {
+                        <span class="text-[var(--text-muted)]">—</span>
+                      }
+                    </td>
+                  } @else {
+                    <td class="px-3 py-1.5 text-right font-mono text-[11px]">
+                      @if (obj.type === 'table' && (obj.dataFree ?? 0) > 0) {
+                        <span class="text-amber-600 dark:text-amber-400">
+                          {{ formatBytes(obj.dataFree) }}
+                        </span>
+                      } @else {
+                        <span class="text-[var(--text-muted)]">—</span>
+                      }
+                    </td>
+                  }
 
                   <td class="px-3 py-1.5">
                     @if (obj.engine) {
@@ -633,7 +783,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                     <div class="inline-flex items-center justify-end gap-1">
                       <button
                         type="button"
-                        (click)="openTable(obj.name, 'data', $event)"
+                        (click)="openTable(obj.name, 'data', $event, obj.schema)"
                         title="Browse Data"
                         [attr.aria-label]="'Browse data for ' + obj.name"
                         class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
@@ -642,17 +792,33 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                       </button>
                       <button
                         type="button"
-                        (click)="openTable(obj.name, 'structure', $event)"
+                        (click)="openTable(obj.name, 'structure', $event, obj.schema)"
                         title="View Structure"
                         [attr.aria-label]="'View structure for ' + obj.name"
                         class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
                       >
                         <svg lucideColumns3 [size]="12"></svg>
                       </button>
+                      @if (obj.type === 'materialized_view' && !isReadOnly() && !isSystemDb()) {
+                        <button
+                          type="button"
+                          (click)="refreshMatView(obj)"
+                          [disabled]="refreshingMatViewKey() === (obj.schema ?? '') + '.' + obj.name"
+                          title="Refresh Materialized View"
+                          [attr.aria-label]="'Refresh ' + obj.name"
+                          class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-cyan-600 hover:border-[var(--border-subtle)] hover:bg-[var(--bg-panel)] disabled:opacity-50 dark:text-cyan-400"
+                        >
+                          <svg
+                            lucideRefreshCw
+                            [size]="12"
+                            [class.animate-spin]="refreshingMatViewKey() === (obj.schema ?? '') + '.' + obj.name"
+                          ></svg>
+                        </button>
+                      }
                       @if (obj.type === 'table') {
                         <button
                           type="button"
-                          (click)="openTable(obj.name, 'operations', $event)"
+                          (click)="openTable(obj.name, 'operations', $event, obj.schema)"
                           title="Table Operations"
                           [attr.aria-label]="'Open operations for ' + obj.name"
                           class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
@@ -661,7 +827,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                         </button>
                         <button
                           type="button"
-                          (click)="workspace.openTransferTab(database(), obj.name, [obj.name])"
+                          (click)="workspace.openTransferTab(database(), obj.name, [obj.name], obj.schema)"
                           title="Export Table"
                           [attr.aria-label]="'Export ' + obj.name"
                           class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
@@ -672,7 +838,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                           @if (capabilities()?.tableOps?.supportsTruncate !== false) {
                             <button
                               type="button"
-                              (click)="openBatch([obj.name], 'truncate')"
+                              (click)="openBatch([obj.name], 'truncate', obj.schema)"
                               title="Truncate Table"
                               [attr.aria-label]="'Truncate ' + obj.name"
                               class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
@@ -682,7 +848,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                           }
                           <button
                             type="button"
-                            (click)="openBatch([obj.name], 'drop')"
+                            (click)="openBatch([obj.name], 'drop', obj.schema)"
                             title="Drop Table"
                             [attr.aria-label]="'Drop ' + obj.name"
                             class="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-red-600/80 hover:border-red-500/35 hover:bg-red-500/10 hover:text-red-600 dark:text-red-400/80 dark:hover:text-red-400"
@@ -696,7 +862,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                 </tr>
               } @empty {
                 <tr>
-                  <td colspan="10" class="px-4 py-8 text-center text-[var(--text-muted)]">
+                  <td [attr.colspan]="supportsSchemas() ? 11 : 10" class="px-4 py-8 text-center text-[var(--text-muted)]">
                     No matching objects in <span class="font-mono">{{ database() }}</span>.
                   </td>
                 </tr>
@@ -710,6 +876,9 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                   <td class="px-3 py-2 text-[11px]">
                     {{ filteredTotals().count }} shown
                   </td>
+                  @if (supportsSchemas()) {
+                    <td class="px-3 py-2"></td>
+                  }
                   <td class="px-3 py-2 text-right font-mono text-[11px]">
                     {{ filteredTotals().rows.toLocaleString() }}
                   </td>
@@ -722,13 +891,23 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                   <td class="px-3 py-2 text-right font-mono text-[11px]">
                     {{ formatBytes(filteredTotals().totalSize) }}
                   </td>
-                  <td
-                    class="px-3 py-2 text-right font-mono text-[11px]"
-                    [class.text-amber-600]="filteredTotals().dataFree > 0"
-                    [class.dark:text-amber-400]="filteredTotals().dataFree > 0"
-                  >
-                    {{ filteredTotals().dataFree > 0 ? formatBytes(filteredTotals().dataFree) : '—' }}
-                  </td>
+                  @if (isPostgres()) {
+                    <td
+                      class="px-3 py-2 text-right font-mono text-[11px]"
+                      [class.text-amber-600]="filteredTotals().deadTuples > 0"
+                      [class.dark:text-amber-400]="filteredTotals().deadTuples > 0"
+                    >
+                      {{ filteredTotals().deadTuples > 0 ? filteredTotals().deadTuples.toLocaleString() : '—' }}
+                    </td>
+                  } @else {
+                    <td
+                      class="px-3 py-2 text-right font-mono text-[11px]"
+                      [class.text-amber-600]="filteredTotals().dataFree > 0"
+                      [class.dark:text-amber-400]="filteredTotals().dataFree > 0"
+                    >
+                      {{ filteredTotals().dataFree > 0 ? formatBytes(filteredTotals().dataFree) : '—' }}
+                    </td>
+                  }
                   <td colspan="3" class="px-3 py-2"></td>
                 </tr>
               </tfoot>
@@ -737,6 +916,71 @@ function effectiveTotalSize(obj: ObjectSummary): number {
         }
       </div>
 
+      <dialog
+        #dbMaintDialog
+        class="m-auto w-full max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/50"
+      >
+        @if (activeDbMaintAction(); as act) {
+          <div class="space-y-4 p-5">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold">
+                {{ act.label }} — <span class="font-mono text-[var(--accent)]">{{ database() }}</span>
+              </h3>
+              <button
+                type="button"
+                (click)="closeDbMaintDialog()"
+                aria-label="Close database maintenance dialog"
+                class="text-sm text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                ✕
+              </button>
+            </div>
+
+            @if (act.description) {
+              <p class="text-xs text-[var(--text-muted)]">{{ act.description }}</p>
+            }
+
+            @if (dbMaintPreviewSql()) {
+              <div class="space-y-1">
+                <div class="text-[11px] font-medium text-[var(--text-muted)]">SQL</div>
+                <pre class="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 font-mono text-[11px]">{{ dbMaintPreviewSql() }}</pre>
+              </div>
+            }
+
+            @if (dbMaintError()) {
+              <div class="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-700 dark:text-red-300">
+                {{ dbMaintError() }}
+              </div>
+            }
+
+            @if (dbMaintResultText()) {
+              <div class="space-y-1">
+                <div class="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">Result</div>
+                <pre class="max-h-48 overflow-auto rounded-md border border-emerald-500/30 bg-emerald-500/5 p-2 font-mono text-[11px]">{{ dbMaintResultText() }}</pre>
+              </div>
+            }
+
+            <div class="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                (click)="closeDbMaintDialog()"
+                class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                (click)="executeDbMaintenance()"
+                [disabled]="dbMaintBusy()"
+                class="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+              >
+                {{ dbMaintBusy() ? 'Running...' : 'Run ' + act.label }}
+              </button>
+            </div>
+          </div>
+        }
+      </dialog>
+
       <app-table-batch-dialog #batchDialog (completed)="onBatchCompleted($event)" />
     </div>
   `,
@@ -744,6 +988,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
 export class DatabaseOverviewComponent {
   readonly schemaStore = inject(SchemaStoreService);
   readonly workspace = inject(WorkspaceService);
+  private readonly api = inject(DbApiService);
   private readonly authService = inject(AuthService);
   private readonly configService = inject(ConfigService);
   private readonly hostEl = inject(ElementRef<HTMLElement>);
@@ -751,25 +996,55 @@ export class DatabaseOverviewComponent {
   readonly tabId = input<string | undefined>(undefined);
   readonly database = input.required<string>();
   private readonly batchDialogRef = viewChild<TableBatchDialogComponent>('batchDialog');
+  private readonly dbMaintDialogRef = viewChild<ElementRef<HTMLDialogElement>>('dbMaintDialog');
 
   readonly filterText = signal('');
+  readonly schemaFilter = signal('');
   readonly typeFilter = signal<ObjectTypeFilter>('tables');
   readonly sortColumn = signal<SortColumn>('name');
   readonly sortDirection = signal<SortDirection>('asc');
   readonly selectedTables = signal<string[]>([]);
   readonly maintenanceMenuOpen = signal(false);
+  readonly dbMaintMenuOpen = signal(false);
+  readonly refreshingMatViewKey = signal<string | null>(null);
+  readonly activeDbMaintAction = signal<MaintenanceAction | null>(null);
+  readonly dbMaintPreviewSql = signal('');
+  readonly dbMaintResultText = signal('');
+  readonly dbMaintError = signal('');
+  readonly dbMaintBusy = signal(false);
 
   private lastAnchorTable: string | null = null;
+  private readonly selectedSchemasMap = new Map<string, string>();
 
   readonly capabilities = computed(() => this.authService.session()?.capabilities);
+  readonly isPostgres = computed(() => this.capabilities()?.engine === 'postgres');
+  readonly supportsSchemas = computed(() => !!this.capabilities()?.supportsSchemas);
+  readonly supportsMatViews = computed(() => !!this.capabilities()?.supportsMaterializedViews);
   readonly isReadOnly = computed(
     () => !!this.authService.session()?.readOnly || !!this.configService.config()?.readOnly
   );
-  readonly isSystemDb = computed(() => SYSTEM_DATABASES.has(this.database().toLowerCase()));
+  readonly systemDatabaseSet = computed(() => {
+    const list = this.capabilities()?.systemDatabases;
+    if (list && list.length > 0) {
+      return new Set(list.map((s) => s.toLowerCase()));
+    }
+    return FALLBACK_SYSTEM_DATABASES;
+  });
+  readonly isSystemDb = computed(() =>
+    this.systemDatabaseSet().has(this.database().toLowerCase())
+  );
   readonly canMutateTables = computed(() => !this.isReadOnly() && !this.isSystemDb());
 
   readonly availableMaintenanceActions = computed(() => {
     const actions = this.capabilities()?.maintenanceActions ?? [];
+    if (this.canMutateTables()) {
+      return actions;
+    }
+    return actions.filter((a) => a.readOnly === true);
+  });
+
+  readonly availableDbMaintenanceActions = computed(() => {
+    const actions = this.capabilities()?.databaseMaintenanceActions ?? [];
     if (this.canMutateTables()) {
       return actions;
     }
@@ -782,23 +1057,64 @@ export class DatabaseOverviewComponent {
 
   readonly isLoading = computed(() => !!this.schemaStore.loadingDb()[this.database()]);
 
+  readonly schemas = computed(
+    () => this.schemaStore.objectsByDb()[this.database()]?.schemas ?? []
+  );
+
+  readonly systemSchemaSet = computed(
+    () => new Set(this.schemas().filter((s) => s.isSystem).map((s) => s.name))
+  );
+
   readonly allObjects = computed(
     () => this.schemaStore.objectsByDb()[this.database()]?.objects ?? []
   );
 
+  readonly visiblePoolObjects = computed(() => {
+    const all = this.allObjects();
+    if (!this.supportsSchemas()) {
+      return all;
+    }
+    const sf = this.schemaFilter();
+    if (sf) {
+      return all.filter((o) => (o.schema || 'public') === sf);
+    }
+    const sys = this.systemSchemaSet();
+    if (sys.size === 0) {
+      return all;
+    }
+    return all.filter((o) => !o.schema || !sys.has(o.schema));
+  });
+
   readonly stats = computed(() => {
     let tableCount = 0;
     let viewCount = 0;
+    let matViewCount = 0;
     let totalRows = 0;
     let dataLength = 0;
     let indexLength = 0;
     let dataFree = 0;
+    let deadTuples = 0;
     let totalSize = 0;
     let maxTableSize = 0;
 
-    for (const obj of this.allObjects()) {
+    for (const obj of this.visiblePoolObjects()) {
       if (obj.type === 'view') {
         viewCount++;
+        continue;
+      }
+      if (obj.type === 'materialized_view') {
+        matViewCount++;
+        totalRows += obj.rows ?? 0;
+        const d = obj.dataLength ?? 0;
+        const i = obj.indexLength ?? 0;
+        const t = effectiveTotalSize(obj);
+        dataLength += d;
+        indexLength += i;
+        totalSize += t;
+        deadTuples += obj.deadTuples ?? 0;
+        if (t > maxTableSize) {
+          maxTableSize = t;
+        }
         continue;
       }
       tableCount++;
@@ -810,6 +1126,7 @@ export class DatabaseOverviewComponent {
       indexLength += i;
       totalSize += t;
       dataFree += obj.dataFree ?? 0;
+      deadTuples += obj.deadTuples ?? 0;
       if (t > maxTableSize) {
         maxTableSize = t;
       }
@@ -818,10 +1135,12 @@ export class DatabaseOverviewComponent {
     return {
       tableCount,
       viewCount,
+      matViewCount,
       totalRows,
       dataLength,
       indexLength,
       dataFree,
+      deadTuples,
       totalSize,
       maxTableSize,
     };
@@ -833,17 +1152,20 @@ export class DatabaseOverviewComponent {
     const col = this.sortColumn();
     const dir = this.sortDirection() === 'asc' ? 1 : -1;
 
-    const list = this.allObjects().filter((obj) => {
+    const list = this.visiblePoolObjects().filter((obj) => {
       if (filter === 'tables' && obj.type !== 'table') {
         return false;
       }
       if (filter === 'views' && obj.type !== 'view') {
         return false;
       }
+      if (filter === 'materialized_views' && obj.type !== 'materialized_view') {
+        return false;
+      }
       if (!q) {
         return true;
       }
-      return `${obj.name} ${obj.engine ?? ''} ${obj.collation ?? ''} ${obj.comment ?? ''}`
+      return `${obj.schema ?? ''} ${obj.name} ${obj.engine ?? ''} ${obj.collation ?? ''} ${obj.comment ?? ''}`
         .toLowerCase()
         .includes(q);
     });
@@ -853,6 +1175,9 @@ export class DatabaseOverviewComponent {
       switch (col) {
         case 'name':
           cmp = a.name.localeCompare(b.name);
+          break;
+        case 'schema':
+          cmp = (a.schema ?? '').localeCompare(b.schema ?? '');
           break;
         case 'rows':
           cmp = (a.rows ?? 0) - (b.rows ?? 0);
@@ -868,6 +1193,9 @@ export class DatabaseOverviewComponent {
           break;
         case 'dataFree':
           cmp = (a.dataFree ?? 0) - (b.dataFree ?? 0);
+          break;
+        case 'deadTuples':
+          cmp = (a.deadTuples ?? 0) - (b.deadTuples ?? 0);
           break;
         case 'engine':
           cmp = (a.engine ?? '').localeCompare(b.engine ?? '');
@@ -927,9 +1255,10 @@ export class DatabaseOverviewComponent {
     let indexLength = 0;
     let totalSize = 0;
     let dataFree = 0;
+    let deadTuples = 0;
     const list = this.filteredSortedObjects();
     for (const obj of list) {
-      if (obj.type !== 'table') {
+      if (obj.type !== 'table' && obj.type !== 'materialized_view') {
         continue;
       }
       rows += obj.rows ?? 0;
@@ -937,6 +1266,7 @@ export class DatabaseOverviewComponent {
       indexLength += obj.indexLength ?? 0;
       totalSize += effectiveTotalSize(obj);
       dataFree += obj.dataFree ?? 0;
+      deadTuples += obj.deadTuples ?? 0;
     }
     return {
       count: list.length,
@@ -945,6 +1275,7 @@ export class DatabaseOverviewComponent {
       indexLength,
       totalSize,
       dataFree,
+      deadTuples,
     };
   });
 
@@ -955,9 +1286,12 @@ export class DatabaseOverviewComponent {
       const db = this.database();
       untracked(() => {
         this.selectedTables.set([]);
+        this.selectedSchemasMap.clear();
         this.lastAnchorTable = null;
         this.maintenanceMenuOpen.set(false);
+        this.dbMaintMenuOpen.set(false);
         this.filterText.set('');
+        this.schemaFilter.set('');
         if (db && !this.schemaStore.objectsByDb()[db]) {
           void this.schemaStore.loadObjects(db);
         }
@@ -984,22 +1318,30 @@ export class DatabaseOverviewComponent {
 
   @HostListener('document:pointerdown', ['$event'])
   onDocumentPointerDown(event: PointerEvent): void {
-    if (!this.maintenanceMenuOpen()) {
-      return;
-    }
     const target = event.target as Element | null;
-    const menuContainer = this.hostEl.nativeElement.querySelector(
-      '[data-testid="maintenance-menu-container"]'
-    );
-    if (!target || !menuContainer || !menuContainer.contains(target)) {
-      this.maintenanceMenuOpen.set(false);
+    if (this.maintenanceMenuOpen()) {
+      const menuContainer = this.hostEl.nativeElement.querySelector(
+        '[data-testid="maintenance-menu-container"]'
+      );
+      if (!target || !menuContainer || !menuContainer.contains(target)) {
+        this.maintenanceMenuOpen.set(false);
+      }
+    }
+    if (this.dbMaintMenuOpen()) {
+      const dbMenuContainer = this.hostEl.nativeElement.querySelector(
+        '[data-testid="db-maintenance-menu-container"]'
+      );
+      if (!target || !dbMenuContainer || !dbMenuContainer.contains(target)) {
+        this.dbMaintMenuOpen.set(false);
+      }
     }
   }
 
   @HostListener('document:keydown.escape')
   onEscape(): void {
-    if (this.maintenanceMenuOpen()) {
+    if (this.maintenanceMenuOpen() || this.dbMaintMenuOpen()) {
       this.maintenanceMenuOpen.set(false);
+      this.dbMaintMenuOpen.set(false);
       return;
     }
     if (this.selectedTables().length > 0) {
@@ -1011,16 +1353,22 @@ export class DatabaseOverviewComponent {
     void this.schemaStore.refreshDatabase(this.database());
   }
 
+  onSchemaFilterChange(schema: string): void {
+    this.schemaFilter.set(schema);
+    this.clearSelection();
+  }
+
   openTable(
     table: string,
     subView: 'data' | 'structure' | 'operations',
-    event?: MouseEvent
+    event?: MouseEvent,
+    schema?: string
   ): void {
     const id = this.tabId();
     if (id && !(event?.metaKey || event?.ctrlKey)) {
-      this.workspace.navigateTabToTable(id, this.database(), table, subView);
+      this.workspace.navigateTabToTable(id, this.database(), table, subView, schema);
     } else {
-      this.workspace.openTableTab(this.database(), table, subView);
+      this.workspace.openTableTab(this.database(), table, subView, schema);
     }
   }
 
@@ -1065,6 +1413,11 @@ export class DatabaseOverviewComponent {
     if (this.allVisibleTablesSelected()) {
       this.selectedTables.update((curr) => curr.filter((name) => !visibleSet.has(name)));
     } else {
+      for (const obj of this.filteredSortedObjects()) {
+        if (obj.type === 'table' && obj.schema) {
+          this.selectedSchemasMap.set(obj.name, obj.schema);
+        }
+      }
       this.selectedTables.update((curr) => {
         const merged = new Set(curr);
         for (const name of visible) {
@@ -1078,6 +1431,9 @@ export class DatabaseOverviewComponent {
   onRowCheckboxClick(event: MouseEvent, obj: ObjectSummary): void {
     if (obj.type !== 'table') {
       return;
+    }
+    if (obj.schema) {
+      this.selectedSchemasMap.set(obj.name, obj.schema);
     }
     const visible = this.visibleTableNames();
     if (event.shiftKey && this.lastAnchorTable && visible.includes(this.lastAnchorTable)) {
@@ -1109,6 +1465,7 @@ export class DatabaseOverviewComponent {
 
   clearSelection(): void {
     this.selectedTables.set([]);
+    this.selectedSchemasMap.clear();
     this.lastAnchorTable = null;
     this.maintenanceMenuOpen.set(false);
   }
@@ -1118,12 +1475,106 @@ export class DatabaseOverviewComponent {
     this.maintenanceMenuOpen.update((open) => !open);
   }
 
+  toggleDbMaintenanceMenu(event: MouseEvent): void {
+    event.stopPropagation();
+    this.dbMaintMenuOpen.update((open) => !open);
+  }
+
+  async openDbMaintenance(act: MaintenanceAction): Promise<void> {
+    this.dbMaintMenuOpen.set(false);
+    this.activeDbMaintAction.set(act);
+    this.dbMaintPreviewSql.set('');
+    this.dbMaintResultText.set('');
+    this.dbMaintError.set('');
+    this.dbMaintDialogRef()?.nativeElement.showModal?.();
+    try {
+      const res = await this.api.databaseOperation(this.database(), {
+        action: act.id,
+        preview: true,
+      });
+      this.dbMaintPreviewSql.set(res.sql);
+    } catch (err: unknown) {
+      this.dbMaintError.set(
+        (err as { error?: { error?: string }; message?: string })?.error?.error ??
+          (err as { message?: string })?.message ??
+          'Failed to build SQL preview'
+      );
+    }
+  }
+
+  closeDbMaintDialog(): void {
+    this.dbMaintDialogRef()?.nativeElement.close?.();
+  }
+
+  async executeDbMaintenance(): Promise<void> {
+    const act = this.activeDbMaintAction();
+    if (!act) return;
+    this.dbMaintBusy.set(true);
+    this.dbMaintError.set('');
+    this.dbMaintResultText.set('');
+    try {
+      const res = await this.api.databaseOperation(this.database(), {
+        action: act.id,
+      });
+      if (res.rows && res.rows.length > 0) {
+        this.dbMaintResultText.set(
+          res.rows.map((r) => r.map((v) => String(v ?? '')).join(' | ')).join('\n')
+        );
+      } else {
+        this.dbMaintResultText.set(`${act.label} completed.`);
+      }
+      await this.schemaStore.refreshDatabase(this.database());
+    } catch (err: unknown) {
+      this.dbMaintError.set(
+        (err as { error?: { error?: string }; message?: string })?.error?.error ??
+          (err as { message?: string })?.message ??
+          'Maintenance operation failed'
+      );
+    } finally {
+      this.dbMaintBusy.set(false);
+    }
+  }
+
+  async refreshMatView(obj: ObjectSummary): Promise<void> {
+    const key = `${obj.schema ?? ''}.${obj.name}`;
+    this.refreshingMatViewKey.set(key);
+    try {
+      await this.api.refreshMaterializedView(this.database(), obj.name, {
+        schema: obj.schema,
+      });
+      await this.schemaStore.refreshDatabase(this.database());
+    } finally {
+      this.refreshingMatViewKey.set(null);
+    }
+  }
+
+  private resolveBatchSchema(tables: string[]): string | undefined {
+    if (!this.supportsSchemas()) {
+      return undefined;
+    }
+    if (this.schemaFilter()) {
+      return this.schemaFilter();
+    }
+    for (const t of tables) {
+      const s = this.selectedSchemasMap.get(t);
+      if (s) return s;
+      const found = this.visiblePoolObjects().find((o) => o.type === 'table' && o.name === t);
+      if (found?.schema) return found.schema;
+    }
+    return undefined;
+  }
+
   exportSelected(): void {
     const tables = this.selectedTables();
     if (tables.length === 0) {
       return;
     }
-    this.workspace.openTransferTab(this.database(), tables[0], tables);
+    this.workspace.openTransferTab(
+      this.database(),
+      tables[0],
+      tables,
+      this.resolveBatchSchema(tables)
+    );
   }
 
   openBatchFromMenu(action: string): void {
@@ -1131,11 +1582,16 @@ export class DatabaseOverviewComponent {
     this.openBatch(this.selectedTables(), action);
   }
 
-  openBatch(tables: string[], action: string): void {
+  openBatch(tables: string[], action: string, schema?: string): void {
     if (tables.length === 0) {
       return;
     }
-    this.batchDialogRef()?.open(this.database(), tables, action);
+    this.batchDialogRef()?.open(
+      this.database(),
+      tables,
+      action,
+      schema ?? this.resolveBatchSchema(tables)
+    );
   }
 
   onBatchCompleted(event: { database: string; action: string; tables: string[] }): void {

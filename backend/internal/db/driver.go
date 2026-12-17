@@ -42,31 +42,44 @@ type TableOpCapabilities struct {
 
 // ExportOptionCapabilities describes engine-supported SQL dump options.
 type ExportOptionCapabilities struct {
-	DropTable          bool `json:"dropTable,omitempty"`
-	CreateIfNotExists  bool `json:"createIfNotExists,omitempty"`
-	CreateDatabase     bool `json:"createDatabase,omitempty"`
-	DisableForeignKeys bool `json:"disableForeignKeys,omitempty"`
-	LockTables         bool `json:"lockTables,omitempty"`
-	InsertIgnore       bool `json:"insertIgnore,omitempty"`
-	ReplaceInto        bool `json:"replaceInto,omitempty"`
-	CompleteInserts    bool `json:"completeInserts,omitempty"`
-	SingleTransaction  bool `json:"singleTransaction,omitempty"`
-	IncludeAutoInc     bool `json:"includeAutoInc,omitempty"`
+	DropTable           bool `json:"dropTable,omitempty"`
+	DropCascade         bool `json:"dropCascade,omitempty"`
+	CreateIfNotExists   bool `json:"createIfNotExists,omitempty"`
+	CreateSchema        bool `json:"createSchema,omitempty"`
+	CreateDatabase      bool `json:"createDatabase,omitempty"`
+	DisableForeignKeys  bool `json:"disableForeignKeys,omitempty"`
+	LockTables          bool `json:"lockTables,omitempty"`
+	InsertIgnore        bool `json:"insertIgnore,omitempty"`
+	ReplaceInto         bool `json:"replaceInto,omitempty"`
+	OnConflictDoNothing bool `json:"onConflictDoNothing,omitempty"`
+	CopyData            bool `json:"copyData,omitempty"`
+	CompleteInserts     bool `json:"completeInserts,omitempty"`
+	SingleTransaction   bool `json:"singleTransaction,omitempty"`
+	IncludeAutoInc      bool `json:"includeAutoInc,omitempty"`
+	ResetSequences      bool `json:"resetSequences,omitempty"`
 }
 
 // Capabilities describes what features an active database connection supports.
 type Capabilities struct {
-	Engine              string                   `json:"engine"`
-	Hierarchy           string                   `json:"hierarchy"`
-	IdentifierQuote     string                   `json:"identifierQuote,omitempty"`
-	SupportsUsers       bool                     `json:"supportsUsers"`
-	SupportsProcessList bool                     `json:"supportsProcessList"`
-	SupportsRoutines    bool                     `json:"supportsRoutines"`
-	SupportsExplain     bool                     `json:"supportsExplain"`
-	SupportsShowDDL     bool                     `json:"supportsShowDDL,omitempty"`
-	MaintenanceActions  []MaintenanceAction      `json:"maintenanceActions,omitempty"`
-	TableOps            TableOpCapabilities      `json:"tableOps"`
-	ExportOptions       ExportOptionCapabilities `json:"exportOptions"`
+	Engine                     string                   `json:"engine"`
+	Hierarchy                  string                   `json:"hierarchy"`
+	IdentifierQuote            string                   `json:"identifierQuote,omitempty"`
+	DefaultPort                int                      `json:"defaultPort,omitempty"`
+	SupportsUsers              bool                     `json:"supportsUsers"`
+	SupportsProcessList        bool                     `json:"supportsProcessList"`
+	SupportsRoutines           bool                     `json:"supportsRoutines"`
+	SupportsExplain            bool                     `json:"supportsExplain"`
+	SupportsShowDDL            bool                     `json:"supportsShowDDL,omitempty"`
+	SupportsSchemas            bool                     `json:"supportsSchemas,omitempty"`
+	SupportsMaterializedViews  bool                     `json:"supportsMaterializedViews,omitempty"`
+	SupportsUserHost           bool                     `json:"supportsUserHost"`
+	DDLViewLabel               string                   `json:"ddlViewLabel,omitempty"`
+	SystemDatabases            []string                 `json:"systemDatabases,omitempty"`
+	AvailablePrivileges        []string                 `json:"availablePrivileges,omitempty"`
+	MaintenanceActions         []MaintenanceAction      `json:"maintenanceActions,omitempty"`
+	DatabaseMaintenanceActions []MaintenanceAction      `json:"databaseMaintenanceActions,omitempty"`
+	TableOps                   TableOpCapabilities      `json:"tableOps"`
+	ExportOptions              ExportOptionCapabilities `json:"exportOptions"`
 }
 
 // ConnectionConfig carries parameters required to establish a DB session.
@@ -85,9 +98,34 @@ type ConnectionConfig struct {
 
 // DatabaseInfo represents a logical database/catalog.
 type DatabaseInfo struct {
-	Name      string `json:"name"`
-	Charset   string `json:"charset,omitempty"`
-	Collation string `json:"collation,omitempty"`
+	Name       string `json:"name"`
+	Charset    string `json:"charset,omitempty"`
+	Collation  string `json:"collation,omitempty"`
+	Owner      string `json:"owner,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	IsTemplate bool   `json:"isTemplate,omitempty"`
+}
+
+// SchemaInfo represents a schema/namespace inside a database.
+type SchemaInfo struct {
+	Name     string `json:"name"`
+	Owner    string `json:"owner,omitempty"`
+	IsSystem bool   `json:"isSystem,omitempty"`
+}
+
+// CreateSchemaRequest defines parameters for creating a schema inside a database.
+type CreateSchemaRequest struct {
+	Database string `json:"database"`
+	Name     string `json:"name"`
+	Owner    string `json:"owner,omitempty"`
+	Preview  bool   `json:"preview,omitempty"`
+}
+
+// DatabaseOperationRequest defines a database-level maintenance operation.
+type DatabaseOperationRequest struct {
+	Database string `json:"database"`
+	Action   string `json:"action"`
+	Preview  bool   `json:"preview,omitempty"`
 }
 
 // CharsetInfo describes an available character set and its collations.
@@ -103,19 +141,25 @@ type CreateDatabaseRequest struct {
 	Name      string `json:"name"`
 	Charset   string `json:"charset,omitempty"`
 	Collation string `json:"collation,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+	Template  string `json:"template,omitempty"`
 	Preview   bool   `json:"preview,omitempty"`
 }
 
-// ObjectSummary represents a table or view in a database.
+// ObjectSummary represents a table, view, or materialized view in a database.
 type ObjectSummary struct {
 	Name          string `json:"name"`
-	Type          string `json:"type"` // "table" | "view"
+	Schema        string `json:"schema,omitempty"`
+	Type          string `json:"type"` // "table" | "view" | "materialized_view"
 	Engine        string `json:"engine,omitempty"`
 	Rows          int64  `json:"rows,omitempty"`
 	DataLength    int64  `json:"dataLength,omitempty"`
 	IndexLength   int64  `json:"indexLength,omitempty"`
 	DataFree      int64  `json:"dataFree,omitempty"`
 	TotalSize     int64  `json:"totalSize,omitempty"`
+	DeadTuples    int64  `json:"deadTuples,omitempty"`
+	LastVacuum    string `json:"lastVacuum,omitempty"`
+	LastAnalyze   string `json:"lastAnalyze,omitempty"`
 	Collation     string `json:"collation,omitempty"`
 	AutoIncrement *int64 `json:"autoIncrement,omitempty"`
 	CreateTime    string `json:"createTime,omitempty"`
@@ -123,9 +167,10 @@ type ObjectSummary struct {
 	Comment       string `json:"comment,omitempty"`
 }
 
-// DatabaseObjects holds tables/views and a column lookup map for autocomplete.
+// DatabaseObjects holds schemas, tables/views, and a column lookup map for autocomplete.
 type DatabaseObjects struct {
 	Database string              `json:"database"`
+	Schemas  []SchemaInfo        `json:"schemas,omitempty"`
 	Objects  []ObjectSummary     `json:"objects"`
 	Columns  map[string][]string `json:"columns"`
 }
@@ -164,6 +209,7 @@ type ForeignKeyInfo struct {
 // TableSchema groups structural metadata for a table.
 type TableSchema struct {
 	Database    string           `json:"database"`
+	Schema      string           `json:"schema,omitempty"`
 	Name        string           `json:"name"`
 	Engine      string           `json:"engine,omitempty"`
 	Collation   string           `json:"collation,omitempty"`
@@ -209,6 +255,7 @@ type ForeignKeySpec struct {
 // CreateTableRequest defines parameters for creating a table.
 type CreateTableRequest struct {
 	Database    string           `json:"database"`
+	Schema      string           `json:"schema,omitempty"`
 	Name        string           `json:"name"`
 	Engine      string           `json:"engine,omitempty"`
 	Charset     string           `json:"charset,omitempty"`
@@ -223,6 +270,7 @@ type CreateTableRequest struct {
 // AlterTableRequest defines a structural alteration on an existing table.
 type AlterTableRequest struct {
 	Database       string          `json:"database"`
+	Schema         string          `json:"schema,omitempty"`
 	Table          string          `json:"table"`
 	Action         string          `json:"action"` // add_column | modify_column | drop_column | add_index | drop_index | add_fk | drop_fk
 	Column         *ColumnSpec     `json:"column,omitempty"`
@@ -236,18 +284,22 @@ type AlterTableRequest struct {
 
 // TableOperationRequest defines maintenance or lifecycle operations on a table.
 type TableOperationRequest struct {
-	Database string `json:"database"`
-	Table    string `json:"table"`
-	Action   string `json:"action"` // rename | truncate | drop | optimize | analyze | check | repair
-	NewName  string `json:"newName,omitempty"`
-	Preview  bool   `json:"preview,omitempty"`
+	Database        string `json:"database"`
+	Schema          string `json:"schema,omitempty"`
+	Table           string `json:"table"`
+	Action          string `json:"action"` // rename | truncate | drop | optimize | analyze | check | repair | vacuum | vacuum_analyze | vacuum_full | reindex
+	NewName         string `json:"newName,omitempty"`
+	Cascade         bool   `json:"cascade,omitempty"`
+	RestartIdentity bool   `json:"restartIdentity,omitempty"`
+	Preview         bool   `json:"preview,omitempty"`
 }
 
 // BatchTableOperationRequest defines multi-table maintenance, truncate, or drop operations.
 type BatchTableOperationRequest struct {
 	Database          string   `json:"database"`
+	Schema            string   `json:"schema,omitempty"`
 	Tables            []string `json:"tables"`
-	Action            string   `json:"action"` // truncate | drop | optimize | analyze | check | repair
+	Action            string   `json:"action"` // truncate | drop | optimize | analyze | check | repair | vacuum | vacuum_analyze | vacuum_full | reindex
 	IgnoreForeignKeys bool     `json:"ignoreForeignKeys,omitempty"`
 	Cascade           bool     `json:"cascade,omitempty"`
 	RestartIdentity   bool     `json:"restartIdentity,omitempty"`
@@ -263,10 +315,11 @@ type DDLResult struct {
 	Rows     [][]any        `json:"rows,omitempty"`
 }
 
-// ProgrammableSummary describes a view, trigger, routine, or event.
+// ProgrammableSummary describes a view, materialized view, trigger, routine, or event.
 type ProgrammableSummary struct {
 	Name    string `json:"name"`
-	Kind    string `json:"kind"` // view | trigger | procedure | function | event
+	Schema  string `json:"schema,omitempty"`
+	Kind    string `json:"kind"` // view | materialized_view | trigger | procedure | function | event
 	Table   string `json:"table,omitempty"`
 	Timing  string `json:"timing,omitempty"`
 	Event   string `json:"event,omitempty"`
@@ -300,6 +353,7 @@ type ExportProgress struct {
 // ExportRequest configures streaming SQL, CSV, or JSON export.
 type ExportRequest struct {
 	Database           string                `json:"database"`
+	Schema             string                `json:"schema,omitempty"`
 	Tables             []string              `json:"tables,omitempty"`
 	Format             string                `json:"format"` // sql | csv | json
 	IncludeStructure   bool                  `json:"includeStructure"`
@@ -307,14 +361,17 @@ type ExportRequest struct {
 	BatchSize          int                   `json:"batchSize,omitempty"`
 	LineEnding         string                `json:"lineEnding,omitempty"` // lf | crlf
 	DropTable          *bool                 `json:"dropTable,omitempty"`
+	DropCascade        bool                  `json:"dropCascade,omitempty"`
 	CreateIfNotExists  bool                  `json:"createIfNotExists,omitempty"`
+	CreateSchema       bool                  `json:"createSchema,omitempty"`
 	CreateDatabase     bool                  `json:"createDatabase,omitempty"`
 	DisableForeignKeys *bool                 `json:"disableForeignKeys,omitempty"`
 	LockTables         bool                  `json:"lockTables,omitempty"`
-	InsertMode         string                `json:"insertMode,omitempty"` // "" | "insert" | "insert_ignore" | "replace"
+	InsertMode         string                `json:"insertMode,omitempty"` // "" | "insert" | "insert_ignore" | "replace" | "on_conflict_nothing" | "copy"
 	CompleteInserts    *bool                 `json:"completeInserts,omitempty"`
 	SingleTransaction  bool                  `json:"singleTransaction,omitempty"`
 	IncludeAutoInc     *bool                 `json:"includeAutoInc,omitempty"`
+	ResetSequences     *bool                 `json:"resetSequences,omitempty"`
 	OnProgress         func(ExportProgress) `json:"-"`
 }
 
@@ -339,27 +396,33 @@ type ExplainResult struct {
 
 // SearchResult represents an object or column match across accessible schemas.
 type SearchResult struct {
-	Kind     string `json:"kind"` // database | table | view | column | routine
+	Kind     string `json:"kind"` // database | table | view | materialized_view | column | routine
 	Database string `json:"database"`
+	Schema   string `json:"schema,omitempty"`
 	Table    string `json:"table,omitempty"`
 	Name     string `json:"name"`
 	Detail   string `json:"detail,omitempty"`
 }
 
-// UserAccount represents a database user account.
+// UserAccount represents a database user account or role.
 type UserAccount struct {
-	User   string `json:"user"`
-	Host   string `json:"host"`
-	Plugin string `json:"plugin,omitempty"`
-	Locked bool   `json:"locked,omitempty"`
+	User       string   `json:"user"`
+	Host       string   `json:"host"`
+	Plugin     string   `json:"plugin,omitempty"`
+	Locked     bool     `json:"locked,omitempty"`
+	Attributes []string `json:"attributes,omitempty"`
 }
 
-// CreateUserRequest defines parameters for creating a database user.
+// CreateUserRequest defines parameters for creating a database user or role.
 type CreateUserRequest struct {
-	User     string `json:"user"`
-	Host     string `json:"host"`
-	Password string `json:"-"`
-	Preview  bool   `json:"preview,omitempty"`
+	User       string `json:"user"`
+	Host       string `json:"host"`
+	Password   string `json:"-"`
+	Superuser  bool   `json:"superuser,omitempty"`
+	CreateDB   bool   `json:"createDb,omitempty"`
+	CreateRole bool   `json:"createRole,omitempty"`
+	Login      *bool  `json:"login,omitempty"`
+	Preview    bool   `json:"preview,omitempty"`
 }
 
 // PrivilegeChangeRequest defines a GRANT or REVOKE operation.
@@ -369,7 +432,8 @@ type PrivilegeChangeRequest struct {
 	Host            string   `json:"host"`
 	Privileges      []string `json:"privileges"`
 	Database        string   `json:"database"` // "*" or specific DB
-	Table           string   `json:"table"`    // "*" or specific table
+	Schema          string   `json:"schema,omitempty"`
+	Table           string   `json:"table"` // "*" or specific table
 	WithGrantOption bool     `json:"withGrantOption,omitempty"`
 	Preview         bool     `json:"preview,omitempty"`
 }
@@ -400,8 +464,11 @@ type ServerStatus struct {
 
 // ServerVariable describes a global server configuration variable.
 type ServerVariable struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name        string `json:"name"`
+	Value       string `json:"value"`
+	Unit        string `json:"unit,omitempty"`
+	Context     string `json:"context,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // RowFilter defines one or more WHERE conditions on a column combined with OR or AND.
@@ -416,6 +483,7 @@ type RowFilter struct {
 // RowQueryRequest specifies pagination, sorting, and filters for browsing rows.
 type RowQueryRequest struct {
 	Database   string      `json:"database"`
+	Schema     string      `json:"schema,omitempty"`
 	Table      string      `json:"table"`
 	Page       int         `json:"page"`
 	PageSize   int         `json:"pageSize"`
@@ -445,6 +513,7 @@ type RowPage struct {
 // ExecuteQueryRequest configures multi-statement SQL execution.
 type ExecuteQueryRequest struct {
 	Database string `json:"database"`
+	Schema   string `json:"schema,omitempty"`
 	SQL      string `json:"sql"`
 	MaxRows  int    `json:"maxRows"`
 	ReadOnly bool   `json:"readOnly"`
@@ -526,6 +595,46 @@ type Conn interface {
 	ListVariables(ctx context.Context, filter string) ([]ServerVariable, error)
 	SetGlobalVariable(ctx context.Context, name, value string, preview bool) (*DDLResult, error)
 	QuoteIdentifier(ident string) string
+}
+
+// SchemaManager is an optional capability interface for engines with schemas inside databases (e.g. PostgreSQL).
+type SchemaManager interface {
+	CreateSchema(ctx context.Context, req CreateSchemaRequest) (*DDLResult, error)
+	DropSchema(ctx context.Context, database, schema string, cascade, preview bool) (*DDLResult, error)
+}
+
+// DatabaseMaintenanceManager is an optional capability interface for database-wide maintenance (e.g. VACUUM, REINDEX DATABASE).
+type DatabaseMaintenanceManager interface {
+	DatabaseOperation(ctx context.Context, req DatabaseOperationRequest) (*DDLResult, error)
+}
+
+// MaterializedViewManager is an optional capability interface for refreshing materialized views.
+type MaterializedViewManager interface {
+	RefreshMaterializedView(ctx context.Context, database, schema, name string, concurrently, preview bool) (*DDLResult, error)
+}
+
+// ForceDropDatabaseManager is an optional capability interface for dropping a database with active connection termination.
+type ForceDropDatabaseManager interface {
+	DropDatabaseWithOptions(ctx context.Context, database string, force, preview bool) (*DDLResult, error)
+}
+
+type schemaCtxKey struct{}
+
+// WithSchema attaches a target schema name to ctx for schema-aware drivers.
+func WithSchema(ctx context.Context, schema string) context.Context {
+	if schema == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, schemaCtxKey{}, schema)
+}
+
+// SchemaFromContext retrieves any schema name attached to ctx via WithSchema.
+func SchemaFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(schemaCtxKey{}).(string)
+	return v
 }
 
 var (

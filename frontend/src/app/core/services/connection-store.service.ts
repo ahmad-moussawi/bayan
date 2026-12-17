@@ -2,7 +2,11 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { LocalSSHInfo } from '../models/config.model';
-import { LoginRequest, savedConnectionPersistenceKey } from '../models/session.model';
+import {
+  LoginRequest,
+  defaultPortForEngine,
+  savedConnectionPersistenceKey,
+} from '../models/session.model';
 import { ConfigService } from './config.service';
 import { removePersistedConnectionDatabases } from './schema-store.service';
 
@@ -44,7 +48,7 @@ export interface SavedConnection {
   id: string;
   name: string;
   color: ConnectionColor;
-  engine: 'mysql' | 'mariadb' | string;
+  engine: 'mysql' | 'mariadb' | 'postgres' | string;
   transport: 'tcp' | 'socket';
   host?: string;
   port?: number;
@@ -134,7 +138,7 @@ function sanitizeConnection(raw: SavedConnection, keepTransientSecrets = false):
     engine: raw.engine || 'mysql',
     transport,
     host: transport === 'tcp' ? (raw.host?.trim() || '127.0.0.1') : undefined,
-    port: transport === 'tcp' ? Number(raw.port) || 3306 : undefined,
+    port: transport === 'tcp' ? Number(raw.port) || defaultPortForEngine(raw.engine) : undefined,
     socket: transport === 'socket' ? raw.socket?.trim() || '' : undefined,
     username: raw.username.trim(),
     password: remember ? (raw.password ?? '') : undefined,
@@ -182,7 +186,7 @@ export function buildLoginRequest(
     label: conn.name,
     engine: conn.engine || 'mysql',
     host: conn.transport === 'tcp' ? conn.host || '127.0.0.1' : undefined,
-    port: conn.transport === 'tcp' ? Number(conn.port) || 3306 : undefined,
+    port: conn.transport === 'tcp' ? Number(conn.port) || defaultPortForEngine(conn.engine) : undefined,
     socket: conn.transport === 'socket' ? conn.socket : undefined,
     username: conn.username,
     password: runtimeSecrets.password ?? (conn.rememberPassword ? (conn.password ?? '') : ''),

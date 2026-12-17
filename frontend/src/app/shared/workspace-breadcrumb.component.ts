@@ -39,6 +39,11 @@ import { WorkspaceService } from '../core/services/workspace.service';
             <span class="max-w-44 truncate font-mono">{{ database() }}</span>
           </button>
 
+          @if (schemaName(); as sch) {
+            <span aria-hidden="true" class="shrink-0 text-[var(--text-muted)]">/</span>
+            <span class="max-w-36 truncate px-1 py-0.5 font-mono text-[var(--text-muted)]">{{ sch }}</span>
+          }
+
           <span aria-hidden="true" class="shrink-0 text-[var(--text-muted)]">/</span>
 
           <span
@@ -75,6 +80,7 @@ export class WorkspaceBreadcrumbComponent {
 
   readonly tabId = input<string | undefined>(undefined);
   readonly database = input.required<string>();
+  readonly schemaName = input<string | undefined>(undefined);
   readonly table = input<string | undefined>(undefined);
 
   readonly serverName = computed(() => {

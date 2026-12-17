@@ -16,6 +16,7 @@ import (
 type executeQueryHTTPRequest struct {
 	QueryID  string `json:"queryId"`
 	Database string `json:"database"`
+	Schema   string `json:"schema"`
 	SQL      string `json:"sql"`
 	MaxRows  int    `json:"maxRows"`
 }
@@ -46,6 +47,7 @@ func handleExecuteQuery(sessions *session.Manager) http.HandlerFunc {
 
 		res, err := sess.Conn.ExecuteQuery(qCtx, db.ExecuteQueryRequest{
 			Database: req.Database,
+			Schema:   req.Schema,
 			SQL:      req.SQL,
 			MaxRows:  req.MaxRows,
 			ReadOnly: sess.Meta.ReadOnly,
@@ -89,6 +91,7 @@ func handleCancelQuery(sessions *session.Manager) http.HandlerFunc {
 
 type explainQueryHTTPRequest struct {
 	Database string `json:"database"`
+	Schema   string `json:"schema"`
 	SQL      string `json:"sql"`
 }
 
@@ -101,7 +104,8 @@ func handleExplainQuery() http.HandlerFunc {
 			return
 		}
 
-		res, err := sess.Conn.ExplainQuery(r.Context(), req.Database, req.SQL)
+		ctx := db.WithSchema(r.Context(), strings.TrimSpace(req.Schema))
+		res, err := sess.Conn.ExplainQuery(ctx, req.Database, req.SQL)
 		if err != nil {
 			writeDBError(w, err)
 			return

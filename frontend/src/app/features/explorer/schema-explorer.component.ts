@@ -1,6 +1,7 @@
 import { Tree, TreeItem, TreeItemGroup } from '@angular/aria/tree';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { CdkScrollable } from '@angular/cdk/scrolling';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -25,7 +26,9 @@ import {
   LucideEraser,
   LucideEye,
   LucideFileCode,
+  LucideFolder,
   LucideFolderOpen,
+  LucideLayers,
   LucideRefreshCw,
   LucideSettings2,
   LucideTable,
@@ -39,6 +42,7 @@ import {
   ObjectSummary,
   ProgrammableKind,
   ProgrammableSummary,
+  SchemaInfo,
   TableSchema,
 } from '../../core/models/database.model';
 import { AuthService } from '../../core/services/auth.service';
@@ -56,7 +60,7 @@ import {
 } from './sql-snippet.utils';
 import { TableBatchDialogComponent } from './table-batch-dialog.component';
 
-const SYSTEM_DATABASES = new Set([
+const FALLBACK_SYSTEM_DATABASES = new Set([
   'information_schema',
   'mysql',
   'performance_schema',
@@ -65,7 +69,8 @@ const SYSTEM_DATABASES = new Set([
 
 export interface ExplorerContextMenuState {
   database: string;
-  objectType: 'table' | 'view';
+  schema?: string;
+  objectType: 'table' | 'view' | 'materialized_view';
   tables: string[];
   x: number;
   y: number;
@@ -79,6 +84,7 @@ export interface ExplorerContextMenuState {
     TreeItem,
     TreeItemGroup,
     CdkScrollable,
+    NgTemplateOutlet,
     FormsModule,
     TableBatchDialogComponent,
     LucideChevronDown,
@@ -91,7 +97,9 @@ export interface ExplorerContextMenuState {
     LucideEraser,
     LucideEye,
     LucideFileCode,
+    LucideFolder,
     LucideFolderOpen,
+    LucideLayers,
     LucideRefreshCw,
     LucideSettings2,
     LucideTable,
@@ -146,8 +154,40 @@ export interface ExplorerContextMenuState {
             aria-label="Filter opened databases or objects"
             class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1 text-xs focus:outline-1 focus:outline-[var(--accent)]"
           />
+          @if (isThreeLevelHierarchy()) {
+            <label class="flex cursor-pointer items-center gap-1.5 px-0.5 text-[11px] text-[var(--text-muted)] select-none">
+              <input
+                type="checkbox"
+                name="showSystemSchemas"
+                [ngModel]="showSystemSchemas()"
+                (ngModelChange)="showSystemSchemas.set(!!$event)"
+                class="rounded border-[var(--border-strong)]"
+              />
+              <span>Show system schemas</span>
+            </label>
+          }
         }
       </div>
+
+      @if (actionNotice(); as notice) {
+        <div
+          [class]="
+            notice.kind === 'error'
+              ? 'm-2 flex items-start justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 p-2 text-[11px] text-red-700 dark:text-red-300'
+              : 'm-2 flex items-start justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-[11px] text-emerald-700 dark:text-emerald-300'
+          "
+        >
+          <span class="min-w-0 break-words">{{ notice.message }}</span>
+          <button
+            type="button"
+            (click)="actionNotice.set(null)"
+            aria-label="Dismiss notice"
+            class="shrink-0 opacity-70 hover:opacity-100"
+          >
+            <svg lucideX [size]="12"></svg>
+          </button>
+        </div>
+      }
 
       @if (multiSelection(); as sel) {
         <div
@@ -162,7 +202,7 @@ export interface ExplorerContextMenuState {
               @if (capabilities()?.tableOps?.supportsTruncate !== false) {
                 <button
                   type="button"
-                  (click)="openBatchAction(sel.database, sel.tables, 'truncate')"
+                  (click)="openBatchAction(sel.database, sel.tables, 'truncate', sel.schema)"
                   class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-medium hover:bg-[var(--bg-elevated)]"
                 >
                   Truncate
@@ -170,7 +210,7 @@ export interface ExplorerContextMenuState {
               }
               <button
                 type="button"
-                (click)="openBatchAction(sel.database, sel.tables, 'drop')"
+                (click)="openBatchAction(sel.database, sel.tables, 'drop', sel.schema)"
                 class="rounded border border-red-500/35 bg-[var(--bg-panel)] px-1.5 py-0.5 font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
               >
                 Drop
@@ -178,7 +218,7 @@ export interface ExplorerContextMenuState {
             }
             <button
               type="button"
-              (click)="exportTables(sel.database, sel.tables)"
+              (click)="exportTables(sel.database, sel.tables, sel.schema)"
               class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-medium hover:bg-[var(--bg-elevated)]"
             >
               Export
@@ -272,14 +312,25 @@ export interface ExplorerContextMenuState {
                       Tables
                     </button>
                     @if (!isReadOnly() && !isSystemDb(db.name)) {
-                      <button
-                        type="button"
-                        (click)="openCreateTable($event, db.name)"
-                        title="Create table in this database"
-                        class="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
-                      >
-                        +TBL
-                      </button>
+                      @if (isThreeLevelHierarchy()) {
+                        <button
+                          type="button"
+                          (click)="openCreateSchema($event, db.name)"
+                          title="Create schema in this database"
+                          class="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                        >
+                          +Schema
+                        </button>
+                      } @else {
+                        <button
+                          type="button"
+                          (click)="openCreateTable($event, db.name)"
+                          title="Create table in this database"
+                          class="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                        >
+                          +TBL
+                        </button>
+                      }
                     }
                     <button
                       type="button"
@@ -305,54 +356,106 @@ export interface ExplorerContextMenuState {
                   <ng-template ngTreeItemGroup [ownedBy]="dbItem" #group="ngTreeItemGroup">
                     @if (schemaStore.loadingDb()[db.name]) {
                       <li class="px-2 py-1 text-[11px] text-[var(--text-muted)]">Loading objects...</li>
+                    } @else if (isThreeLevelHierarchy()) {
+                      @if (schemasForDb(db.name).length === 0) {
+                        <li class="px-2 py-1 text-[11px] text-[var(--text-muted)]">No schemas</li>
+                      } @else {
+                        @for (sch of schemasForDb(db.name); track sch.name) {
+                          <li
+                            ngTreeItem
+                            #schItem="ngTreeItem"
+                            [parent]="group"
+                            [value]="db.name + '.' + sch.name"
+                            [label]="sch.name"
+                            [attr.data-tree-schema]="db.name + '.' + sch.name"
+                            [expanded]="isSchemaExpanded(db.name, sch.name)"
+                            (expandedChange)="onSchemaExpanded(db.name, sch.name, $event)"
+                            class="rounded-md"
+                          >
+                            <div class="group flex items-center justify-between rounded px-1.5 py-1 hover:bg-[var(--bg-elevated)]">
+                              <button
+                                type="button"
+                                (click)="toggleSchema(db.name, sch.name)"
+                                class="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium"
+                              >
+                                <span class="inline-flex w-3 shrink-0 items-center justify-center text-[var(--text-muted)]">
+                                  @if (isSchemaExpanded(db.name, sch.name)) {
+                                    <svg lucideChevronDown [size]="12"></svg>
+                                  } @else {
+                                    <svg lucideChevronRight [size]="12"></svg>
+                                  }
+                                </span>
+                                <svg lucideFolder [size]="13" class="shrink-0 text-sky-600 dark:text-sky-400"></svg>
+                                <span class="truncate">{{ sch.name }}</span>
+                                @if (sch.isSystem) {
+                                  <span class="rounded bg-[var(--bg-elevated)] px-1 text-[9px] uppercase text-[var(--text-muted)]">sys</span>
+                                }
+                              </button>
+                              <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
+                                @if (!isReadOnly() && !sch.isSystem && !isSystemDb(db.name)) {
+                                  <button
+                                    type="button"
+                                    (click)="openCreateTable($event, db.name, sch.name)"
+                                    title="Create table in schema"
+                                    class="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                                  >
+                                    +TBL
+                                  </button>
+                                  <button
+                                    type="button"
+                                    (click)="openDropSchema($event, db.name, sch.name)"
+                                    title="Drop schema"
+                                    aria-label="Drop schema"
+                                    class="rounded px-1 py-0.5 text-[10px] font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                                  >
+                                    Drop
+                                  </button>
+                                }
+                                <button
+                                  type="button"
+                                  (click)="openSqlForDb($event, db.name, sch.name)"
+                                  title="New SQL query in this schema"
+                                  class="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                                >
+                                  +SQL
+                                </button>
+                              </div>
+                            </div>
+
+                            <ul role="group" [hidden]="!isSchemaExpanded(db.name, sch.name)" class="ml-3 border-l border-[var(--border-subtle)] pl-1.5">
+                              <ng-template ngTreeItemGroup [ownedBy]="schItem" #schGroup="ngTreeItemGroup">
+                                @if (schemaObjectsFor(db.name, sch.name).length === 0 && schemaProgrammablesFor(db.name, sch.name).length === 0) {
+                                  <li class="px-2 py-1 text-[11px] text-[var(--text-muted)]">No objects</li>
+                                } @else {
+                                  @for (obj of schemaObjectsFor(db.name, sch.name); track obj.type + ':' + obj.name) {
+                                    <ng-container
+                                      *ngTemplateOutlet="objectItemTpl; context: { dbName: db.name, obj: obj, group: schGroup }"
+                                    />
+                                  }
+                                  @for (prog of schemaProgrammablesFor(db.name, sch.name); track prog.kind + ':' + prog.name) {
+                                    <ng-container
+                                      *ngTemplateOutlet="progItemTpl; context: { dbName: db.name, prog: prog, group: schGroup }"
+                                    />
+                                  }
+                                }
+                              </ng-template>
+                            </ul>
+                          </li>
+                        }
+                      }
                     } @else if (objectsForDb(db.name).length === 0 && programmablesForDb(db.name).length === 0) {
                       <li class="px-2 py-1 text-[11px] text-[var(--text-muted)]">No objects</li>
                     } @else {
-                      @for (obj of objectsForDb(db.name); track obj.name) {
-                        <li
-                          ngTreeItem
-                          [parent]="group"
-                          [value]="db.name + '.' + obj.name"
-                          [label]="obj.name"
-                          [attr.data-tree-table]="obj.type === 'table' ? db.name + '.' + obj.name : null"
-                          [class.bg-[var(--accent)]/15]="isTableMultiSelected(db.name, obj.name)"
-                          [class.font-semibold]="isTableMultiSelected(db.name, obj.name)"
-                          (click)="onObjectClick($event, db.name, obj)"
-                          (contextmenu)="onObjectContextMenu($event, db.name, obj)"
-                          class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-[var(--text-primary)] select-none hover:bg-[var(--bg-elevated)] aria-selected:bg-[var(--bg-elevated)] aria-selected:font-semibold"
-                        >
-                          <span class="flex min-w-0 items-center gap-1.5">
-                            @if (obj.type === 'view') {
-                              <svg lucideEye [size]="13" class="shrink-0 text-purple-600 dark:text-purple-400"></svg>
-                            } @else {
-                              <svg lucideTable [size]="13" class="shrink-0 text-emerald-600 dark:text-emerald-400"></svg>
-                            }
-                            <span class="truncate">{{ obj.name }}</span>
-                          </span>
-                          @if (obj.rows !== undefined && obj.type === 'table') {
-                            <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                              {{ obj.rows }}
-                            </span>
-                          }
-                        </li>
+                      @for (obj of objectsForDb(db.name); track obj.type + ':' + obj.name) {
+                        <ng-container
+                          *ngTemplateOutlet="objectItemTpl; context: { dbName: db.name, obj: obj, group: group }"
+                        />
                       }
 
                       @for (prog of programmablesForDb(db.name); track prog.kind + ':' + prog.name) {
-                        <li
-                          ngTreeItem
-                          [parent]="group"
-                          [value]="db.name + '.prog.' + prog.kind + '.' + prog.name"
-                          [label]="prog.name"
-                          (click)="openProgrammable(db.name, prog)"
-                          class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] aria-selected:bg-[var(--bg-elevated)] aria-selected:font-semibold"
-                        >
-                          <span class="flex min-w-0 items-center gap-1.5">
-                            <span class="inline-flex h-4 min-w-5 shrink-0 items-center justify-center rounded bg-amber-500/15 px-1 text-[9px] font-bold uppercase text-amber-700 dark:text-amber-300">
-                              {{ progBadge(prog.kind) }}
-                            </span>
-                            <span class="truncate">{{ prog.name }}</span>
-                          </span>
-                        </li>
+                        <ng-container
+                          *ngTemplateOutlet="progItemTpl; context: { dbName: db.name, prog: prog, group: group }"
+                        />
                       }
                     }
                   </ng-template>
@@ -360,6 +463,60 @@ export interface ExplorerContextMenuState {
               </li>
             }
           </ul>
+
+          <ng-template #objectItemTpl let-dbName="dbName" let-obj="obj" let-group="group">
+            <li
+              ngTreeItem
+              [parent]="group"
+              [value]="objectTreeKey(dbName, obj)"
+              [label]="obj.name"
+              [attr.data-tree-object]="objectTreeKey(dbName, obj)"
+              [attr.data-tree-table]="obj.type === 'table' ? objectTreeKey(dbName, obj) : null"
+              [class.bg-[var(--accent)]/15]="isTableMultiSelected(dbName, obj.name, obj.schema)"
+              [class.font-semibold]="isTableMultiSelected(dbName, obj.name, obj.schema)"
+              (click)="onObjectClick($event, dbName, obj)"
+              (contextmenu)="onObjectContextMenu($event, dbName, obj)"
+              class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-[var(--text-primary)] select-none hover:bg-[var(--bg-elevated)] aria-selected:bg-[var(--bg-elevated)] aria-selected:font-semibold"
+            >
+              <span class="flex min-w-0 items-center gap-1.5">
+                @if (obj.type === 'view') {
+                  <svg lucideEye [size]="13" class="shrink-0 text-purple-600 dark:text-purple-400"></svg>
+                } @else if (obj.type === 'materialized_view') {
+                  <svg lucideLayers [size]="13" class="shrink-0 text-cyan-600 dark:text-cyan-400"></svg>
+                } @else {
+                  <svg lucideTable [size]="13" class="shrink-0 text-emerald-600 dark:text-emerald-400"></svg>
+                }
+                <span class="truncate">{{ obj.name }}</span>
+              </span>
+              @if (obj.type === 'materialized_view') {
+                <span class="shrink-0 rounded bg-cyan-500/15 px-1 text-[9px] font-bold uppercase text-cyan-700 dark:text-cyan-300">
+                  MV
+                </span>
+              } @else if (obj.rows !== undefined && obj.type === 'table') {
+                <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                  {{ obj.rows }}
+                </span>
+              }
+            </li>
+          </ng-template>
+
+          <ng-template #progItemTpl let-dbName="dbName" let-prog="prog" let-group="group">
+            <li
+              ngTreeItem
+              [parent]="group"
+              [value]="dbName + '.' + (prog.schema ? prog.schema + '.' : '') + 'prog.' + prog.kind + '.' + prog.name"
+              [label]="prog.name"
+              (click)="openProgrammable(dbName, prog)"
+              class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] aria-selected:bg-[var(--bg-elevated)] aria-selected:font-semibold"
+            >
+              <span class="flex min-w-0 items-center gap-1.5">
+                <span class="inline-flex h-4 min-w-5 shrink-0 items-center justify-center rounded bg-amber-500/15 px-1 text-[9px] font-bold uppercase text-amber-700 dark:text-amber-300">
+                  {{ progBadge(prog.kind) }}
+                </span>
+                <span class="truncate">{{ prog.name }}</span>
+              </span>
+            </li>
+          </ng-template>
         }
       </div>
     </div>
@@ -378,7 +535,7 @@ export interface ExplorerContextMenuState {
           <button
             type="button"
             role="menuitem"
-            (click)="openFromMenu(menu.database, menu.tables[0], 'data')"
+            (click)="openFromMenu(menu.database, menu.tables[0], 'data', menu.schema)"
             class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
             <svg lucideTable [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -387,21 +544,53 @@ export interface ExplorerContextMenuState {
           <button
             type="button"
             role="menuitem"
-            (click)="openFromMenu(menu.database, menu.tables[0], 'structure')"
+            (click)="openFromMenu(menu.database, menu.tables[0], 'structure', menu.schema)"
             class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
             <svg lucideColumns3 [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
             <span>View Structure</span>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            (click)="openFromMenu(menu.database, menu.tables[0], 'operations')"
-            class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
-          >
-            <svg lucideSettings2 [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
-            <span>Table Operations</span>
-          </button>
+          @if (menu.objectType === 'materialized_view') {
+            <button
+              type="button"
+              role="menuitem"
+              (click)="openMaterializedViewDDL(menu.database, menu.tables[0], menu.schema)"
+              class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+            >
+              <svg lucideFileCode [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span>View Definition</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              [disabled]="isReadOnly() || isSystemDb(menu.database)"
+              (click)="refreshMatView(menu.database, menu.tables[0], menu.schema, false)"
+              class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+            >
+              <svg lucideRefreshCw [size]="13" class="shrink-0 text-cyan-600 dark:text-cyan-400"></svg>
+              <span>Refresh Materialized View</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              [disabled]="isReadOnly() || isSystemDb(menu.database)"
+              (click)="refreshMatView(menu.database, menu.tables[0], menu.schema, true)"
+              class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+            >
+              <svg lucideRefreshCw [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span>Refresh Concurrently</span>
+            </button>
+          } @else {
+            <button
+              type="button"
+              role="menuitem"
+              (click)="openFromMenu(menu.database, menu.tables[0], 'operations', menu.schema)"
+              class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+            >
+              <svg lucideSettings2 [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span>Table Operations</span>
+            </button>
+          }
 
           <div class="my-1 border-t border-[var(--border-subtle)]"></div>
           <div class="px-3 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -410,7 +599,7 @@ export interface ExplorerContextMenuState {
           <button
             type="button"
             role="menuitem"
-            (click)="generateSnippet('select', menu.database, menu.tables[0])"
+            (click)="generateSnippet('select', menu.database, menu.tables[0], menu.schema)"
             class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
             <svg lucideTerminal [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -420,7 +609,7 @@ export interface ExplorerContextMenuState {
             <button
               type="button"
               role="menuitem"
-              (click)="generateSnippet('insert', menu.database, menu.tables[0])"
+              (click)="generateSnippet('insert', menu.database, menu.tables[0], menu.schema)"
               class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
               <svg lucideCode [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -429,7 +618,7 @@ export interface ExplorerContextMenuState {
             <button
               type="button"
               role="menuitem"
-              (click)="generateSnippet('update', menu.database, menu.tables[0])"
+              (click)="generateSnippet('update', menu.database, menu.tables[0], menu.schema)"
               class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
               <svg lucideCode [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -438,7 +627,7 @@ export interface ExplorerContextMenuState {
             <button
               type="button"
               role="menuitem"
-              (click)="generateSnippet('delete', menu.database, menu.tables[0])"
+              (click)="generateSnippet('delete', menu.database, menu.tables[0], menu.schema)"
               class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
               <svg lucideCode [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -448,7 +637,7 @@ export interface ExplorerContextMenuState {
           <button
             type="button"
             role="menuitem"
-            (click)="generateSnippet('count', menu.database, menu.tables[0])"
+            (click)="generateSnippet('count', menu.database, menu.tables[0], menu.schema)"
             class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
             <svg lucideTerminal [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -458,11 +647,11 @@ export interface ExplorerContextMenuState {
             <button
               type="button"
               role="menuitem"
-              (click)="generateSnippet('ddl', menu.database, menu.tables[0])"
+              (click)="generateSnippet('ddl', menu.database, menu.tables[0], menu.schema)"
               class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
               <svg lucideFileCode [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
-              <span class="font-mono text-[11px]">SHOW CREATE TABLE</span>
+              <span class="font-mono text-[11px]">{{ capabilities()?.ddlViewLabel || 'SHOW CREATE TABLE' }}</span>
             </button>
           }
 
@@ -470,7 +659,7 @@ export interface ExplorerContextMenuState {
           <button
             type="button"
             role="menuitem"
-            (click)="copyIdentifier(menu.database, menu.tables[0], false)"
+            (click)="copyIdentifier(menu.database, menu.tables[0], false, menu.schema)"
             class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
             <svg lucideCopy [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -479,7 +668,7 @@ export interface ExplorerContextMenuState {
           <button
             type="button"
             role="menuitem"
-            (click)="copyIdentifier(menu.database, menu.tables[0], true)"
+            (click)="copyIdentifier(menu.database, menu.tables[0], true, menu.schema)"
             class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
             <svg lucideCopy [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -496,7 +685,7 @@ export interface ExplorerContextMenuState {
           <button
             type="button"
             role="menuitem"
-            (click)="exportFromMenu(menu.database, menu.tables)"
+            (click)="exportFromMenu(menu.database, menu.tables, menu.schema)"
             class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
             <svg lucideDownload [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -513,7 +702,7 @@ export interface ExplorerContextMenuState {
                 type="button"
                 role="menuitem"
                 [disabled]="!act.readOnly && (isReadOnly() || isSystemDb(menu.database))"
-                (click)="runBatchFromMenu(menu.database, menu.tables, act.id)"
+                (click)="runBatchFromMenu(menu.database, menu.tables, act.id, menu.schema)"
                 class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
               >
                 <svg lucideWrench [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
@@ -528,7 +717,7 @@ export interface ExplorerContextMenuState {
               type="button"
               role="menuitem"
               [disabled]="isReadOnly() || isSystemDb(menu.database)"
-              (click)="runBatchFromMenu(menu.database, menu.tables, 'truncate')"
+              (click)="runBatchFromMenu(menu.database, menu.tables, 'truncate', menu.schema)"
               class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-amber-700 hover:bg-amber-500/10 disabled:text-[var(--text-primary)] disabled:opacity-40 dark:text-amber-300"
             >
               <svg lucideEraser [size]="13" class="shrink-0"></svg>
@@ -539,7 +728,7 @@ export interface ExplorerContextMenuState {
             type="button"
             role="menuitem"
             [disabled]="isReadOnly() || isSystemDb(menu.database)"
-            (click)="runBatchFromMenu(menu.database, menu.tables, 'drop')"
+            (click)="runBatchFromMenu(menu.database, menu.tables, 'drop', menu.schema)"
             class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-600 hover:bg-red-500/10 disabled:text-[var(--text-primary)] disabled:opacity-40 dark:text-red-400"
           >
             <svg lucideTrash2 [size]="13" class="shrink-0"></svg>
@@ -550,6 +739,152 @@ export interface ExplorerContextMenuState {
     }
 
     <app-table-batch-dialog #batchDialog />
+
+    <dialog
+      #createSchemaDialog
+      class="m-auto w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/50"
+    >
+      <form (ngSubmit)="confirmCreateSchema()" class="space-y-4 p-5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold">
+            Create Schema in <span class="font-mono text-[var(--accent)]">{{ createSchemaDb() }}</span>
+          </h3>
+          <button
+            type="button"
+            (click)="closeCreateSchemaDialog()"
+            aria-label="Close create schema dialog"
+            class="text-sm text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            ✕
+          </button>
+        </div>
+
+        <label class="block space-y-1 text-xs">
+          <span class="font-medium text-[var(--text-muted)]">Schema Name</span>
+          <input
+            [(ngModel)]="newSchemaName"
+            name="newSchemaName"
+            required
+            placeholder="analytics"
+            class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono text-xs"
+          />
+        </label>
+
+        <label class="block space-y-1 text-xs">
+          <span class="font-medium text-[var(--text-muted)]">Owner (optional)</span>
+          <input
+            [(ngModel)]="newSchemaOwner"
+            name="newSchemaOwner"
+            placeholder="Leave empty for current role"
+            class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono text-xs"
+          />
+        </label>
+
+        @if (schemaDialogError()) {
+          <div class="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-700 dark:text-red-300">
+            {{ schemaDialogError() }}
+          </div>
+        }
+
+        @if (schemaDialogPreviewSql()) {
+          <div class="space-y-1">
+            <div class="text-[11px] font-medium text-[var(--text-muted)]">SQL Preview</div>
+            <pre class="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 font-mono text-[11px]">{{ schemaDialogPreviewSql() }}</pre>
+          </div>
+        }
+
+        <div class="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            (click)="previewCreateSchema()"
+            [disabled]="schemaDialogBusy() || !newSchemaName.trim()"
+            class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium hover:opacity-85 disabled:opacity-50"
+          >
+            Preview SQL
+          </button>
+          <button
+            type="button"
+            (click)="closeCreateSchemaDialog()"
+            class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            [disabled]="schemaDialogBusy() || !newSchemaName.trim()"
+            class="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+          >
+            {{ schemaDialogBusy() ? 'Creating...' : 'Create Schema' }}
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog
+      #dropSchemaDialog
+      class="m-auto w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/50"
+    >
+      <div class="space-y-4 p-5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-red-600 dark:text-red-400">Drop Schema</h3>
+          <button
+            type="button"
+            (click)="closeDropSchemaDialog()"
+            aria-label="Close drop schema dialog"
+            class="text-sm text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            ✕
+          </button>
+        </div>
+
+        <p class="text-xs leading-relaxed text-[var(--text-muted)]">
+          Drop schema
+          <strong class="font-mono text-[var(--text-primary)]">{{ dropSchemaTarget()?.database }}.{{ dropSchemaTarget()?.schema }}</strong>?
+        </p>
+
+        <label class="flex cursor-pointer items-center gap-2 text-xs select-none">
+          <input
+            type="checkbox"
+            name="dropSchemaCascade"
+            [ngModel]="dropSchemaCascade()"
+            (ngModelChange)="onDropSchemaCascadeChange(!!$event)"
+            class="rounded border-[var(--border-strong)]"
+          />
+          <span>Drop contained objects (<span class="font-mono">CASCADE</span>)</span>
+        </label>
+
+        @if (schemaDialogError()) {
+          <div class="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-700 dark:text-red-300">
+            {{ schemaDialogError() }}
+          </div>
+        }
+
+        @if (schemaDialogPreviewSql()) {
+          <div class="space-y-1">
+            <div class="text-[11px] font-medium text-[var(--text-muted)]">SQL Preview</div>
+            <pre class="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 font-mono text-[11px]">{{ schemaDialogPreviewSql() }}</pre>
+          </div>
+        }
+
+        <div class="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            (click)="closeDropSchemaDialog()"
+            class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            (click)="confirmDropSchema()"
+            [disabled]="schemaDialogBusy()"
+            class="rounded-md bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+          >
+            {{ schemaDialogBusy() ? 'Dropping...' : 'Drop Schema' }}
+          </button>
+        </div>
+      </div>
+    </dialog>
   `,
 })
 export class SchemaExplorerComponent {
@@ -561,16 +896,40 @@ export class SchemaExplorerComponent {
   private readonly hostEl = inject(ElementRef<HTMLElement>);
 
   private readonly batchDialogRef = viewChild<TableBatchDialogComponent>('batchDialog');
+  private readonly createSchemaDialogRef = viewChild<ElementRef<HTMLDialogElement>>('createSchemaDialog');
+  private readonly dropSchemaDialogRef = viewChild<ElementRef<HTMLDialogElement>>('dropSchemaDialog');
 
   readonly filterText = signal('');
+  readonly showSystemSchemas = signal(false);
   readonly expandedDbs = signal<Record<string, boolean>>({});
+  readonly expandedSchemas = signal<Record<string, boolean>>({});
   readonly selectedValues = signal<string[]>([]);
-  readonly selectedTableKeys = signal<{ database: string; tables: string[] } | null>(null);
-  private lastAnchorTable: { database: string; table: string } | null = null;
+  readonly selectedTableKeys = signal<{ database: string; schema?: string; tables: string[] } | null>(null);
+  private lastAnchorTable: { database: string; schema?: string; table: string } | null = null;
   readonly contextMenu = signal<ExplorerContextMenuState | null>(null);
+  readonly actionNotice = signal<{ kind: 'success' | 'error'; message: string } | null>(null);
+
+  readonly createSchemaDb = signal('');
+  newSchemaName = '';
+  newSchemaOwner = '';
+  readonly dropSchemaTarget = signal<{ database: string; schema: string } | null>(null);
+  readonly dropSchemaCascade = signal(false);
+  readonly schemaDialogPreviewSql = signal('');
+  readonly schemaDialogError = signal('');
+  readonly schemaDialogBusy = signal(false);
 
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
   readonly capabilities = computed(() => this.auth.session()?.capabilities);
+  readonly isThreeLevelHierarchy = computed(
+    () => this.capabilities()?.hierarchy === 'db-schema-table'
+  );
+  readonly systemDatabaseSet = computed(() => {
+    const list = this.capabilities()?.systemDatabases;
+    if (list && list.length > 0) {
+      return new Set(list.map((s) => s.toLowerCase()));
+    }
+    return FALLBACK_SYSTEM_DATABASES;
+  });
   readonly maintenanceActions = computed(
     () => this.capabilities()?.maintenanceActions ?? []
   );
@@ -596,8 +955,17 @@ export class SchemaExplorerComponent {
     }
     const objectsMap = this.schemaStore.objectsByDb();
     const progsMap = this.schemaStore.programmablesByDb();
+    const includeSysSchemas = this.showSystemSchemas();
     return dbs.filter((db) => {
       if (db.name.toLowerCase().includes(q)) {
+        return true;
+      }
+      const schemas = objectsMap[db.name]?.schemas ?? [];
+      if (
+        schemas.some(
+          (s) => (includeSysSchemas || !s.isSystem) && s.name.toLowerCase().includes(q)
+        )
+      ) {
         return true;
       }
       const objs = objectsMap[db.name]?.objects ?? [];
@@ -640,6 +1008,31 @@ export class SchemaExplorerComponent {
     effect(() => {
       const objsByDb = this.schemaStore.objectsByDb();
       untracked(() => {
+        this.expandedSchemas.update((curr) => {
+          let changed = false;
+          const next = { ...curr };
+          for (const [dbName, entry] of Object.entries(objsByDb)) {
+            const schemas = entry.schemas ?? [];
+            if (schemas.length === 0) {
+              continue;
+            }
+            const hasAnyExpanded = schemas.some(
+              (s) => next[this.schemaExpandKey(dbName, s.name)] !== undefined
+            );
+            if (!hasAnyExpanded) {
+              const preferred =
+                schemas.find((s) => s.name === 'public') ??
+                schemas.find((s) => !s.isSystem) ??
+                schemas[0];
+              if (preferred) {
+                next[this.schemaExpandKey(dbName, preferred.name)] = true;
+                changed = true;
+              }
+            }
+          }
+          return changed ? next : curr;
+        });
+
         const sel = this.selectedTableKeys();
         if (!sel) {
           return;
@@ -649,12 +1042,16 @@ export class SchemaExplorerComponent {
           return;
         }
         const validTables = new Set(
-          entry.objects.filter((o) => o.type === 'table').map((o) => o.name)
+          entry.objects
+            .filter((o) => o.type === 'table' && (o.schema ?? '') === (sel.schema ?? ''))
+            .map((o) => o.name)
         );
         const filtered = sel.tables.filter((t) => validTables.has(t));
         if (filtered.length !== sel.tables.length) {
           this.selectedTableKeys.set(
-            filtered.length > 0 ? { database: sel.database, tables: filtered } : null
+            filtered.length > 0
+              ? { database: sel.database, schema: sel.schema, tables: filtered }
+              : null
           );
         }
       });
@@ -691,7 +1088,88 @@ export class SchemaExplorerComponent {
   }
 
   isSystemDb(name: string): boolean {
-    return SYSTEM_DATABASES.has(name.toLowerCase());
+    return this.systemDatabaseSet().has(name.toLowerCase());
+  }
+
+  objectTreeKey(dbName: string, obj: ObjectSummary): string {
+    return obj.schema ? `${dbName}.${obj.schema}.${obj.name}` : `${dbName}.${obj.name}`;
+  }
+
+  schemaExpandKey(dbName: string, schemaName: string): string {
+    return `${dbName}\u0000${schemaName}`;
+  }
+
+  isSchemaExpanded(dbName: string, schemaName: string): boolean {
+    if (this.filterText().trim()) {
+      return true;
+    }
+    return !!this.expandedSchemas()[this.schemaExpandKey(dbName, schemaName)];
+  }
+
+  toggleSchema(dbName: string, schemaName: string): void {
+    const key = this.schemaExpandKey(dbName, schemaName);
+    this.expandedSchemas.update((m) => ({ ...m, [key]: !this.isSchemaExpanded(dbName, schemaName) }));
+  }
+
+  onSchemaExpanded(dbName: string, schemaName: string, expanded: boolean): void {
+    const key = this.schemaExpandKey(dbName, schemaName);
+    this.expandedSchemas.update((m) => ({ ...m, [key]: expanded }));
+  }
+
+  schemasForDb(dbName: string): SchemaInfo[] {
+    const entry = this.schemaStore.objectsByDb()[dbName];
+    let schemas: SchemaInfo[] = entry?.schemas ? [...entry.schemas] : [];
+    if (schemas.length === 0) {
+      const seen = new Set<string>();
+      for (const obj of entry?.objects ?? []) {
+        const s = obj.schema || 'public';
+        if (!seen.has(s)) {
+          seen.add(s);
+          schemas.push({ name: s });
+        }
+      }
+    }
+
+    if (!this.showSystemSchemas()) {
+      schemas = schemas.filter((s) => !s.isSystem);
+    }
+
+    const q = this.filterText().trim().toLowerCase();
+    if (!q || dbName.toLowerCase().includes(q)) {
+      return schemas;
+    }
+    return schemas.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        this.schemaObjectsFor(dbName, s.name).length > 0 ||
+        this.schemaProgrammablesFor(dbName, s.name).length > 0
+    );
+  }
+
+  schemaObjectsFor(dbName: string, schemaName: string): ObjectSummary[] {
+    const objs = (this.schemaStore.objectsByDb()[dbName]?.objects ?? []).filter(
+      (o) => (o.schema || 'public') === schemaName
+    );
+    const q = this.filterText().trim().toLowerCase();
+    if (!q || dbName.toLowerCase().includes(q) || schemaName.toLowerCase().includes(q)) {
+      return objs;
+    }
+    return objs.filter((o) => o.name.toLowerCase().includes(q));
+  }
+
+  schemaProgrammablesFor(dbName: string, schemaName: string): ProgrammableSummary[] {
+    const p = this.schemaStore.programmablesByDb()[dbName];
+    if (!p) {
+      return [];
+    }
+    const all = [...p.triggers, ...p.routines, ...p.events].filter(
+      (item) => (item.schema || 'public') === schemaName
+    );
+    const q = this.filterText().trim().toLowerCase();
+    if (!q || dbName.toLowerCase().includes(q) || schemaName.toLowerCase().includes(q)) {
+      return all;
+    }
+    return all.filter((item) => item.name.toLowerCase().includes(q));
   }
 
   isExpanded(dbName: string): boolean {
@@ -749,9 +1227,14 @@ export class SchemaExplorerComponent {
     }
   }
 
-  isTableMultiSelected(dbName: string, tableName: string): boolean {
+  isTableMultiSelected(dbName: string, tableName: string, schema?: string): boolean {
     const sel = this.selectedTableKeys();
-    return !!sel && sel.database === dbName && sel.tables.includes(tableName);
+    return (
+      !!sel &&
+      sel.database === dbName &&
+      (sel.schema ?? '') === (schema ?? '') &&
+      sel.tables.includes(tableName)
+    );
   }
 
   clearMultiSelection(): void {
@@ -766,28 +1249,39 @@ export class SchemaExplorerComponent {
       return;
     }
 
+    const objSchema = obj.schema;
     if (event.metaKey || event.ctrlKey) {
       event.preventDefault();
       event.stopPropagation();
       this.selectedTableKeys.update((curr) => {
-        if (!curr || curr.database !== dbName) {
-          return { database: dbName, tables: [obj.name] };
+        if (!curr || curr.database !== dbName || (curr.schema ?? '') !== (objSchema ?? '')) {
+          return { database: dbName, schema: objSchema, tables: [obj.name] };
         }
         const exists = curr.tables.includes(obj.name);
         const nextTables = exists
           ? curr.tables.filter((t) => t !== obj.name)
           : [...curr.tables, obj.name];
-        return nextTables.length > 0 ? { database: dbName, tables: nextTables } : null;
+        return nextTables.length > 0
+          ? { database: dbName, schema: objSchema, tables: nextTables }
+          : null;
       });
-      this.lastAnchorTable = { database: dbName, table: obj.name };
+      this.lastAnchorTable = { database: dbName, schema: objSchema, table: obj.name };
       this.schemaStore.setActiveDatabase(dbName);
       return;
     }
 
-    if (event.shiftKey && this.lastAnchorTable?.database === dbName) {
+    if (
+      event.shiftKey &&
+      this.lastAnchorTable?.database === dbName &&
+      (this.lastAnchorTable.schema ?? '') === (objSchema ?? '')
+    ) {
       event.preventDefault();
       event.stopPropagation();
-      const visibleTables = this.objectsForDb(dbName)
+      const sourceObjs =
+        this.isThreeLevelHierarchy() && objSchema
+          ? this.schemaObjectsFor(dbName, objSchema)
+          : this.objectsForDb(dbName);
+      const visibleTables = sourceObjs
         .filter((o) => o.type === 'table')
         .map((o) => o.name);
       const startIdx = visibleTables.indexOf(this.lastAnchorTable.table);
@@ -797,6 +1291,7 @@ export class SchemaExplorerComponent {
         const hi = Math.max(startIdx, endIdx);
         this.selectedTableKeys.set({
           database: dbName,
+          schema: objSchema,
           tables: visibleTables.slice(lo, hi + 1),
         });
         this.schemaStore.setActiveDatabase(dbName);
@@ -804,8 +1299,8 @@ export class SchemaExplorerComponent {
       }
     }
 
-    this.selectedTableKeys.set({ database: dbName, tables: [obj.name] });
-    this.lastAnchorTable = { database: dbName, table: obj.name };
+    this.selectedTableKeys.set({ database: dbName, schema: objSchema, tables: [obj.name] });
+    this.lastAnchorTable = { database: dbName, schema: objSchema, table: obj.name };
     this.openObject(dbName, obj);
   }
 
@@ -817,11 +1312,17 @@ export class SchemaExplorerComponent {
     let tables = [obj.name];
     if (obj.type === 'table') {
       const sel = this.selectedTableKeys();
-      if (sel && sel.database === dbName && sel.tables.includes(obj.name) && sel.tables.length > 1) {
+      if (
+        sel &&
+        sel.database === dbName &&
+        (sel.schema ?? '') === (obj.schema ?? '') &&
+        sel.tables.includes(obj.name) &&
+        sel.tables.length > 1
+      ) {
         tables = [...sel.tables];
       } else {
-        this.selectedTableKeys.set({ database: dbName, tables: [obj.name] });
-        this.lastAnchorTable = { database: dbName, table: obj.name };
+        this.selectedTableKeys.set({ database: dbName, schema: obj.schema, tables: [obj.name] });
+        this.lastAnchorTable = { database: dbName, schema: obj.schema, table: obj.name };
       }
     } else {
       this.clearMultiSelection();
@@ -832,9 +1333,17 @@ export class SchemaExplorerComponent {
     const x = Math.max(8, Math.min(event.clientX, maxX));
     const y = Math.max(8, Math.min(event.clientY, maxY));
 
+    const objectType =
+      obj.type === 'materialized_view'
+        ? 'materialized_view'
+        : obj.type === 'view'
+          ? 'view'
+          : 'table';
+
     this.contextMenu.set({
       database: dbName,
-      objectType: obj.type === 'view' ? 'view' : 'table',
+      schema: obj.schema,
+      objectType,
       tables,
       x,
       y,
@@ -844,44 +1353,82 @@ export class SchemaExplorerComponent {
   openFromMenu(
     dbName: string,
     table: string,
-    subView: 'data' | 'structure' | 'operations'
+    subView: 'data' | 'structure' | 'operations',
+    schema?: string
   ): void {
     this.contextMenu.set(null);
     this.schemaStore.setActiveDatabase(dbName);
-    this.workspace.openTableTab(dbName, table, subView);
+    this.workspace.openTableTab(dbName, table, subView, schema);
+  }
+
+  openMaterializedViewDDL(dbName: string, name: string, schema?: string): void {
+    this.contextMenu.set(null);
+    this.schemaStore.setActiveDatabase(dbName);
+    this.workspace.openProgrammableTab(dbName, 'materialized_view', name, schema);
+  }
+
+  async refreshMatView(
+    dbName: string,
+    name: string,
+    schema: string | undefined,
+    concurrently: boolean
+  ): Promise<void> {
+    this.contextMenu.set(null);
+    this.actionNotice.set(null);
+    try {
+      const res = await this.api.refreshMaterializedView(dbName, name, { schema, concurrently });
+      await this.schemaStore.refreshDatabase(dbName);
+      this.actionNotice.set({
+        kind: 'success',
+        message: res.sql || `Refreshed materialized view "${name}"`,
+      });
+    } catch (err: unknown) {
+      const msg = (err as { error?: { error?: string }; message?: string })?.error?.error
+        ?? (err as { message?: string })?.message
+        ?? 'Refresh materialized view failed';
+      this.actionNotice.set({ kind: 'error', message: msg });
+    }
   }
 
   async generateSnippet(
     kind: 'select' | 'insert' | 'update' | 'delete' | 'count' | 'ddl',
     dbName: string,
-    table: string
+    table: string,
+    schema?: string
   ): Promise<void> {
     this.contextMenu.set(null);
     this.schemaStore.setActiveDatabase(dbName);
     const caps = this.capabilities();
 
     if (kind === 'count') {
-      this.workspace.addSqlTab(dbName, buildCountSnippet(dbName, table, caps));
+      this.workspace.addSqlTab(dbName, buildCountSnippet(dbName, table, caps, schema), schema);
       return;
     }
 
     if (kind === 'ddl') {
       try {
-        const ddl = await this.api.showCreateTable(dbName, table);
-        this.workspace.addSqlTab(dbName, `${ddl};\n`);
+        const ddl = schema
+          ? await this.api.showCreateTable(dbName, table, schema)
+          : await this.api.showCreateTable(dbName, table);
+        this.workspace.addSqlTab(dbName, `${ddl};\n`, schema);
       } catch {
         this.workspace.addSqlTab(
           dbName,
-          `SHOW CREATE TABLE ${qualifyTableName(dbName, table, caps)};\n`
+          `SHOW CREATE TABLE ${qualifyTableName(dbName, table, caps, schema)};\n`,
+          schema
         );
       }
       return;
     }
 
+    const colKey = schema ? `${schema}.${table}` : table;
     let schemaOrCols: TableSchema | string[] | undefined =
+      this.schemaStore.objectsByDb()[dbName]?.columns[colKey] ??
       this.schemaStore.objectsByDb()[dbName]?.columns[table];
     try {
-      schemaOrCols = await this.api.getTableSchema(dbName, table);
+      schemaOrCols = schema
+        ? await this.api.getTableSchema(dbName, table, schema)
+        : await this.api.getTableSchema(dbName, table);
     } catch {
       // Fall back cleanly to cached column names when offline or limited permissions.
     }
@@ -889,53 +1436,53 @@ export class SchemaExplorerComponent {
     let sql: string;
     switch (kind) {
       case 'select':
-        sql = buildSelectSnippet(dbName, table, schemaOrCols, caps);
+        sql = buildSelectSnippet(dbName, table, schemaOrCols, caps, schema);
         break;
       case 'insert':
-        sql = buildInsertSnippet(dbName, table, schemaOrCols, caps);
+        sql = buildInsertSnippet(dbName, table, schemaOrCols, caps, schema);
         break;
       case 'update':
-        sql = buildUpdateSnippet(dbName, table, schemaOrCols, caps);
+        sql = buildUpdateSnippet(dbName, table, schemaOrCols, caps, schema);
         break;
       case 'delete':
-        sql = buildDeleteSnippet(dbName, table, schemaOrCols, caps);
+        sql = buildDeleteSnippet(dbName, table, schemaOrCols, caps, schema);
         break;
     }
-    this.workspace.addSqlTab(dbName, sql);
+    this.workspace.addSqlTab(dbName, sql, schema);
   }
 
-  copyIdentifier(dbName: string, table: string, qualified: boolean): void {
+  copyIdentifier(dbName: string, table: string, qualified: boolean, schema?: string): void {
     this.contextMenu.set(null);
     const caps = this.capabilities();
     const text = qualified
-      ? qualifyTableName(dbName, table, caps)
+      ? qualifyTableName(dbName, table, caps, schema)
       : quoteIdent(table, caps?.identifierQuote || '`');
     this.clipboard.copy(text);
   }
 
-  exportTables(dbName: string, tables: string[]): void {
+  exportTables(dbName: string, tables: string[], schema?: string): void {
     this.schemaStore.setActiveDatabase(dbName);
     void this.schemaStore.loadObjects(dbName);
-    this.workspace.openTransferTab(dbName, tables[0], tables);
+    this.workspace.openTransferTab(dbName, tables[0], tables, schema);
   }
 
-  exportFromMenu(dbName: string, tables: string[]): void {
+  exportFromMenu(dbName: string, tables: string[], schema?: string): void {
     this.contextMenu.set(null);
-    this.exportTables(dbName, tables);
+    this.exportTables(dbName, tables, schema);
   }
 
-  openBatchAction(dbName: string, tables: string[], action: string): void {
-    this.batchDialogRef()?.open(dbName, tables, action);
+  openBatchAction(dbName: string, tables: string[], action: string, schema?: string): void {
+    this.batchDialogRef()?.open(dbName, tables, action, schema);
   }
 
-  runBatchFromMenu(dbName: string, tables: string[], action: string): void {
+  runBatchFromMenu(dbName: string, tables: string[], action: string, schema?: string): void {
     this.contextMenu.set(null);
-    this.openBatchAction(dbName, tables, action);
+    this.openBatchAction(dbName, tables, action, schema);
   }
 
   openObject(dbName: string, obj: ObjectSummary): void {
     this.schemaStore.setActiveDatabase(dbName);
-    this.workspace.openTableTab(dbName, obj.name);
+    this.workspace.openTableTab(dbName, obj.name, 'data', obj.schema);
   }
 
   openProgrammable(dbName: string, prog: ProgrammableSummary): void {
@@ -943,7 +1490,8 @@ export class SchemaExplorerComponent {
     this.workspace.openProgrammableTab(
       dbName,
       prog.kind as ProgrammableKind,
-      prog.name
+      prog.name,
+      prog.schema
     );
   }
 
@@ -954,18 +1502,152 @@ export class SchemaExplorerComponent {
     this.workspace.openDatabaseTab(dbName);
   }
 
-  openCreateTable(event: MouseEvent, dbName: string): void {
+  openCreateTable(event: MouseEvent, dbName: string, schema?: string): void {
     event.stopPropagation();
     this.schemaStore.setActiveDatabase(dbName);
     void this.schemaStore.loadObjects(dbName);
-    this.workspace.openCreateTableTab(dbName);
+    this.workspace.openCreateTableTab(dbName, schema);
   }
 
-  openSqlForDb(event: MouseEvent, dbName: string): void {
+  openSqlForDb(event: MouseEvent, dbName: string, schema?: string): void {
     event.stopPropagation();
     this.schemaStore.setActiveDatabase(dbName);
     void this.schemaStore.loadObjects(dbName);
-    this.workspace.addSqlTab(dbName);
+    this.workspace.addSqlTab(dbName, undefined, schema);
+  }
+
+  openCreateSchema(event: MouseEvent, dbName: string): void {
+    event.stopPropagation();
+    this.createSchemaDb.set(dbName);
+    this.newSchemaName = '';
+    this.newSchemaOwner = '';
+    this.schemaDialogError.set('');
+    this.schemaDialogPreviewSql.set('');
+    this.createSchemaDialogRef()?.nativeElement.showModal?.();
+  }
+
+  closeCreateSchemaDialog(): void {
+    this.createSchemaDialogRef()?.nativeElement.close?.();
+  }
+
+  async previewCreateSchema(): Promise<void> {
+    const dbName = this.createSchemaDb();
+    const name = this.newSchemaName.trim();
+    if (!dbName || !name) return;
+    this.schemaDialogBusy.set(true);
+    this.schemaDialogError.set('');
+    try {
+      const res = await this.api.createSchema(dbName, {
+        database: dbName,
+        name,
+        owner: this.newSchemaOwner.trim() || undefined,
+        preview: true,
+      });
+      this.schemaDialogPreviewSql.set(res.sql);
+    } catch (err: unknown) {
+      this.schemaDialogError.set(
+        (err as { error?: { error?: string }; message?: string })?.error?.error ??
+          (err as { message?: string })?.message ??
+          'Preview failed'
+      );
+    } finally {
+      this.schemaDialogBusy.set(false);
+    }
+  }
+
+  async confirmCreateSchema(): Promise<void> {
+    const dbName = this.createSchemaDb();
+    const name = this.newSchemaName.trim();
+    if (!dbName || !name) return;
+    this.schemaDialogBusy.set(true);
+    this.schemaDialogError.set('');
+    try {
+      await this.api.createSchema(dbName, {
+        database: dbName,
+        name,
+        owner: this.newSchemaOwner.trim() || undefined,
+      });
+      this.closeCreateSchemaDialog();
+      this.expandedSchemas.update((m) => ({
+        ...m,
+        [this.schemaExpandKey(dbName, name)]: true,
+      }));
+      await this.schemaStore.refreshDatabase(dbName);
+    } catch (err: unknown) {
+      this.schemaDialogError.set(
+        (err as { error?: { error?: string }; message?: string })?.error?.error ??
+          (err as { message?: string })?.message ??
+          'Failed to create schema'
+      );
+    } finally {
+      this.schemaDialogBusy.set(false);
+    }
+  }
+
+  openDropSchema(event: MouseEvent, dbName: string, schemaName: string): void {
+    event.stopPropagation();
+    this.dropSchemaTarget.set({ database: dbName, schema: schemaName });
+    this.dropSchemaCascade.set(false);
+    this.schemaDialogError.set('');
+    this.schemaDialogPreviewSql.set('');
+    this.dropSchemaDialogRef()?.nativeElement.showModal?.();
+    void this.previewDropSchema();
+  }
+
+  closeDropSchemaDialog(): void {
+    this.dropSchemaDialogRef()?.nativeElement.close?.();
+  }
+
+  onDropSchemaCascadeChange(cascade: boolean): void {
+    this.dropSchemaCascade.set(cascade);
+    void this.previewDropSchema();
+  }
+
+  private async previewDropSchema(): Promise<void> {
+    const target = this.dropSchemaTarget();
+    if (!target) return;
+    this.schemaDialogError.set('');
+    try {
+      const res = await this.api.dropSchema(
+        target.database,
+        target.schema,
+        this.dropSchemaCascade(),
+        true
+      );
+      this.schemaDialogPreviewSql.set(res.sql);
+    } catch (err: unknown) {
+      this.schemaDialogError.set(
+        (err as { error?: { error?: string }; message?: string })?.error?.error ??
+          (err as { message?: string })?.message ??
+          'Preview failed'
+      );
+    }
+  }
+
+  async confirmDropSchema(): Promise<void> {
+    const target = this.dropSchemaTarget();
+    if (!target) return;
+    this.schemaDialogBusy.set(true);
+    this.schemaDialogError.set('');
+    try {
+      await this.api.dropSchema(
+        target.database,
+        target.schema,
+        this.dropSchemaCascade(),
+        false
+      );
+      this.workspace.closeTabsForSchema(target.database, target.schema);
+      this.closeDropSchemaDialog();
+      await this.schemaStore.refreshDatabase(target.database);
+    } catch (err: unknown) {
+      this.schemaDialogError.set(
+        (err as { error?: { error?: string }; message?: string })?.error?.error ??
+          (err as { message?: string })?.message ??
+          'Failed to drop schema'
+      );
+    } finally {
+      this.schemaDialogBusy.set(false);
+    }
   }
 
   closeOpenedDb(event: MouseEvent, dbName: string): void {

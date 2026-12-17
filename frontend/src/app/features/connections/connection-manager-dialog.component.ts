@@ -21,13 +21,13 @@ import {
   LucidePlus,
   LucideSave,
   LucideSearch,
-  LucideServer,
   LucideTrash2,
   LucideX,
   LucideZap,
 } from '@lucide/angular';
 import { ServerPreset } from '../../core/models/config.model';
-import { LoginRequest } from '../../core/models/session.model';
+import { LoginRequest, defaultPortForEngine } from '../../core/models/session.model';
+import { DbEngineIconComponent } from '../../shared/db-engine-icon.component';
 import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
 import {
@@ -58,8 +58,8 @@ import {
     LucidePlug,
     LucideSave,
     LucideZap,
-    LucideServer,
     LucideLock,
+    DbEngineIconComponent,
   ],
   template: `
     <dialog
@@ -167,6 +167,7 @@ import {
                           <span
                             [class]="'h-2 w-2 shrink-0 rounded-full ' + colorClass(conn.color)"
                           ></span>
+                          <app-db-engine-icon [engine]="conn.engine" [size]="15" class="shrink-0" />
                           <div class="min-w-0">
                             <div class="flex items-center gap-1">
                               <span class="truncate font-semibold">{{ conn.name }}</span>
@@ -182,7 +183,7 @@ import {
                               }
                             </div>
                             <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                              {{ conn.username }}&#64;{{ conn.transport === 'socket' ? conn.socket : (conn.host + ':' + (conn.port || 3306)) }}
+                              {{ conn.username }}&#64;{{ conn.transport === 'socket' ? conn.socket : (conn.host + ':' + (conn.port || defaultPort(conn.engine))) }}
                             </div>
                           </div>
                         </div>
@@ -237,11 +238,11 @@ import {
                         class="flex w-full items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)]/70 px-2 py-1.5 text-left hover:bg-[var(--bg-panel)]"
                       >
                         <div class="flex min-w-0 items-center gap-1.5">
-                          <svg lucideServer [size]="12" class="shrink-0 text-[var(--text-muted)]"></svg>
+                          <app-db-engine-icon [engine]="srv.engine" [size]="15" class="shrink-0" />
                           <div class="min-w-0">
                             <div class="truncate font-semibold">{{ srv.name }}</div>
                             <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                              {{ srv.socket ? srv.socket : (srv.host + ':' + (srv.port || 3306)) }}
+                              {{ srv.socket ? srv.socket : (srv.host + ':' + (srv.port || defaultPort(srv.engine))) }}
                             </div>
                           </div>
                         </div>
@@ -311,12 +312,13 @@ import {
                     <div class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-3 py-2 text-xs">
                       <div class="flex items-center justify-between gap-2">
                         <span class="font-semibold">{{ preset.name }}</span>
-                        <span class="rounded bg-blue-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-blue-700 dark:text-sky-300">
-                          {{ preset.engine }}
+                        <span class="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-blue-700 dark:text-sky-300">
+                          <app-db-engine-icon [engine]="preset.engine" [size]="13" />
+                          <span>{{ preset.engine }}</span>
                         </span>
                       </div>
                       <div class="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                        {{ preset.socket ? preset.socket : (preset.host + ':' + (preset.port || 3306)) }}
+                        {{ preset.socket ? preset.socket : (preset.host + ':' + (preset.port || defaultPort(preset.engine))) }}
                       </div>
                     </div>
                   } @else {
@@ -357,22 +359,42 @@ import {
                       </div>
                     </div>
 
-                    <!-- Row 2: Engine + Host/Port or Socket -->
-                    <div class="grid grid-cols-12 gap-2.5">
-                      <label class="col-span-4 block sm:col-span-3">
-                        <span class="mb-1 block font-medium text-[var(--text-muted)]">Engine</span>
-                        <select
-                          [(ngModel)]="form.engine"
-                          name="connEngine"
-                          class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-xs"
-                        >
-                          <option value="mysql">MySQL</option>
-                          <option value="mariadb">MariaDB</option>
-                        </select>
-                      </label>
+                    <!-- Row 2: Database Engine Picker -->
+                    <div>
+                      <span class="mb-1 block font-medium text-[var(--text-muted)]">Engine</span>
+                      <div
+                        role="radiogroup"
+                        aria-label="Database engine"
+                        class="grid grid-cols-3 gap-1.5"
+                      >
+                        @for (opt of engineOptions; track opt.id) {
+                          @let activeEngine = form.engine === opt.id;
+                          <button
+                            type="button"
+                            role="radio"
+                            [attr.aria-checked]="activeEngine"
+                            [attr.data-engine-option]="opt.id"
+                            (click)="onEngineChange(opt.id)"
+                            [class.border-[var(--accent)]]="activeEngine"
+                            [class.bg-[var(--accent)]/10]="activeEngine"
+                            [class.ring-1]="activeEngine"
+                            [class.ring-[var(--accent)]]="activeEngine"
+                            [class.font-semibold]="activeEngine"
+                            [class.border-[var(--border-subtle)]]="!activeEngine"
+                            [class.bg-[var(--bg-app)]]="!activeEngine"
+                            class="flex h-8 items-center justify-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:bg-[var(--bg-elevated)]"
+                          >
+                            <app-db-engine-icon [engine]="opt.id" [size]="15" />
+                            <span>{{ opt.label }}</span>
+                          </button>
+                        }
+                      </div>
+                    </div>
 
+                    <!-- Row 3: Host/Port or Socket -->
+                    <div class="grid grid-cols-12 gap-2.5">
                       @if (form.transport === 'tcp') {
-                        <div class="col-span-5 sm:col-span-6">
+                        <div class="col-span-9">
                           <div class="mb-1 flex items-center justify-between gap-1">
                             <label for="conn-host" class="font-medium text-[var(--text-muted)]">Host</label>
                             <button
@@ -408,7 +430,7 @@ import {
                           />
                         </label>
                       } @else {
-                        <div class="col-span-8 sm:col-span-9">
+                        <div class="col-span-12">
                           <div class="mb-1 flex items-center justify-between gap-1">
                             <label for="conn-socket" class="font-medium text-[var(--text-muted)]">Unix Socket</label>
                             <button
@@ -428,7 +450,7 @@ import {
                             autocorrect="off"
                             autocapitalize="none"
                             spellcheck="false"
-                            placeholder="/var/run/mysqld/mysqld.sock"
+                            [placeholder]="form.engine === 'postgres' ? '/var/run/postgresql' : '/var/run/mysqld/mysqld.sock'"
                             class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
                           />
                         </div>
@@ -449,7 +471,7 @@ import {
                         autocorrect="off"
                         autocapitalize="none"
                         spellcheck="false"
-                        placeholder="root"
+                        [placeholder]="form.engine === 'postgres' ? 'postgres' : 'root'"
                         class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
                       />
                     </label>
@@ -485,7 +507,7 @@ import {
                         autocorrect="off"
                         autocapitalize="none"
                         spellcheck="false"
-                        placeholder="woodb_dev"
+                        [placeholder]="form.engine === 'postgres' ? 'postgres' : 'woodb_dev'"
                         class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
                       />
                     </label>
@@ -498,9 +520,12 @@ import {
                           name="connTls"
                           class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-xs"
                         >
-                          <option value="preferred">Preferred</option>
+                          <option value="preferred">{{ form.engine === 'postgres' ? 'Prefer' : 'Preferred' }}</option>
+                          <option value="skip-verify">{{ form.engine === 'postgres' ? 'Require (skip verify)' : 'Skip Verify' }}</option>
                           <option value="true">Verify CA</option>
-                          <option value="skip-verify">Skip Verify</option>
+                          @if (form.engine === 'postgres') {
+                            <option value="verify-full">Verify Full</option>
+                          }
                           <option value="false">Disabled</option>
                         </select>
                       </label>
@@ -842,6 +867,11 @@ export class ConnectionManagerDialogComponent {
   private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('connDialog');
 
   readonly colorOptions = CONNECTION_COLORS;
+  readonly engineOptions = [
+    { id: 'mysql', label: 'MySQL' },
+    { id: 'mariadb', label: 'MariaDB' },
+    { id: 'postgres', label: 'PostgreSQL' },
+  ] as const;
   readonly mode = signal<'saved' | 'preset'>('saved');
   readonly activeFormTab = signal<'general' | 'ssh'>('general');
   readonly dialogOpen = signal(false);
@@ -929,6 +959,29 @@ export class ConnectionManagerDialogComponent {
 
   toggleTransport(): void {
     this.form.transport = this.form.transport === 'tcp' ? 'socket' : 'tcp';
+  }
+
+  defaultPort(engine?: string): number {
+    return defaultPortForEngine(engine);
+  }
+
+  onEngineChange(nextEngine: string): void {
+    const prevEngine = this.form.engine;
+    this.form.engine = nextEngine;
+    const prevDefaultPort = defaultPortForEngine(prevEngine);
+    const nextDefaultPort = defaultPortForEngine(nextEngine);
+    if (!this.form.port || Number(this.form.port) === prevDefaultPort) {
+      this.form.port = nextDefaultPort;
+    }
+    const trimmedUser = this.form.username.trim();
+    if (nextEngine === 'postgres' && (trimmedUser === '' || trimmedUser === 'root')) {
+      this.form.username = 'postgres';
+    } else if (nextEngine !== 'postgres' && (trimmedUser === '' || trimmedUser === 'postgres')) {
+      this.form.username = 'root';
+    }
+    if (nextEngine !== 'postgres' && this.form.tls === 'verify-full') {
+      this.form.tls = 'true';
+    }
   }
 
   colorClass(color: ConnectionColor): string {
@@ -1132,7 +1185,7 @@ export class ConnectionManagerDialogComponent {
       engine: conn.engine,
       transport: conn.transport,
       host: conn.host ?? '127.0.0.1',
-      port: conn.port ?? 3306,
+      port: conn.port ?? defaultPortForEngine(conn.engine),
       socket: conn.socket ?? '',
       username: conn.username,
       password: '',
@@ -1241,10 +1294,11 @@ export class ConnectionManagerDialogComponent {
   }
 
   private buildSaveInput(): SaveConnectionInput {
+    const defPort = defaultPortForEngine(this.form.engine);
     const defaultLabel =
       this.form.transport === 'socket'
         ? this.form.socket.trim() || 'Local Socket'
-        : `${this.form.host.trim() || '127.0.0.1'}:${Number(this.form.port) || 3306}`;
+        : `${this.form.host.trim() || '127.0.0.1'}:${Number(this.form.port) || defPort}`;
     return {
       id: this.editingId() ?? undefined,
       name: this.form.name.trim() || defaultLabel,
@@ -1252,7 +1306,7 @@ export class ConnectionManagerDialogComponent {
       engine: this.form.engine,
       transport: this.form.transport,
       host: this.form.transport === 'tcp' ? this.form.host.trim() || '127.0.0.1' : undefined,
-      port: this.form.transport === 'tcp' ? Number(this.form.port) || 3306 : undefined,
+      port: this.form.transport === 'tcp' ? Number(this.form.port) || defPort : undefined,
       socket: this.form.transport === 'socket' ? this.form.socket.trim() : undefined,
       username: this.form.username.trim(),
       password:

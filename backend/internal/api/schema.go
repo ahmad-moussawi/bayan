@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"woodb/internal/db"
 )
@@ -42,7 +43,8 @@ func handleGetTableSchema() http.HandlerFunc {
 		sess := sessionFromContext(r.Context())
 		database := r.PathValue("db")
 		table := r.PathValue("table")
-		schema, err := sess.Conn.GetTableSchema(r.Context(), database, table)
+		ctx := db.WithSchema(r.Context(), strings.TrimSpace(r.URL.Query().Get("schema")))
+		schema, err := sess.Conn.GetTableSchema(ctx, database, table)
 		if err != nil {
 			writeDBError(w, err)
 			return

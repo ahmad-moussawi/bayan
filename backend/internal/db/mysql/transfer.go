@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -27,6 +28,11 @@ const (
 	defaultExportBatchSize = 250
 	maxExportBatchSize     = 2000
 	csvImportBatchSize     = 200
+
+	exportBufferSize      = 256 * 1024
+	exportChunkSize       = 64 * 1024
+	exportTableWorkers    = 4
+	exportTableChannelCap = 32
 )
 
 type countingReader struct {
@@ -66,6 +72,7 @@ func (c *countingWriter) Count() int64 {
 type exportReporter struct {
 	onProgress      func(db.ExportProgress)
 	cw              *countingWriter
+	buffered        func() int
 	totalTables     int
 	tablesDone      int
 	currentTable    string
@@ -79,12 +86,20 @@ func (r *exportReporter) emit(force bool) {
 	if r == nil || r.onProgress == nil {
 		return
 	}
-	now := time.Now()
-	if !force && r.rowsSinceEmit < 250 && now.Sub(r.lastEmit) < 120*time.Millisecond {
-		return
+	if !force && r.rowsSinceEmit < 250 {
+		if r.rowsSinceEmit&31 != 0 {
+			return
+		}
+		if time.Since(r.lastEmit) < 120*time.Millisecond {
+			return
+		}
 	}
-	r.lastEmit = now
+	r.lastEmit = time.Now()
 	r.rowsSinceEmit = 0
+	bytesWritten := r.cw.Count()
+	if r.buffered != nil {
+		bytesWritten += int64(r.buffered())
+	}
 	r.onProgress(db.ExportProgress{
 		Phase:           "running",
 		CurrentTable:    r.currentTable,
@@ -92,17 +107,274 @@ func (r *exportReporter) emit(force bool) {
 		TotalTables:     r.totalTables,
 		RowsExported:    r.rowsExported,
 		ApproxTotalRows: r.approxTotalRows,
-		BytesWritten:    r.cw.Count(),
+		BytesWritten:    bytesWritten,
 	})
 }
 
 func (r *exportReporter) rowWritten() {
-	if r == nil {
+	r.rowsAdded(1)
+}
+
+func (r *exportReporter) rowsAdded(n int64) {
+	if r == nil || n <= 0 {
 		return
 	}
-	r.rowsExported++
-	r.rowsSinceEmit++
+	r.rowsExported += n
+	r.rowsSinceEmit += n
 	r.emit(false)
+}
+
+type exportColKind uint8
+
+const (
+	exportColText exportColKind = iota
+	exportColNumeric
+	exportColBinary
+	exportColDateTime
+)
+
+func classifyExportColumn(dbTypeName string) (exportColKind, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(dbTypeName))
+	if isBinaryDBType(upper) {
+		return exportColBinary, false
+	}
+	switch upper {
+	case "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION":
+		return exportColBinary, false
+	case "DATE":
+		return exportColDateTime, true
+	case "DATETIME", "TIMESTAMP":
+		return exportColDateTime, false
+	}
+	base := strings.TrimPrefix(upper, "UNSIGNED ")
+	base = strings.TrimSuffix(base, " UNSIGNED")
+	base = strings.TrimSpace(base)
+	switch base {
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT",
+		"FLOAT", "DOUBLE", "DECIMAL", "NUMERIC", "DEC", "FIXED", "REAL", "YEAR":
+		return exportColNumeric, false
+	default:
+		return exportColText, false
+	}
+}
+
+func isSafeASCIIUnquotedNumber(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	hasDigit := false
+	for _, ch := range b {
+		switch {
+		case ch >= '0' && ch <= '9':
+			hasDigit = true
+		case ch == '-', ch == '+', ch == '.', ch == 'e', ch == 'E':
+		default:
+			return false
+		}
+	}
+	return hasDigit
+}
+
+func writeQuotedSQLBytes(bw *bufio.Writer, b []byte) error {
+	if err := bw.WriteByte('\''); err != nil {
+		return err
+	}
+	start := 0
+	for i := 0; i < len(b); i++ {
+		var esc string
+		switch b[i] {
+		case '\\':
+			esc = `\\`
+		case '\'':
+			esc = `''`
+		case '\n':
+			esc = `\n`
+		case '\r':
+			esc = `\r`
+		case '\x00':
+			esc = `\0`
+		default:
+			continue
+		}
+		if i > start {
+			if _, err := bw.Write(b[start:i]); err != nil {
+				return err
+			}
+		}
+		if _, err := bw.WriteString(esc); err != nil {
+			return err
+		}
+		start = i + 1
+	}
+	if start < len(b) {
+		if _, err := bw.Write(b[start:]); err != nil {
+			return err
+		}
+	}
+	return bw.WriteByte('\'')
+}
+
+func writeQuotedSQLString(bw *bufio.Writer, s string) error {
+	if err := bw.WriteByte('\''); err != nil {
+		return err
+	}
+	start := 0
+	for i := 0; i < len(s); i++ {
+		var esc string
+		switch s[i] {
+		case '\\':
+			esc = `\\`
+		case '\'':
+			esc = `''`
+		case '\n':
+			esc = `\n`
+		case '\r':
+			esc = `\r`
+		case '\x00':
+			esc = `\0`
+		default:
+			continue
+		}
+		if i > start {
+			if _, err := bw.WriteString(s[start:i]); err != nil {
+				return err
+			}
+		}
+		if _, err := bw.WriteString(esc); err != nil {
+			return err
+		}
+		start = i + 1
+	}
+	if start < len(s) {
+		if _, err := bw.WriteString(s[start:]); err != nil {
+			return err
+		}
+	}
+	return bw.WriteByte('\'')
+}
+
+func writeHexSQLBytes(bw *bufio.Writer, b []byte, hexScratch []byte) error {
+	if len(b) == 0 {
+		_, err := bw.WriteString("''")
+		return err
+	}
+	if _, err := bw.WriteString("0x"); err != nil {
+		return err
+	}
+	chunkRawLen := len(hexScratch) / 2
+	if chunkRawLen <= 0 {
+		hexScratch = make([]byte, 256)
+		chunkRawLen = 128
+	}
+	for off := 0; off < len(b); off += chunkRawLen {
+		end := off + chunkRawLen
+		if end > len(b) {
+			end = len(b)
+		}
+		n := hex.Encode(hexScratch, b[off:end])
+		if _, err := bw.Write(hexScratch[:n]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeRawSQLLiteral(bw *bufio.Writer, raw sql.RawBytes, kind exportColKind, hexScratch []byte) error {
+	if raw == nil {
+		_, err := bw.WriteString("NULL")
+		return err
+	}
+	switch kind {
+	case exportColNumeric:
+		if isSafeASCIIUnquotedNumber(raw) {
+			_, err := bw.Write(raw)
+			return err
+		}
+		return writeQuotedSQLBytes(bw, raw)
+	case exportColBinary:
+		return writeHexSQLBytes(bw, raw, hexScratch)
+	default:
+		if !utf8.Valid(raw) {
+			return writeHexSQLBytes(bw, raw, hexScratch)
+		}
+		return writeQuotedSQLBytes(bw, raw)
+	}
+}
+
+func writeAnySQLLiteral(bw *bufio.Writer, val any, kind exportColKind, dateOnly bool, hexScratch []byte) error {
+	if val == nil {
+		_, err := bw.WriteString("NULL")
+		return err
+	}
+	var numBuf [64]byte
+	switch v := val.(type) {
+	case sql.RawBytes:
+		return writeRawSQLLiteral(bw, v, kind, hexScratch)
+	case []byte:
+		if v == nil {
+			_, err := bw.WriteString("NULL")
+			return err
+		}
+		return writeRawSQLLiteral(bw, sql.RawBytes(v), kind, hexScratch)
+	case string:
+		return writeQuotedSQLString(bw, v)
+	case bool:
+		if v {
+			return bw.WriteByte('1')
+		}
+		return bw.WriteByte('0')
+	case int:
+		_, err := bw.Write(strconv.AppendInt(numBuf[:0], int64(v), 10))
+		return err
+	case int8:
+		_, err := bw.Write(strconv.AppendInt(numBuf[:0], int64(v), 10))
+		return err
+	case int16:
+		_, err := bw.Write(strconv.AppendInt(numBuf[:0], int64(v), 10))
+		return err
+	case int32:
+		_, err := bw.Write(strconv.AppendInt(numBuf[:0], int64(v), 10))
+		return err
+	case int64:
+		_, err := bw.Write(strconv.AppendInt(numBuf[:0], v, 10))
+		return err
+	case uint:
+		_, err := bw.Write(strconv.AppendUint(numBuf[:0], uint64(v), 10))
+		return err
+	case uint8:
+		_, err := bw.Write(strconv.AppendUint(numBuf[:0], uint64(v), 10))
+		return err
+	case uint16:
+		_, err := bw.Write(strconv.AppendUint(numBuf[:0], uint64(v), 10))
+		return err
+	case uint32:
+		_, err := bw.Write(strconv.AppendUint(numBuf[:0], uint64(v), 10))
+		return err
+	case uint64:
+		_, err := bw.Write(strconv.AppendUint(numBuf[:0], v, 10))
+		return err
+	case float32:
+		_, err := bw.Write(strconv.AppendFloat(numBuf[:0], float64(v), 'f', -1, 32))
+		return err
+	case float64:
+		_, err := bw.Write(strconv.AppendFloat(numBuf[:0], v, 'f', -1, 64))
+		return err
+	case time.Time:
+		var tsBuf [40]byte
+		layout := "2006-01-02 15:04:05.999999"
+		if dateOnly {
+			layout = "2006-01-02"
+		}
+		if err := bw.WriteByte('\''); err != nil {
+			return err
+		}
+		if _, err := bw.Write(v.AppendFormat(tsBuf[:0], layout)); err != nil {
+			return err
+		}
+		return bw.WriteByte('\'')
+	default:
+		return writeQuotedSQLString(bw, fmt.Sprint(v))
+	}
 }
 
 func formatSQLLiteral(val any, isBinary bool) string {
@@ -178,18 +450,6 @@ func quoteSQLString(s string) string {
 	}
 	sb.WriteByte('\'')
 	return sb.String()
-}
-
-func scanRawRowValues(rows *sql.Rows, cols []db.ResultColumn) ([]any, error) {
-	dest := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range dest {
-		ptrs[i] = &dest[i]
-	}
-	if err := rows.Scan(ptrs...); err != nil {
-		return nil, err
-	}
-	return dest, nil
 }
 
 func normalizeLineEnding(le string) string {
@@ -335,6 +595,123 @@ func normalizeInsertKeyword(insertMode string) (string, error) {
 	}
 }
 
+type exportChunk struct {
+	buf     []byte
+	poolPtr *[]byte
+	rows    int64
+}
+
+type tableExportStream struct {
+	ch  chan exportChunk
+	err error
+}
+
+var exportChunkPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, exportChunkSize)
+		return &b
+	},
+}
+
+type exportChunkSink struct {
+	ctx         context.Context
+	ch          chan exportChunk
+	pendingRows int64
+}
+
+func (s *exportChunkSink) Write(p []byte) (int, error) {
+	total := len(p)
+	if total == 0 {
+		return 0, nil
+	}
+	for off := 0; off < len(p); {
+		end := off + exportChunkSize
+		if end > len(p) {
+			end = len(p)
+		}
+		ptr := exportChunkPool.Get().(*[]byte)
+		buf := (*ptr)[:0]
+		buf = append(buf, p[off:end]...)
+
+		var chunkRows int64
+		if end == len(p) && s.pendingRows > 0 {
+			chunkRows = s.pendingRows
+			s.pendingRows = 0
+		}
+
+		select {
+		case <-s.ctx.Done():
+			*ptr = buf[:0]
+			exportChunkPool.Put(ptr)
+			return total - len(p) + off, s.ctx.Err()
+		case s.ch <- exportChunk{buf: buf, poolPtr: ptr, rows: chunkRows}:
+		}
+		off = end
+	}
+	return total, nil
+}
+
+func writeBWLine(bw *bufio.Writer, s, nl string) error {
+	if _, err := bw.WriteString(s); err != nil {
+		return err
+	}
+	_, err := bw.WriteString(nl)
+	return err
+}
+
+func (c *Conn) exportSingleTableSQL(
+	ctx context.Context,
+	dbHandle *sql.DB,
+	parseTimeEnabled bool,
+	dbName string,
+	tbl string,
+	req db.ExportRequest,
+	batchSize int,
+	nl string,
+	insertKeyword string,
+	completeInserts bool,
+	dropTable bool,
+	includeAutoInc bool,
+	bw *bufio.Writer,
+	onRow func(),
+) error {
+	if req.IncludeStructure {
+		ddl, err := showCreateTableWithDB(ctx, dbHandle, dbName, tbl)
+		if err != nil {
+			return err
+		}
+		if err := writeBWLine(bw, fmt.Sprintf("%s-- Structure for table %s", nl, QuoteIdentifier(tbl)), nl); err != nil {
+			return err
+		}
+		if dropTable {
+			if err := writeBWLine(bw, fmt.Sprintf("DROP TABLE IF EXISTS %s;", QuoteIdentifier(tbl)), nl); err != nil {
+				return err
+			}
+		}
+		formattedDDL := transformCreateTableDDL(ddl, req.CreateIfNotExists, includeAutoInc)
+		if err := writeBWLine(bw, formattedDDL+";", nl); err != nil {
+			return err
+		}
+	}
+
+	if req.IncludeData {
+		if req.LockTables {
+			if err := writeBWLine(bw, fmt.Sprintf("%sLOCK TABLES %s WRITE;", nl, QuoteIdentifier(tbl)), nl); err != nil {
+				return err
+			}
+		}
+		if err := c.streamTableInserts(ctx, dbHandle, parseTimeEnabled, dbName, tbl, batchSize, nl, insertKeyword, completeInserts, bw, onRow); err != nil {
+			return err
+		}
+		if req.LockTables {
+			if err := writeBWLine(bw, "UNLOCK TABLES;", nl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, req db.ExportRequest, batchSize int, nl string, w io.Writer, rep *exportReporter) error {
 	insertKeyword, err := normalizeInsertKeyword(req.InsertMode)
 	if err != nil {
@@ -346,94 +723,189 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 	completeInserts := boolOrDefault(req.CompleteInserts, true)
 	includeAutoInc := boolOrDefault(req.IncludeAutoInc, true)
 
-	bw := bufio.NewWriterSize(w, 64*1024)
-	writeLine := func(s string) error {
-		if _, err := bw.WriteString(s); err != nil {
-			return err
-		}
-		_, err := bw.WriteString(nl)
-		return err
+	bw := bufio.NewWriterSize(w, exportBufferSize)
+	if rep != nil {
+		rep.buffered = bw.Buffered
+		defer func() { rep.buffered = nil }()
 	}
 
-	if err := writeLine(fmt.Sprintf("-- WooDB SQL Export (%s)", time.Now().UTC().Format(time.RFC3339))); err != nil {
+	if err := writeBWLine(bw, fmt.Sprintf("-- WooDB SQL Export (%s)", time.Now().UTC().Format(time.RFC3339)), nl); err != nil {
 		return err
 	}
-	if err := writeLine(fmt.Sprintf("-- Database: %s%s", QuoteIdentifier(dbName), nl)); err != nil {
+	if err := writeBWLine(bw, fmt.Sprintf("-- Database: %s%s", QuoteIdentifier(dbName), nl), nl); err != nil {
 		return err
 	}
 	if disableFK {
-		if err := writeLine("SET FOREIGN_KEY_CHECKS=0;"); err != nil {
+		if err := writeBWLine(bw, "SET FOREIGN_KEY_CHECKS=0;", nl); err != nil {
 			return err
 		}
 	}
 	if req.CreateDatabase {
-		if err := writeLine(fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s;", QuoteIdentifier(dbName))); err != nil {
+		if err := writeBWLine(bw, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s;", QuoteIdentifier(dbName)), nl); err != nil {
 			return err
 		}
-		if err := writeLine(fmt.Sprintf("USE %s;", QuoteIdentifier(dbName))); err != nil {
+		if err := writeBWLine(bw, fmt.Sprintf("USE %s;", QuoteIdentifier(dbName)), nl); err != nil {
 			return err
 		}
 	}
 	if req.SingleTransaction {
-		if err := writeLine("START TRANSACTION;"); err != nil {
+		if err := writeBWLine(bw, "START TRANSACTION;", nl); err != nil {
 			return err
 		}
 	}
 
-	for _, tbl := range tables {
-		if err := ctx.Err(); err != nil {
-			return err
+	workers := min(exportTableWorkers, len(tables))
+	exportDB, parseTimeEnabled, closeExportDB := c.openExportDB(ctx, max(1, workers))
+	defer closeExportDB()
+
+	if len(tables) <= 1 {
+		for _, tbl := range tables {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			rep.currentTable = tbl
+			rep.emit(true)
+			if err := c.exportSingleTableSQL(
+				ctx, exportDB, parseTimeEnabled,
+				dbName, tbl, req, batchSize, nl,
+				insertKeyword, completeInserts, dropTable, includeAutoInc,
+				bw, func() { rep.rowWritten() },
+			); err != nil {
+				return err
+			}
+			if err := bw.Flush(); err != nil {
+				return err
+			}
+			rep.tablesDone++
+			rep.emit(true)
 		}
-		rep.currentTable = tbl
-		rep.emit(true)
-		if req.IncludeStructure {
-			ddl, err := c.ShowCreateTable(ctx, dbName, tbl)
-			if err != nil {
-				return err
-			}
-			if err := writeLine(fmt.Sprintf("%s-- Structure for table %s", nl, QuoteIdentifier(tbl))); err != nil {
-				return err
-			}
-			if dropTable {
-				if err := writeLine(fmt.Sprintf("DROP TABLE IF EXISTS %s;", QuoteIdentifier(tbl))); err != nil {
-					return err
-				}
-			}
-			formattedDDL := transformCreateTableDDL(ddl, req.CreateIfNotExists, includeAutoInc)
-			if err := writeLine(formattedDDL + ";"); err != nil {
-				return err
-			}
+	} else {
+		streams := make([]tableExportStream, len(tables))
+		for i := range streams {
+			streams[i].ch = make(chan exportChunk, exportTableChannelCap)
 		}
 
-		if req.IncludeData {
-			if req.LockTables {
-				if err := writeLine(fmt.Sprintf("%sLOCK TABLES %s WRITE;", nl, QuoteIdentifier(tbl))); err != nil {
-					return err
+		workCtx, workCancel := context.WithCancel(ctx)
+		window := make(chan struct{}, workers)
+		jobs := make(chan int, workers)
+
+		var dispWG sync.WaitGroup
+		dispWG.Add(1)
+		go func() {
+			defer dispWG.Done()
+			defer close(jobs)
+			for i := 0; i < len(tables); i++ {
+				select {
+				case <-workCtx.Done():
+					return
+				case window <- struct{}{}:
+				}
+				select {
+				case <-workCtx.Done():
+					return
+				case jobs <- i:
 				}
 			}
-			if err := c.streamTableInserts(ctx, dbName, tbl, batchSize, nl, insertKeyword, completeInserts, bw, rep); err != nil {
-				return err
-			}
-			if req.LockTables {
-				if err := writeLine("UNLOCK TABLES;"); err != nil {
-					return err
+		}()
+
+		var wg sync.WaitGroup
+		for wID := 0; wID < workers; wID++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					sink := &exportChunkSink{
+						ctx: workCtx,
+						ch:  streams[idx].ch,
+					}
+					tableBW := bufio.NewWriterSize(sink, exportChunkSize)
+					tblErr := c.exportSingleTableSQL(
+						workCtx, exportDB, parseTimeEnabled,
+						dbName, tables[idx], req, batchSize, nl,
+						insertKeyword, completeInserts, dropTable, includeAutoInc,
+						tableBW,
+						func() { sink.pendingRows++ },
+					)
+					if tblErr == nil {
+						if flushErr := tableBW.Flush(); flushErr != nil {
+							tblErr = flushErr
+						}
+					}
+					streams[idx].err = tblErr
+					close(streams[idx].ch)
+				}
+			}()
+		}
+
+		var loopErr error
+		for i := 0; i < len(tables); i++ {
+			rep.currentTable = tables[i]
+			rep.emit(true)
+
+			for chunk := range streams[i].ch {
+				_, wErr := bw.Write(chunk.buf)
+				if chunk.poolPtr != nil && cap(chunk.buf) <= exportChunkSize*2 {
+					*chunk.poolPtr = chunk.buf[:0]
+					exportChunkPool.Put(chunk.poolPtr)
+				}
+				if wErr != nil {
+					loopErr = wErr
+					break
+				}
+				if chunk.rows > 0 {
+					rep.rowsAdded(chunk.rows)
 				}
 			}
+			if loopErr != nil {
+				break
+			}
+			if streams[i].err != nil {
+				loopErr = streams[i].err
+				break
+			}
+			if err := bw.Flush(); err != nil {
+				loopErr = err
+				break
+			}
+			rep.tablesDone++
+			rep.emit(true)
+			<-window
 		}
-		if err := bw.Flush(); err != nil {
-			return err
+
+		workCancel()
+		dispWG.Wait()
+		wg.Wait()
+
+		for i := range streams {
+			for {
+				select {
+				case chunk, ok := <-streams[i].ch:
+					if !ok {
+						goto nextStream
+					}
+					if chunk.poolPtr != nil && cap(chunk.buf) <= exportChunkSize*2 {
+						*chunk.poolPtr = chunk.buf[:0]
+						exportChunkPool.Put(chunk.poolPtr)
+					}
+				default:
+					goto nextStream
+				}
+			}
+		nextStream:
 		}
-		rep.tablesDone++
-		rep.emit(true)
+
+		if loopErr != nil {
+			return loopErr
+		}
 	}
 
 	if req.SingleTransaction {
-		if err := writeLine(nl + "COMMIT;"); err != nil {
+		if err := writeBWLine(bw, nl+"COMMIT;", nl); err != nil {
 			return err
 		}
 	}
 	if disableFK {
-		if err := writeLine(nl + "SET FOREIGN_KEY_CHECKS=1;"); err != nil {
+		if err := writeBWLine(bw, nl+"SET FOREIGN_KEY_CHECKS=1;", nl); err != nil {
 			return err
 		}
 	}
@@ -444,8 +916,19 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 	return nil
 }
 
-func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batchSize int, nl string, insertKeyword string, completeInserts bool, bw *bufio.Writer, rep *exportReporter) error {
-	rows, err := c.db.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
+func (c *Conn) streamTableInserts(
+	ctx context.Context,
+	dbHandle *sql.DB,
+	parseTimeEnabled bool,
+	dbName, tbl string,
+	batchSize int,
+	nl string,
+	insertKeyword string,
+	completeInserts bool,
+	bw *bufio.Writer,
+	onRow func(),
+) error {
+	rows, err := dbHandle.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
 	if err != nil {
 		return fmt.Errorf("mysql: export select %s.%s: %w", dbName, tbl, err)
 	}
@@ -460,6 +943,25 @@ func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batch
 		return nil
 	}
 
+	kinds := make([]exportColKind, len(cols))
+	dateOnly := make([]bool, len(cols))
+	useAny := make([]bool, len(cols))
+	rawVals := make([]sql.RawBytes, len(cols))
+	anyVals := make([]any, len(cols))
+	scanPtrs := make([]any, len(cols))
+	for i, col := range cols {
+		k, isDate := classifyExportColumn(col.Type)
+		kinds[i] = k
+		dateOnly[i] = isDate
+		if parseTimeEnabled && k == exportColDateTime {
+			useAny[i] = true
+			scanPtrs[i] = &anyVals[i]
+		} else {
+			scanPtrs[i] = &rawVals[i]
+		}
+	}
+	hexScratch := make([]byte, 4096)
+
 	var insertPrefix string
 	if completeInserts {
 		quotedCols := make([]string, len(cols))
@@ -472,36 +974,74 @@ func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batch
 	}
 
 	inBatch := 0
+	var rowCount int64
 	for rows.Next() {
-		if err := ctx.Err(); err != nil {
+		if rowCount&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		rowCount++
+
+		for i := range cols {
+			if useAny[i] {
+				anyVals[i] = nil
+			} else {
+				rawVals[i] = nil
+			}
+		}
+		if err := rows.Scan(scanPtrs...); err != nil {
 			return err
 		}
-		rawVals, err := scanRawRowValues(rows, cols)
-		if err != nil {
-			return err
-		}
+
 		if inBatch == 0 {
-			if _, err := bw.WriteString(nl + insertPrefix); err != nil {
+			if _, err := bw.WriteString(nl); err != nil {
+				return err
+			}
+			if _, err := bw.WriteString(insertPrefix); err != nil {
 				return err
 			}
 		} else {
-			if _, err := bw.WriteString("," + nl); err != nil {
+			if _, err := bw.WriteString(","); err != nil {
+				return err
+			}
+			if _, err := bw.WriteString(nl); err != nil {
 				return err
 			}
 		}
 
-		literals := make([]string, len(cols))
-		for i, val := range rawVals {
-			literals[i] = formatSQLLiteral(val, cols[i].IsBinary)
+		if _, err := bw.WriteString("  ("); err != nil {
+			return err
 		}
-		if _, err := bw.WriteString("  (" + strings.Join(literals, ", ") + ")"); err != nil {
+		for i := range cols {
+			if i > 0 {
+				if _, err := bw.WriteString(", "); err != nil {
+					return err
+				}
+			}
+			if useAny[i] {
+				if err := writeAnySQLLiteral(bw, anyVals[i], kinds[i], dateOnly[i], hexScratch); err != nil {
+					return err
+				}
+			} else {
+				if err := writeRawSQLLiteral(bw, rawVals[i], kinds[i], hexScratch); err != nil {
+					return err
+				}
+			}
+		}
+		if err := bw.WriteByte(')'); err != nil {
 			return err
 		}
 		inBatch++
-		rep.rowWritten()
+		if onRow != nil {
+			onRow()
+		}
 
 		if inBatch >= batchSize {
-			if _, err := bw.WriteString(";" + nl); err != nil {
+			if _, err := bw.WriteString(";"); err != nil {
+				return err
+			}
+			if _, err := bw.WriteString(nl); err != nil {
 				return err
 			}
 			inBatch = 0
@@ -511,15 +1051,54 @@ func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batch
 		return err
 	}
 	if inBatch > 0 {
-		if _, err := bw.WriteString(";" + nl); err != nil {
+		if _, err := bw.WriteString(";"); err != nil {
+			return err
+		}
+		if _, err := bw.WriteString(nl); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func formatCSVCell(raw sql.RawBytes, kind exportColKind, anyVal any, useAny bool, dateOnly bool, tsBuf []byte) string {
+	if useAny {
+		if anyVal == nil {
+			return ""
+		}
+		switch v := anyVal.(type) {
+		case time.Time:
+			layout := "2006-01-02 15:04:05"
+			if dateOnly {
+				layout = "2006-01-02"
+			}
+			return string(v.AppendFormat(tsBuf[:0], layout))
+		case []byte:
+			if v == nil {
+				return ""
+			}
+			if kind == exportColBinary || !utf8.Valid(v) {
+				return fmt.Sprintf("[BLOB %d bytes]", len(v))
+			}
+			return string(v)
+		default:
+			return fmt.Sprint(v)
+		}
+	}
+	if raw == nil {
+		return ""
+	}
+	if kind == exportColBinary || !utf8.Valid(raw) {
+		return fmt.Sprintf("[BLOB %d bytes]", len(raw))
+	}
+	return string(raw)
+}
+
 func (c *Conn) exportCSV(ctx context.Context, dbName, tbl string, useCRLF bool, w io.Writer, rep *exportReporter) error {
-	rows, err := c.db.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
+	exportDB, parseTimeEnabled, closeExportDB := c.openExportDB(ctx, 1)
+	defer closeExportDB()
+
+	rows, err := exportDB.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
 	if err != nil {
 		return fmt.Errorf("mysql: export csv %s.%s: %w", dbName, tbl, err)
 	}
@@ -531,7 +1110,12 @@ func (c *Conn) exportCSV(ctx context.Context, dbName, tbl string, useCRLF bool, 
 	}
 	cols := buildResultColumns(colTypes)
 
-	cw := csv.NewWriter(w)
+	bw := bufio.NewWriterSize(w, exportBufferSize)
+	if rep != nil {
+		rep.buffered = bw.Buffered
+		defer func() { rep.buffered = nil }()
+	}
+	cw := csv.NewWriter(bw)
 	cw.UseCRLF = useCRLF
 
 	header := make([]string, len(cols))
@@ -542,21 +1126,47 @@ func (c *Conn) exportCSV(ctx context.Context, dbName, tbl string, useCRLF bool, 
 		return err
 	}
 
+	kinds := make([]exportColKind, len(cols))
+	dateOnly := make([]bool, len(cols))
+	useAny := make([]bool, len(cols))
+	rawVals := make([]sql.RawBytes, len(cols))
+	anyVals := make([]any, len(cols))
+	scanPtrs := make([]any, len(cols))
+	for i, col := range cols {
+		k, isDate := classifyExportColumn(col.Type)
+		kinds[i] = k
+		dateOnly[i] = isDate
+		if parseTimeEnabled && k == exportColDateTime {
+			useAny[i] = true
+			scanPtrs[i] = &anyVals[i]
+		} else {
+			scanPtrs[i] = &rawVals[i]
+		}
+	}
+
+	var tsBuf [40]byte
 	record := make([]string, len(cols))
+	var rowCount int64
 	for rows.Next() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		vals, err := scanRowValues(rows, cols)
-		if err != nil {
-			return err
-		}
-		for i, v := range vals {
-			if v == nil {
-				record[i] = ""
-			} else {
-				record[i] = fmt.Sprint(v)
+		if rowCount&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
+		}
+		rowCount++
+
+		for i := range cols {
+			if useAny[i] {
+				anyVals[i] = nil
+			} else {
+				rawVals[i] = nil
+			}
+		}
+		if err := rows.Scan(scanPtrs...); err != nil {
+			return err
+		}
+		for i := range cols {
+			record[i] = formatCSVCell(rawVals[i], kinds[i], anyVals[i], useAny[i], dateOnly[i], tsBuf[:0])
 		}
 		if err := cw.Write(record); err != nil {
 			return err
@@ -567,11 +1177,17 @@ func (c *Conn) exportCSV(ctx context.Context, dbName, tbl string, useCRLF bool, 
 		return err
 	}
 	cw.Flush()
-	return cw.Error()
+	if err := cw.Error(); err != nil {
+		return err
+	}
+	return bw.Flush()
 }
 
 func (c *Conn) exportJSON(ctx context.Context, dbName, tbl string, nl string, w io.Writer, rep *exportReporter) error {
-	rows, err := c.db.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
+	exportDB, _, closeExportDB := c.openExportDB(ctx, 1)
+	defer closeExportDB()
+
+	rows, err := exportDB.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
 	if err != nil {
 		return fmt.Errorf("mysql: export json %s.%s: %w", dbName, tbl, err)
 	}
@@ -586,23 +1202,56 @@ func (c *Conn) exportJSON(ctx context.Context, dbName, tbl string, nl string, w 
 }
 
 func writeJSONRowsStream(ctx context.Context, rows *sql.Rows, cols []db.ResultColumn, nl string, w io.Writer, rep *exportReporter) error {
-	bw := bufio.NewWriterSize(w, 64*1024)
+	bw := bufio.NewWriterSize(w, exportBufferSize)
+	if rep != nil {
+		rep.buffered = bw.Buffered
+		defer func() { rep.buffered = nil }()
+	}
 	if _, err := bw.WriteString("[" + nl); err != nil {
 		return err
 	}
 
+	dest := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range dest {
+		ptrs[i] = &dest[i]
+	}
+
 	first := true
 	rowMap := make(map[string]any, len(cols))
+	var rowCount int64
 	for rows.Next() {
-		if err := ctx.Err(); err != nil {
-			return err
+		if rowCount&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
-		vals, err := scanRowValues(rows, cols)
-		if err != nil {
+		rowCount++
+
+		for i := range dest {
+			dest[i] = nil
+		}
+		if err := rows.Scan(ptrs...); err != nil {
 			return err
 		}
 		for i, col := range cols {
-			rowMap[col.Name] = vals[i]
+			raw := dest[i]
+			if raw == nil {
+				rowMap[col.Name] = nil
+				continue
+			}
+			switch v := raw.(type) {
+			case []byte:
+				if col.IsBinary || !utf8.Valid(v) {
+					rowMap[col.Name] = fmt.Sprintf("[BLOB %d bytes]", len(v))
+				} else {
+					rowMap[col.Name] = string(v)
+				}
+			case time.Time:
+				rowMap[col.Name] = v.Format("2006-01-02 15:04:05")
+			default:
+				rowMap[col.Name] = v
+			}
 		}
 		encoded, err := json.Marshal(rowMap)
 		if err != nil {

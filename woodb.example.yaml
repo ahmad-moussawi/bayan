@@ -47,6 +47,15 @@ servers:
     tls: preferred
     read_only: false
 
+  - id: local-postgres
+    name: Local PostgreSQL 17
+    engine: postgres
+    host: 127.0.0.1
+    port: 5432
+    database: woodb_dev
+    tls: preferred
+    read_only: false
+
   # - id: prod-bastion
   #   name: Private Production Replica (via SSH)
   #   engine: mysql

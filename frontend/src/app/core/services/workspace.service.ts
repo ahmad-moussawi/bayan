@@ -1,5 +1,6 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { ProgrammableKind } from '../models/database.model';
+import { AuthService } from './auth.service';
 
 export interface WorkspaceTab {
   id: string;
@@ -8,6 +9,7 @@ export interface WorkspaceTab {
   closable: boolean;
   pinned?: boolean;
   database?: string;
+  schema?: string;
   table?: string;
   tables?: string[];
   initialSubView?: 'data' | 'structure' | 'operations';
@@ -16,10 +18,16 @@ export interface WorkspaceTab {
   programmableName?: string;
 }
 
-const DEFAULT_SQL = `-- WooDB SQL Editor
+const DEFAULT_MYSQL_SQL = `-- WooDB SQL Editor
 -- Press Cmd/Ctrl+Enter or click Run Query to execute
 
 SELECT VERSION() AS server_version, DATABASE() AS current_db;
+`;
+
+const DEFAULT_POSTGRES_SQL = `-- WooDB SQL Editor
+-- Press Cmd/Ctrl+Enter or click Run Query to execute
+
+SELECT version() AS server_version, current_database() AS current_db;
 `;
 
 const DEFAULT_SQL_RESULT_HEIGHT = 260;
@@ -66,6 +74,7 @@ function createDefaultTabs(): WorkspaceTab[] {
 
 @Injectable({ providedIn: 'root' })
 export class WorkspaceService {
+  private readonly authService = inject(AuthService, { optional: true });
   private nextSqlCounter = 1;
   private nextTabCounter = 1;
 
@@ -173,13 +182,19 @@ export class WorkspaceService {
   openTableTab(
     database: string,
     table: string,
-    subView?: 'data' | 'structure' | 'operations'
+    subView?: 'data' | 'structure' | 'operations',
+    schema?: string
   ): void {
     const existing = this.tabs().find(
-      (t) => t.kind === 'table' && t.database === database && t.table === table
+      (t) =>
+        t.kind === 'table' &&
+        t.database === database &&
+        (t.schema ?? '') === (schema ?? '') &&
+        t.table === table
     );
     if (!existing) {
-      const id = this.uniqueTabId(`table:${database}.${table}`);
+      const key = schema ? `${database}.${schema}.${table}` : `${database}.${table}`;
+      const id = this.uniqueTabId(`table:${key}`);
       this.tabs.update((list) => [
         ...list,
         {
@@ -188,6 +203,7 @@ export class WorkspaceService {
           kind: 'table',
           closable: true,
           database,
+          schema,
           table,
           initialSubView: subView,
         },
@@ -212,6 +228,7 @@ export class WorkspaceService {
               kind: 'overview',
               title,
               database: undefined,
+              schema: undefined,
               table: undefined,
               initialSubView: undefined,
             }
@@ -230,6 +247,7 @@ export class WorkspaceService {
               kind: 'database',
               title: database,
               database,
+              schema: undefined,
               table: undefined,
               initialSubView: undefined,
             }
@@ -243,7 +261,8 @@ export class WorkspaceService {
     tabId: string,
     database: string,
     table: string,
-    subView?: 'data' | 'structure' | 'operations'
+    subView?: 'data' | 'structure' | 'operations',
+    schema?: string
   ): void {
     this.tabs.update((list) =>
       list.map((t) =>
@@ -253,6 +272,7 @@ export class WorkspaceService {
               kind: 'table',
               title: table,
               database,
+              schema,
               table,
               initialSubView: subView,
             }
@@ -262,16 +282,18 @@ export class WorkspaceService {
     this.activeTabId.set(tabId);
   }
 
-  openCreateTableTab(database: string): void {
-    const id = `create-table:${database}:${Date.now()}`;
+  openCreateTableTab(database: string, schema?: string): void {
+    const id = `create-table:${database}:${schema ?? ''}:${Date.now()}`;
+    const label = schema ? `${database}.${schema}` : database;
     this.tabs.update((list) => [
       ...list,
       {
         id,
-        title: `New Table (${database})`,
+        title: `New Table (${label})`,
         kind: 'create-table',
         closable: true,
         database,
+        schema,
       },
     ]);
     this.activeTabId.set(id);
@@ -280,9 +302,10 @@ export class WorkspaceService {
   openProgrammableTab(
     database: string,
     kind: ProgrammableKind,
-    name: string
+    name: string,
+    schema?: string
   ): void {
-    const id = `prog:${database}.${kind}.${name}`;
+    const id = schema ? `prog:${database}.${schema}.${kind}.${name}` : `prog:${database}.${kind}.${name}`;
     const existing = this.tabs().find((t) => t.id === id);
     if (!existing) {
       this.tabs.update((list) => [
@@ -293,6 +316,7 @@ export class WorkspaceService {
           kind: 'programmable',
           closable: true,
           database,
+          schema,
           programmableKind: kind,
           programmableName: name,
         },
@@ -301,7 +325,7 @@ export class WorkspaceService {
     this.activeTabId.set(id);
   }
 
-  openTransferTab(database?: string, table?: string, tables?: string[]): void {
+  openTransferTab(database?: string, table?: string, tables?: string[], schema?: string): void {
     const id = 'transfer';
     const nextTables = tables && tables.length > 0 ? [...tables] : undefined;
     const existing = this.tabs().find((t) => t.id === id);
@@ -312,6 +336,7 @@ export class WorkspaceService {
             ? {
                 ...t,
                 database: database ?? t.database,
+                schema: schema ?? t.schema,
                 table: table ?? t.table,
                 tables: nextTables ?? t.tables,
               }
@@ -327,6 +352,7 @@ export class WorkspaceService {
           kind: 'transfer',
           closable: true,
           database,
+          schema,
           table,
           tables: nextTables,
         },
@@ -351,10 +377,12 @@ export class WorkspaceService {
     this.activeTabId.set(id);
   }
 
-  addSqlTab(database?: string, initialSQL?: string): void {
+  addSqlTab(database?: string, initialSQL?: string, schema?: string): void {
     const num = this.nextSqlCounter++;
     const id = `sql-${num}`;
-    const fallbackSql = num === 1 ? DEFAULT_SQL : `-- SQL Query ${num}\nSELECT 1;\n`;
+    const defaultSql =
+      this.authService?.session()?.engine === 'postgres' ? DEFAULT_POSTGRES_SQL : DEFAULT_MYSQL_SQL;
+    const fallbackSql = num === 1 ? defaultSql : `-- SQL Query ${num}\nSELECT 1;\n`;
     this.tabs.update((list) => [
       ...list,
       {
@@ -363,6 +391,7 @@ export class WorkspaceService {
         kind: 'sql',
         closable: true,
         database,
+        schema,
         sql: initialSQL ?? fallbackSql,
       },
     ]);
@@ -460,6 +489,7 @@ export class WorkspaceService {
       closable: true,
       pinned: false,
       database: source.database,
+      schema: source.schema,
       sql: source.sql,
     };
 
@@ -549,23 +579,45 @@ export class WorkspaceService {
     return idx;
   }
 
-  closeTableTab(database: string, table: string): void {
+  closeTableTab(database: string, table: string, schema?: string): void {
     const matches = this.tabs().filter(
-      (t) => t.kind === 'table' && t.database === database && t.table === table
+      (t) =>
+        t.kind === 'table' &&
+        t.database === database &&
+        t.table === table &&
+        (!schema || (t.schema ?? '') === schema)
     );
     for (const tab of matches) {
       this.closeTab(tab.id);
     }
   }
 
-  renameTableTab(database: string, oldTable: string, newTable: string): void {
+  renameTableTab(database: string, oldTable: string, newTable: string, schema?: string): void {
     this.tabs.update((list) =>
       list.map((tab) =>
-        tab.kind === 'table' && tab.database === database && tab.table === oldTable
+        tab.kind === 'table' &&
+        tab.database === database &&
+        tab.table === oldTable &&
+        (!schema || (tab.schema ?? '') === schema)
           ? { ...tab, title: newTable, table: newTable }
           : tab
       )
     );
+  }
+
+  closeTabsForSchema(database: string, schema: string): void {
+    const remaining = this.tabs().filter(
+      (t) =>
+        !(
+          (t.kind === 'table' || t.kind === 'create-table' || t.kind === 'programmable') &&
+          t.database === database &&
+          (t.schema ?? '') === schema
+        )
+    );
+    this.tabs.set(remaining);
+    if (!remaining.some((t) => t.id === this.activeTabId())) {
+      this.activeTabId.set(remaining[0]?.id);
+    }
   }
 
   closeTabsForDatabase(database: string): void {
@@ -594,6 +646,12 @@ export class WorkspaceService {
   updateSqlDatabase(id: string, database: string): void {
     this.tabs.update((list) =>
       list.map((tab) => (tab.id === id ? { ...tab, database } : tab))
+    );
+  }
+
+  updateSqlSchema(id: string, schema: string): void {
+    this.tabs.update((list) =>
+      list.map((tab) => (tab.id === id ? { ...tab, schema: schema || undefined } : tab))
     );
   }
 

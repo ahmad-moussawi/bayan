@@ -19,6 +19,7 @@ import (
 	"woodb/internal/api"
 	"woodb/internal/config"
 	_ "woodb/internal/db/mysql"
+	_ "woodb/internal/db/postgres"
 	"woodb/internal/session"
 	"woodb/internal/version"
 )

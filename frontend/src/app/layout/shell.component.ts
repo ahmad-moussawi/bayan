@@ -50,6 +50,7 @@ import {
 } from '../core/services/connection-store.service';
 import { SchemaStoreService } from '../core/services/schema-store.service';
 import { WorkspaceService } from '../core/services/workspace.service';
+import { DbEngineIconComponent } from '../shared/db-engine-icon.component';
 import { AdminTabComponent } from '../features/admin/admin-tab.component';
 import { ConnectionManagerDialogComponent } from '../features/connections/connection-manager-dialog.component';
 import { DatabaseOverviewComponent } from '../features/database-overview/database-overview.component';
@@ -91,6 +92,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
     MenuBarComponent,
     WorkspaceTabBarComponent,
     SqlTabComponent,
+    DbEngineIconComponent,
     LucidePanelLeft,
     LucidePanelRight,
     LucidePlug,
@@ -144,6 +146,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
               class="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-xs hover:bg-[var(--bg-elevated)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
             >
               <span [class]="'h-2 w-2 shrink-0 rounded-full ' + connColorClass(activeSessionColor())"></span>
+              <app-db-engine-icon [engine]="sess.engine" [size]="14" class="shrink-0" />
               <span class="max-w-36 truncate font-mono text-[11px] font-medium xl:max-w-44">
                 {{ sess.username }}&#64;{{ sess.label }}
               </span>
@@ -187,8 +190,9 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                           SSH
                         </span>
                       }
-                      <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--text-muted)]">
-                        {{ sess.engine }}
+                      <span class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                        <app-db-engine-icon [engine]="sess.engine" [size]="12" />
+                        <span>{{ sess.engine }}</span>
                       </span>
                     </div>
                   </div>
@@ -273,6 +277,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                         >
                           <div class="flex min-w-0 items-center gap-2">
                             <span [class]="'h-2 w-2 shrink-0 rounded-full ' + connColorClass(conn.color)"></span>
+                            <app-db-engine-icon [engine]="conn.engine" [size]="15" class="shrink-0" />
                             <div class="min-w-0">
                               <div class="flex items-center gap-1.5">
                                 <span class="truncate font-medium">{{ conn.name }}</span>
@@ -522,7 +527,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
             </span>
             <h1 class="text-base font-semibold tracking-tight">Not connected to a database</h1>
             <p class="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
-              Open the Connection Manager to connect to a MySQL or MariaDB server.
+              Open the Connection Manager to connect to a MySQL, MariaDB, or PostgreSQL server.
             </p>
             <button
               type="button"
@@ -571,6 +576,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                           <app-table-browser
                             [tabId]="tab.id"
                             [database]="tab.database"
+                            [schemaName]="tab.schema ?? ''"
                             [table]="tab.table"
                             [initialSubView]="tab.initialSubView"
                           />
@@ -578,6 +584,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                           <app-table-designer
                             [tabId]="tab.id"
                             [database]="tab.database"
+                            [schemaName]="tab.schema ?? ''"
                           />
                         } @else if (
                           tab.kind === 'programmable' &&
@@ -588,12 +595,14 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                           <app-programmable-viewer
                             [tabId]="tab.id"
                             [database]="tab.database"
+                            [schemaName]="tab.schema ?? ''"
                             [kind]="tab.programmableKind"
                             [name]="tab.programmableName"
                           />
                         } @else if (tab.kind === 'transfer') {
                           <app-transfer-tab
                             [initialDatabase]="tab.database"
+                            [initialSchema]="tab.schema"
                             [initialTable]="tab.table"
                             [initialTables]="tab.tables"
                           />
@@ -603,8 +612,10 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                           <app-sql-tab
                             [sql]="tab.sql ?? ''"
                             [database]="tab.database"
+                            [schemaName]="tab.schema"
                             (sqlChange)="workspace.updateSql(tab.id, $event)"
                             (databaseChange)="workspace.updateSqlDatabase(tab.id, $event)"
+                            (schemaChange)="workspace.updateSqlSchema(tab.id, $event)"
                           />
                         }
                       </ng-template>
@@ -826,14 +837,16 @@ export class ShellComponent {
     if (sess.socket) {
       return sess.socket;
     }
-    return `${sess.host || '127.0.0.1'}:${sess.port || 3306}`;
+    const defPort = sess.engine === 'postgres' ? 5432 : 3306;
+    return `${sess.host || '127.0.0.1'}:${sess.port || defPort}`;
   }
 
   savedHostLabel(conn: SavedConnection): string {
     if (conn.transport === 'socket') {
       return conn.socket || 'socket';
     }
-    return `${conn.host || '127.0.0.1'}:${conn.port || 3306}`;
+    const defPort = conn.engine === 'postgres' ? 5432 : 3306;
+    return `${conn.host || '127.0.0.1'}:${conn.port || defPort}`;
   }
 
   savedOpenedDbCount(conn: SavedConnection): number {

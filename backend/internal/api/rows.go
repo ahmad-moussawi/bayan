@@ -10,16 +10,19 @@ import (
 )
 
 type insertRowRequest struct {
+	Schema string         `json:"schema,omitempty"`
 	Values map[string]any `json:"values"`
 }
 
 type updateRowRequest struct {
+	Schema  string         `json:"schema,omitempty"`
 	Key     map[string]any `json:"key"`
 	Changes map[string]any `json:"changes"`
 }
 
 type deleteRowsRequest struct {
-	Keys []map[string]any `json:"keys"`
+	Schema string           `json:"schema,omitempty"`
+	Keys   []map[string]any `json:"keys"`
 }
 
 func handleQueryRows() http.HandlerFunc {
@@ -50,6 +53,7 @@ func handleQueryRows() http.HandlerFunc {
 
 		res, err := sess.Conn.QueryRows(r.Context(), db.RowQueryRequest{
 			Database:   r.PathValue("db"),
+			Schema:     strings.TrimSpace(q.Get("schema")),
 			Table:      r.PathValue("table"),
 			Page:       page,
 			PageSize:   pageSize,
@@ -79,7 +83,8 @@ func handleInsertRow() http.HandlerFunc {
 			return
 		}
 
-		affected, err := sess.Conn.InsertRow(r.Context(), r.PathValue("db"), r.PathValue("table"), req.Values)
+		ctx := db.WithSchema(r.Context(), firstNonEmpty(req.Schema, r.URL.Query().Get("schema")))
+		affected, err := sess.Conn.InsertRow(ctx, r.PathValue("db"), r.PathValue("table"), req.Values)
 		if err != nil {
 			writeDBError(w, err)
 			return
@@ -101,7 +106,8 @@ func handleUpdateRow() http.HandlerFunc {
 			return
 		}
 
-		affected, err := sess.Conn.UpdateRow(r.Context(), r.PathValue("db"), r.PathValue("table"), req.Key, req.Changes)
+		ctx := db.WithSchema(r.Context(), firstNonEmpty(req.Schema, r.URL.Query().Get("schema")))
+		affected, err := sess.Conn.UpdateRow(ctx, r.PathValue("db"), r.PathValue("table"), req.Key, req.Changes)
 		if err != nil {
 			writeDBError(w, err)
 			return
@@ -123,11 +129,21 @@ func handleDeleteRows() http.HandlerFunc {
 			return
 		}
 
-		affected, err := sess.Conn.DeleteRows(r.Context(), r.PathValue("db"), r.PathValue("table"), req.Keys)
+		ctx := db.WithSchema(r.Context(), firstNonEmpty(req.Schema, r.URL.Query().Get("schema")))
+		affected, err := sess.Conn.DeleteRows(ctx, r.PathValue("db"), r.PathValue("table"), req.Keys)
 		if err != nil {
 			writeDBError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]int64{"rowsAffected": affected})
 	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }

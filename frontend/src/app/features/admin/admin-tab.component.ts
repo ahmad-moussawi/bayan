@@ -142,7 +142,9 @@ const PRIVILEGE_LIST = [
                 <div class="mt-1 font-mono text-base font-semibold">{{ st.threadsConnected }}</div>
               </div>
               <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-                <div class="text-[11px] text-[var(--text-muted)]">Threads Running</div>
+                <div class="text-[11px] text-[var(--text-muted)]">
+                  {{ isPostgres() ? 'Active Queries' : 'Threads Running' }}
+                </div>
                 <div class="mt-1 font-mono text-base font-semibold">{{ st.threadsRunning }}</div>
               </div>
               <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
@@ -150,11 +152,15 @@ const PRIVILEGE_LIST = [
                 <div class="mt-1 font-mono text-base font-semibold">{{ qps() === null ? '-' : qps() }}</div>
               </div>
               <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-                <div class="text-[11px] text-[var(--text-muted)]">Total Questions</div>
+                <div class="text-[11px] text-[var(--text-muted)]">
+                  {{ isPostgres() ? 'Transactions' : 'Total Questions' }}
+                </div>
                 <div class="mt-1 font-mono text-base font-semibold">{{ st.questions }}</div>
               </div>
               <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-                <div class="text-[11px] text-[var(--text-muted)]">Slow Queries</div>
+                <div class="text-[11px] text-[var(--text-muted)]">
+                  {{ isPostgres() ? 'Deadlocks' : 'Slow Queries' }}
+                </div>
                 <div class="mt-1 font-mono text-base font-semibold">{{ st.slowQueries }}</div>
               </div>
             </div>
@@ -257,7 +263,7 @@ const PRIVILEGE_LIST = [
                   (click)="openCreateUserDialog()"
                   class="rounded bg-[var(--accent)] px-2.5 py-1 font-semibold text-white dark:text-slate-950"
                 >
-                  + Create User
+                  + Create {{ supportsUserHost() ? 'User' : 'Role' }}
                 </button>
               }
             </div>
@@ -269,9 +275,20 @@ const PRIVILEGE_LIST = [
                   class="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 hover:bg-[var(--bg-elevated)]/60"
                 >
                   <div class="min-w-0">
-                    <div class="truncate font-mono font-semibold">'{{ u.user }}'&#64;'{{ u.host }}'</div>
-                    <div class="text-[11px] text-[var(--text-muted)]">
-                      {{ u.plugin || 'default' }}
+                    <div class="truncate font-mono font-semibold">
+                      @if (supportsUserHost()) {
+                        '{{ u.user }}'&#64;'{{ u.host }}'
+                      } @else {
+                        {{ u.user }}
+                      }
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                      <span>{{ u.plugin || 'default' }}</span>
+                      @for (attr of u.attributes ?? []; track attr) {
+                        <span class="rounded bg-[var(--bg-elevated)] px-1 py-0.2 font-mono text-[9px] font-semibold">
+                          {{ attr }}
+                        </span>
+                      }
                       @if (u.locked) {
                         <span class="ml-1 text-red-600 dark:text-red-400">(locked)</span>
                       }
@@ -295,7 +312,13 @@ const PRIVILEGE_LIST = [
           <div cdkScrollable class="min-h-0 space-y-4 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 md:col-span-7">
             @if (selectedUser(); as sel) {
               <div>
-                <h2 class="text-sm font-semibold font-mono">'{{ sel.user }}'&#64;'{{ sel.host }}'</h2>
+                <h2 class="text-sm font-semibold font-mono">
+                  @if (supportsUserHost()) {
+                    '{{ sel.user }}'&#64;'{{ sel.host }}'
+                  } @else {
+                    {{ sel.user }}
+                  }
+                </h2>
                 <h3 class="mt-3 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Current Grants
                 </h3>
@@ -314,7 +337,7 @@ const PRIVILEGE_LIST = [
                     Grant / Revoke Privileges
                   </h3>
 
-                  <div class="grid grid-cols-2 gap-2">
+                  <div [class]="isPostgres() ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-2 gap-2'">
                     <label class="block">
                       <span class="mb-1 block text-[var(--text-muted)]">Database (* for global)</span>
                       <input
@@ -324,6 +347,17 @@ const PRIVILEGE_LIST = [
                         class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 font-mono"
                       />
                     </label>
+                    @if (isPostgres()) {
+                      <label class="block">
+                        <span class="mb-1 block text-[var(--text-muted)]">Schema (optional)</span>
+                        <input
+                          [(ngModel)]="privSchema"
+                          name="privSchema"
+                          placeholder="public"
+                          class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 font-mono"
+                        />
+                      </label>
+                    }
                     <label class="block">
                       <span class="mb-1 block text-[var(--text-muted)]">Table (* for all)</span>
                       <input
@@ -341,7 +375,7 @@ const PRIVILEGE_LIST = [
                   </datalist>
 
                   <div class="grid max-h-40 grid-cols-2 gap-1.5 overflow-y-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 sm:grid-cols-3">
-                    @for (p of privilegeList; track p) {
+                    @for (p of privilegeList(); track p) {
                       <label class="flex items-center gap-1.5">
                         <input
                           type="checkbox"
@@ -430,8 +464,17 @@ const PRIVILEGE_LIST = [
               <tbody class="divide-y divide-[var(--border-subtle)]">
                 @for (v of variables(); track v.name) {
                   <tr class="hover:bg-[var(--bg-elevated)]/60">
-                    <td class="px-3 py-1.5 font-mono font-semibold">{{ v.name }}</td>
-                    <td class="max-w-lg truncate px-3 py-1.5 font-mono text-[var(--text-muted)]">{{ v.value }}</td>
+                    <td class="px-3 py-1.5 font-mono font-semibold">
+                      <span [title]="v.description || ''">{{ v.name }}</span>
+                      @if (v.context) {
+                        <span class="ml-1.5 rounded bg-[var(--bg-elevated)] px-1 text-[9px] font-normal text-[var(--text-muted)]">
+                          {{ v.context }}
+                        </span>
+                      }
+                    </td>
+                    <td class="max-w-lg truncate px-3 py-1.5 font-mono text-[var(--text-muted)]">
+                      {{ v.value }}{{ v.unit ? ' ' + v.unit : '' }}
+                    </td>
                     @if (!isReadOnly()) {
                       <td class="px-3 py-1.5 text-right">
                         <button
@@ -458,21 +501,45 @@ const PRIVILEGE_LIST = [
         class="m-auto w-full max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
       >
         <form (ngSubmit)="submitCreateUser(false)" class="space-y-3 text-xs">
-          <h1 id="create-user-title" class="text-sm font-semibold">Create User</h1>
-          <div class="grid grid-cols-2 gap-2">
+          <h1 id="create-user-title" class="text-sm font-semibold">
+            Create {{ supportsUserHost() ? 'User' : 'Role' }}
+          </h1>
+          <div [class]="supportsUserHost() ? 'grid grid-cols-2 gap-2' : ''">
             <label class="block">
-              <span class="mb-1 block text-[var(--text-muted)]">Username</span>
+              <span class="mb-1 block text-[var(--text-muted)]">{{ supportsUserHost() ? 'Username' : 'Role Name' }}</span>
               <input [(ngModel)]="newUser" name="newUser" required autofocus class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 font-mono" />
             </label>
-            <label class="block">
-              <span class="mb-1 block text-[var(--text-muted)]">Host</span>
-              <input [(ngModel)]="newHost" name="newHost" required class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 font-mono" />
-            </label>
+            @if (supportsUserHost()) {
+              <label class="block">
+                <span class="mb-1 block text-[var(--text-muted)]">Host</span>
+                <input [(ngModel)]="newHost" name="newHost" required class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 font-mono" />
+              </label>
+            }
           </div>
           <label class="block">
             <span class="mb-1 block text-[var(--text-muted)]">Password</span>
             <input [(ngModel)]="newPassword" name="newPassword" type="password" class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5" />
           </label>
+          @if (isPostgres()) {
+            <div class="grid grid-cols-2 gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5">
+              <label class="flex items-center gap-1.5">
+                <input [(ngModel)]="newLogin" name="newLogin" type="checkbox" />
+                <span>LOGIN</span>
+              </label>
+              <label class="flex items-center gap-1.5">
+                <input [(ngModel)]="newSuperuser" name="newSuperuser" type="checkbox" />
+                <span>SUPERUSER</span>
+              </label>
+              <label class="flex items-center gap-1.5">
+                <input [(ngModel)]="newCreateDB" name="newCreateDB" type="checkbox" />
+                <span>CREATEDB</span>
+              </label>
+              <label class="flex items-center gap-1.5">
+                <input [(ngModel)]="newCreateRole" name="newCreateRole" type="checkbox" />
+                <span>CREATEROLE</span>
+              </label>
+            </div>
+          }
           @if (userModalSQL(); as sql) {
             <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 font-mono text-[11px]">{{ sql }}</pre>
           }
@@ -492,14 +559,20 @@ const PRIVILEGE_LIST = [
       >
         <div class="space-y-4 text-xs">
           <h1 id="drop-user-title" class="text-sm font-semibold text-red-600 dark:text-red-400">
-            Drop User '{{ dropTarget()?.user }}'&#64;'{{ dropTarget()?.host }}'?
+            @if (supportsUserHost()) {
+              Drop User '{{ dropTarget()?.user }}'&#64;'{{ dropTarget()?.host }}'?
+            } @else {
+              Drop Role '{{ dropTarget()?.user }}'?
+            }
           </h1>
           @if (userModalSQL(); as sql) {
             <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2 font-mono text-[11px]">{{ sql }}</pre>
           }
           <div class="flex justify-end gap-2">
             <button type="button" autofocus (click)="closeDropUserDialog()" class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5">Cancel</button>
-            <button type="button" (click)="confirmDropUser()" class="rounded bg-red-600 px-3 py-1.5 font-semibold text-white">Drop User</button>
+            <button type="button" (click)="confirmDropUser()" class="rounded bg-red-600 px-3 py-1.5 font-semibold text-white">
+              Drop {{ supportsUserHost() ? 'User' : 'Role' }}
+            </button>
           </div>
         </div>
       </dialog>
@@ -512,7 +585,7 @@ const PRIVILEGE_LIST = [
       >
         <form (ngSubmit)="submitVar(false)" class="space-y-3 text-xs">
           <h1 id="var-dialog-title" class="font-mono text-sm font-semibold">
-            SET GLOBAL {{ editingVarName }}
+            {{ isPostgres() ? 'ALTER SYSTEM SET' : 'SET GLOBAL' }} {{ editingVarName }}
           </h1>
           <input [(ngModel)]="editingVarValue" name="editingVarValue" autofocus class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono" />
           @if (varModalSQL(); as sql) {
@@ -543,6 +616,9 @@ export class AdminTabComponent {
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
+  readonly capabilities = computed(() => this.auth.session()?.capabilities);
+  readonly isPostgres = computed(() => this.capabilities()?.engine === 'postgres');
+  readonly supportsUserHost = computed(() => this.capabilities()?.supportsUserHost !== false);
 
   // Metrics & QPS
   readonly status = signal<ServerStatus | null>(null);
@@ -562,9 +638,13 @@ export class AdminTabComponent {
   readonly users = signal<UserAccount[]>([]);
   readonly selectedUser = signal<UserAccount | null>(null);
   readonly userGrants = signal<string[]>([]);
-  readonly privilegeList = PRIVILEGE_LIST;
+  readonly privilegeList = computed(() => {
+    const avail = this.capabilities()?.availablePrivileges;
+    return avail && avail.length > 0 ? avail : PRIVILEGE_LIST;
+  });
   readonly selectedPrivileges = signal<Set<string>>(new Set(['SELECT']));
   privDb = '*';
+  privSchema = '';
   privTable = '*';
   withGrantOption = false;
   readonly userPreviewSQL = signal<string | null>(null);
@@ -573,6 +653,10 @@ export class AdminTabComponent {
   newUser = '';
   newHost = '%';
   newPassword = '';
+  newSuperuser = false;
+  newCreateDB = false;
+  newCreateRole = false;
+  newLogin = true;
 
   // Variables
   readonly variables = signal<ServerVariable[]>([]);
@@ -725,6 +809,7 @@ export class AdminTabComponent {
         host: u.host,
         privileges: Array.from(this.selectedPrivileges()),
         database: this.privDb.trim() || '*',
+        schema: this.privSchema.trim() || undefined,
         table: this.privTable.trim() || '*',
         withGrantOption: this.withGrantOption,
         preview,
@@ -746,6 +831,10 @@ export class AdminTabComponent {
     this.newUser = '';
     this.newHost = '%';
     this.newPassword = '';
+    this.newSuperuser = false;
+    this.newCreateDB = false;
+    this.newCreateRole = false;
+    this.newLogin = true;
     this.userModalSQL.set(null);
     this.createUserDialogRef()?.nativeElement.showModal();
   }
@@ -762,6 +851,14 @@ export class AdminTabComponent {
         user: this.newUser.trim(),
         host: this.newHost.trim() || '%',
         password: this.newPassword,
+        ...(this.isPostgres()
+          ? {
+              superuser: this.newSuperuser,
+              createDb: this.newCreateDB,
+              createRole: this.newCreateRole,
+              login: this.newLogin,
+            }
+          : {}),
         preview,
       });
       if (preview) {
@@ -785,7 +882,11 @@ export class AdminTabComponent {
       const res = await this.api.dropUser(u.user, u.host, true);
       this.userModalSQL.set(res.sql);
     } catch {
-      this.userModalSQL.set(`DROP USER '${u.user}'@'${u.host}'`);
+      this.userModalSQL.set(
+        this.supportsUserHost()
+          ? `DROP USER '${u.user}'@'${u.host}'`
+          : `DROP ROLE "${u.user}"`
+      );
     }
     this.dropUserDialogRef()?.nativeElement.showModal();
   }

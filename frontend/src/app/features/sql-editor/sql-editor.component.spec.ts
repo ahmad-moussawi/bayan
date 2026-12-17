@@ -90,4 +90,24 @@ describe('SqlEditorComponent', () => {
       expect(values[values.length - 1]).toBe('SELECT 1;');
     });
   });
+
+  it('supports postgres dialect highlighting and Ctrl+Enter execution', async () => {
+    const fixture = TestBed.createComponent(SqlEditorComponent);
+    fixture.componentRef.setInput('dialect', 'postgres');
+    fixture.componentRef.setInput('value', 'SELECT now();');
+    const emitted: string[] = [];
+    fixture.componentInstance.runQuery.subscribe((sql) => emitted.push(sql));
+
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const contentEl = fixture.nativeElement.querySelector('.cm-content') as HTMLElement;
+    expect(contentEl.textContent).toBe('SELECT now();');
+    contentEl.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+    );
+    await vi.waitFor(() => {
+      expect(emitted).toEqual(['SELECT now();']);
+    });
+  });
 });

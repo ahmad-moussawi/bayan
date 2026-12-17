@@ -2,6 +2,28 @@ export interface DatabaseInfo {
   name: string;
   charset?: string;
   collation?: string;
+  owner?: string;
+  size?: number;
+  isTemplate?: boolean;
+}
+
+export interface SchemaInfo {
+  name: string;
+  owner?: string;
+  isSystem?: boolean;
+}
+
+export interface CreateSchemaRequest {
+  database?: string;
+  name: string;
+  owner?: string;
+  preview?: boolean;
+}
+
+export interface DatabaseOperationRequest {
+  database?: string;
+  action: string;
+  preview?: boolean;
 }
 
 export interface CharsetInfo {
@@ -15,18 +37,24 @@ export interface CreateDatabaseRequest {
   name: string;
   charset?: string;
   collation?: string;
+  owner?: string;
+  template?: string;
   preview?: boolean;
 }
 
 export interface ObjectSummary {
   name: string;
-  type: 'table' | 'view' | string;
+  schema?: string;
+  type: 'table' | 'view' | 'materialized_view' | string;
   engine?: string;
   rows?: number;
   dataLength?: number;
   indexLength?: number;
   dataFree?: number;
   totalSize?: number;
+  deadTuples?: number;
+  lastVacuum?: string;
+  lastAnalyze?: string;
   collation?: string;
   autoIncrement?: number;
   createTime?: string;
@@ -36,6 +64,7 @@ export interface ObjectSummary {
 
 export interface DatabaseObjects {
   database: string;
+  schemas?: SchemaInfo[];
   objects: ObjectSummary[];
   columns: Record<string, string[]>;
 }
@@ -70,6 +99,7 @@ export interface ForeignKeyInfo {
 
 export interface TableSchema {
   database: string;
+  schema?: string;
   name: string;
   engine?: string;
   collation?: string;
@@ -111,6 +141,7 @@ export interface ForeignKeySpec {
 
 export interface CreateTableRequest {
   database?: string;
+  schema?: string;
   name: string;
   engine?: string;
   charset?: string;
@@ -123,6 +154,7 @@ export interface CreateTableRequest {
 }
 
 export interface AlterTableRequest {
+  schema?: string;
   action:
     | 'add_column'
     | 'modify_column'
@@ -141,13 +173,29 @@ export interface AlterTableRequest {
 }
 
 export interface TableOperationRequest {
-  action: 'rename' | 'truncate' | 'drop' | 'optimize' | 'analyze' | 'check' | 'repair';
+  schema?: string;
+  action:
+    | 'rename'
+    | 'truncate'
+    | 'drop'
+    | 'optimize'
+    | 'analyze'
+    | 'check'
+    | 'repair'
+    | 'vacuum'
+    | 'vacuum_analyze'
+    | 'vacuum_full'
+    | 'reindex'
+    | string;
   newName?: string;
+  cascade?: boolean;
+  restartIdentity?: boolean;
   preview?: boolean;
 }
 
 export interface BatchTableOperationRequest {
   database?: string;
+  schema?: string;
   tables: string[];
   action: 'truncate' | 'drop' | 'optimize' | 'analyze' | 'check' | 'repair' | string;
   ignoreForeignKeys?: boolean;
@@ -160,6 +208,7 @@ export interface BatchTableOperationRequest {
 export interface ExportOptions {
   exportId?: string;
   database: string;
+  schema?: string;
   tables?: string[];
   format: 'sql' | 'csv' | 'json';
   includeStructure?: boolean;
@@ -168,14 +217,17 @@ export interface ExportOptions {
   lineEnding?: 'lf' | 'crlf';
   gzip?: boolean;
   dropTable?: boolean;
+  dropCascade?: boolean;
   createIfNotExists?: boolean;
+  createSchema?: boolean;
   createDatabase?: boolean;
   disableForeignKeys?: boolean;
   lockTables?: boolean;
-  insertMode?: 'insert' | 'insert_ignore' | 'replace';
+  insertMode?: 'insert' | 'insert_ignore' | 'replace' | 'on_conflict_nothing' | 'copy';
   completeInserts?: boolean;
   singleTransaction?: boolean;
   includeAutoInc?: boolean;
+  resetSequences?: boolean;
 }
 
 export interface DDLResult {
@@ -185,10 +237,17 @@ export interface DDLResult {
   rows?: unknown[][];
 }
 
-export type ProgrammableKind = 'view' | 'trigger' | 'procedure' | 'function' | 'event';
+export type ProgrammableKind =
+  | 'view'
+  | 'materialized_view'
+  | 'trigger'
+  | 'procedure'
+  | 'function'
+  | 'event';
 
 export interface ProgrammableSummary {
   name: string;
+  schema?: string;
   kind: ProgrammableKind | string;
   table?: string;
   timing?: string;
@@ -231,6 +290,7 @@ export interface RowPage {
 export interface ExecuteQueryRequest {
   queryId?: string;
   database?: string;
+  schema?: string;
   sql: string;
   maxRows?: number;
 }
@@ -283,8 +343,9 @@ export interface ExplainResult {
 }
 
 export interface SearchResult {
-  kind: 'database' | 'table' | 'view' | 'column' | 'routine' | string;
+  kind: 'database' | 'table' | 'view' | 'materialized_view' | 'column' | 'routine' | string;
   database: string;
+  schema?: string;
   table?: string;
   name: string;
   detail?: string;
@@ -313,12 +374,17 @@ export interface UserAccount {
   host: string;
   plugin?: string;
   locked?: boolean;
+  attributes?: string[];
 }
 
 export interface CreateUserRequest {
   user: string;
   host: string;
   password: string;
+  superuser?: boolean;
+  createDb?: boolean;
+  createRole?: boolean;
+  login?: boolean;
   preview?: boolean;
 }
 
@@ -328,6 +394,7 @@ export interface PrivilegeChangeRequest {
   host: string;
   privileges: string[];
   database: string;
+  schema?: string;
   table: string;
   withGrantOption?: boolean;
   preview?: boolean;
@@ -358,4 +425,7 @@ export interface ServerStatus {
 export interface ServerVariable {
   name: string;
   value: string;
+  unit?: string;
+  context?: string;
+  description?: string;
 }

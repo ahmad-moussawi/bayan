@@ -134,10 +134,14 @@ func handleCreateUser() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
 		var body struct {
-			User     string `json:"user"`
-			Host     string `json:"host"`
-			Password string `json:"password"`
-			Preview  bool   `json:"preview"`
+			User       string `json:"user"`
+			Host       string `json:"host"`
+			Password   string `json:"password"`
+			Superuser  bool   `json:"superuser"`
+			CreateDB   bool   `json:"createDb"`
+			CreateRole bool   `json:"createRole"`
+			Login      *bool  `json:"login"`
+			Preview    bool   `json:"preview"`
 		}
 		if err := decodeJSON(w, r, &body); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
@@ -147,10 +151,14 @@ func handleCreateUser() http.HandlerFunc {
 			return
 		}
 		res, err := sess.Conn.CreateUser(r.Context(), db.CreateUserRequest{
-			User:     body.User,
-			Host:     body.Host,
-			Password: body.Password,
-			Preview:  body.Preview,
+			User:       body.User,
+			Host:       body.Host,
+			Password:   body.Password,
+			Superuser:  body.Superuser,
+			CreateDB:   body.CreateDB,
+			CreateRole: body.CreateRole,
+			Login:      body.Login,
+			Preview:    body.Preview,
 		})
 		if err != nil {
 			writeDBError(w, err)
