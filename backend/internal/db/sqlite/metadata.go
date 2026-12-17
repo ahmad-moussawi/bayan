@@ -43,42 +43,53 @@ func (c *Conn) ListDatabases(ctx context.Context) ([]db.DatabaseInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: list databases: %w", err)
 	}
-	defer rows.Close()
 
-	var encoding string
-	_ = c.db.QueryRowContext(ctx, "PRAGMA encoding").Scan(&encoding)
-
-	var out []db.DatabaseInfo
+	type rawDB struct {
+		name string
+		file string
+	}
+	var raw []rawDB
 	for rows.Next() {
 		var seq int
 		var name, file string
 		if scanErr := rows.Scan(&seq, &name, &file); scanErr != nil {
+			rows.Close()
 			return nil, fmt.Errorf("sqlite: scan database_list: %w", scanErr)
 		}
 		if strings.EqualFold(name, "temp") {
 			continue
 		}
+		raw = append(raw, rawDB{name: name, file: file})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("sqlite: list databases: %w", err)
+	}
+	rows.Close()
+
+	var encoding string
+	_ = c.db.QueryRowContext(ctx, "PRAGMA encoding").Scan(&encoding)
+
+	out := make([]db.DatabaseInfo, 0, len(raw))
+	for _, r := range raw {
 		var size int64
-		if file != "" {
-			if info, statErr := os.Stat(file); statErr == nil {
+		if r.file != "" {
+			if info, statErr := os.Stat(r.file); statErr == nil {
 				size = info.Size()
 			}
 		}
 		if size == 0 {
 			var pageCount, pageSize int64
-			if c.db.QueryRowContext(ctx, fmt.Sprintf("PRAGMA %s.page_count", QuoteIdentifier(name))).Scan(&pageCount) == nil &&
-				c.db.QueryRowContext(ctx, fmt.Sprintf("PRAGMA %s.page_size", QuoteIdentifier(name))).Scan(&pageSize) == nil {
+			if c.db.QueryRowContext(ctx, fmt.Sprintf("PRAGMA %s.page_count", QuoteIdentifier(r.name))).Scan(&pageCount) == nil &&
+				c.db.QueryRowContext(ctx, fmt.Sprintf("PRAGMA %s.page_size", QuoteIdentifier(r.name))).Scan(&pageSize) == nil {
 				size = pageCount * pageSize
 			}
 		}
 		out = append(out, db.DatabaseInfo{
-			Name:    name,
+			Name:    r.name,
 			Charset: encoding,
 			Size:    size,
 		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("sqlite: list databases: %w", err)
 	}
 	return out, nil
 }
@@ -116,7 +127,6 @@ func (c *Conn) ListObjects(ctx context.Context, database string) (*db.DatabaseOb
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: list objects in %s: %w", dbName, err)
 	}
-	defer rows.Close()
 
 	type rawObj struct {
 		name string
@@ -127,13 +137,16 @@ func (c *Conn) ListObjects(ctx context.Context, database string) (*db.DatabaseOb
 	for rows.Next() {
 		var o rawObj
 		if scanErr := rows.Scan(&o.name, &o.typ, &o.sql); scanErr != nil {
+			rows.Close()
 			return nil, fmt.Errorf("sqlite: scan object: %w", scanErr)
 		}
 		raw = append(raw, o)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, fmt.Errorf("sqlite: list objects: %w", err)
 	}
+	rows.Close()
 
 	statCounts := c.loadStat1Counts(ctx, dbName)
 	dbstatSizes := c.loadDBStatSizes(ctx)
@@ -317,7 +330,6 @@ func (c *Conn) GetTableSchema(ctx context.Context, database, table string) (*db.
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: inspect columns %s.%s: %w", dbName, tblName, err)
 	}
-	defer xinfoRows.Close()
 
 	type pkColOrder struct {
 		name string
@@ -330,6 +342,7 @@ func (c *Conn) GetTableSchema(ctx context.Context, database, table string) (*db.
 		var cname, ctype string
 		var dflt sql.NullString
 		if scanErr := xinfoRows.Scan(&cid, &cname, &ctype, &notnull, &dflt, &pk, &hidden); scanErr != nil {
+			xinfoRows.Close()
 			return nil, fmt.Errorf("sqlite: scan column info: %w", scanErr)
 		}
 		if hidden == 1 {
@@ -363,8 +376,10 @@ func (c *Conn) GetTableSchema(ctx context.Context, database, table string) (*db.
 		schema.Columns = append(schema.Columns, col)
 	}
 	if err := xinfoRows.Err(); err != nil {
+		xinfoRows.Close()
 		return nil, fmt.Errorf("sqlite: inspect columns: %w", err)
 	}
+	xinfoRows.Close()
 
 	sort.Slice(pkCols, func(i, j int) bool { return pkCols[i].pos < pkCols[j].pos })
 	if len(pkCols) > 0 {
@@ -383,7 +398,6 @@ func (c *Conn) GetTableSchema(ctx context.Context, database, table string) (*db.
 
 	idxRows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA %s.index_list(%s)", QuoteIdentifier(dbName), quoteStringLiteral(tblName)))
 	if err == nil {
-		defer idxRows.Close()
 		type rawIdx struct {
 			name   string
 			unique bool
@@ -400,6 +414,7 @@ func (c *Conn) GetTableSchema(ctx context.Context, database, table string) (*db.
 				idxList = append(idxList, rawIdx{name: name, unique: unique == 1, origin: origin})
 			}
 		}
+		idxRows.Close()
 		for _, idx := range idxList {
 			cols := c.fetchIndexColumns(ctx, dbName, idx.name)
 			if len(cols) > 0 {
@@ -416,24 +431,46 @@ func (c *Conn) GetTableSchema(ctx context.Context, database, table string) (*db.
 
 	fkRows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA %s.foreign_key_list(%s)", QuoteIdentifier(dbName), quoteStringLiteral(tblName)))
 	if err == nil {
-		defer fkRows.Close()
+		type rawFK struct {
+			id       int
+			seq      int
+			refTable string
+			fromCol  string
+			toCol    string
+			onUpdate string
+			onDelete string
+		}
+		var rawFKs []rawFK
 		for fkRows.Next() {
 			var id, seq int
 			var refTable, fromCol, toCol, onUpdate, onDelete, match string
 			if fkRows.Scan(&id, &seq, &refTable, &fromCol, &toCol, &onUpdate, &onDelete, &match) == nil {
-				if toCol == "" {
-					toCol = c.lookupFirstPKColumn(ctx, dbName, refTable)
-				}
-				fkName := fmt.Sprintf("fk_%s_%d_%d", tblName, id, seq)
-				schema.ForeignKeys = append(schema.ForeignKeys, db.ForeignKeyInfo{
-					Name:             fkName,
-					Column:           fromCol,
-					ReferencedTable:  refTable,
-					ReferencedColumn: toCol,
-					OnUpdate:         onUpdate,
-					OnDelete:         onDelete,
+				rawFKs = append(rawFKs, rawFK{
+					id:       id,
+					seq:      seq,
+					refTable: refTable,
+					fromCol:  fromCol,
+					toCol:    toCol,
+					onUpdate: onUpdate,
+					onDelete: onDelete,
 				})
 			}
+		}
+		fkRows.Close()
+		for _, fk := range rawFKs {
+			toCol := fk.toCol
+			if toCol == "" {
+				toCol = c.lookupFirstPKColumn(ctx, dbName, fk.refTable)
+			}
+			fkName := fmt.Sprintf("fk_%s_%d_%d", tblName, fk.id, fk.seq)
+			schema.ForeignKeys = append(schema.ForeignKeys, db.ForeignKeyInfo{
+				Name:             fkName,
+				Column:           fk.fromCol,
+				ReferencedTable:  fk.refTable,
+				ReferencedColumn: toCol,
+				OnUpdate:         fk.onUpdate,
+				OnDelete:         fk.onDelete,
+			})
 		}
 	}
 

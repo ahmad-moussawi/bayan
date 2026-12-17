@@ -1248,7 +1248,7 @@ func (c *Conn) DatabaseOperation(ctx context.Context, req db.DatabaseOperationRe
 	case "analyze":
 		sqlStr = "ANALYZE " + qDB
 	case "reindex":
-		sqlStr = "REINDEX " + qDB
+		sqlStr = "REINDEX"
 	case "optimize":
 		sqlStr = "PRAGMA optimize"
 	case "wal_checkpoint":
