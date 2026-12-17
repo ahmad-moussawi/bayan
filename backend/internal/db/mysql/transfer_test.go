@@ -98,3 +98,42 @@ func TestValidateExplainableStatement(t *testing.T) {
 		t.Error("expected error for empty SQL in EXPLAIN")
 	}
 }
+
+func TestTransformCreateTableDDLAndInsertMode(t *testing.T) {
+	ddl := "CREATE TABLE `orders` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB AUTO_INCREMENT=42 DEFAULT CHARSET=utf8mb4"
+
+	gotIfNotExists := transformCreateTableDDL(ddl, true, true)
+	if !strings.HasPrefix(gotIfNotExists, "CREATE TABLE IF NOT EXISTS `orders`") {
+		t.Errorf("ifNotExists DDL = %q", gotIfNotExists)
+	}
+	if !strings.Contains(gotIfNotExists, "AUTO_INCREMENT=42") {
+		t.Errorf("expected table AUTO_INCREMENT=42 preserved when includeAutoInc=true")
+	}
+
+	// Stripping table AUTO_INCREMENT=N must leave column AUTO_INCREMENT intact.
+	gotNoAI := transformCreateTableDDL(ddl, true, false)
+	if strings.Contains(gotNoAI, "AUTO_INCREMENT=42") {
+		t.Errorf("expected AUTO_INCREMENT=42 stripped, got %q", gotNoAI)
+	}
+	if !strings.Contains(gotNoAI, "`id` bigint NOT NULL AUTO_INCREMENT") {
+		t.Errorf("column AUTO_INCREMENT must remain intact, got %q", gotNoAI)
+	}
+
+	// Idempotent if CREATE TABLE IF NOT EXISTS already exists.
+	if again := transformCreateTableDDL(gotIfNotExists, true, true); strings.Count(again, "IF NOT EXISTS") != 1 {
+		t.Errorf("expected idempotent IF NOT EXISTS, got %q", again)
+	}
+
+	if kw, err := normalizeInsertKeyword(""); err != nil || kw != "INSERT INTO" {
+		t.Errorf("empty insertMode = %q, err=%v", kw, err)
+	}
+	if kw, err := normalizeInsertKeyword("insert_ignore"); err != nil || kw != "INSERT IGNORE INTO" {
+		t.Errorf("insert_ignore = %q, err=%v", kw, err)
+	}
+	if kw, err := normalizeInsertKeyword("replace"); err != nil || kw != "REPLACE INTO" {
+		t.Errorf("replace = %q, err=%v", kw, err)
+	}
+	if _, err := normalizeInsertKeyword("upsert"); err == nil {
+		t.Error("expected error for invalid insertMode")
+	}
+}

@@ -133,6 +133,20 @@ export class CommandPaletteComponent {
         action: () => this.schemaStore.requestOpenDbDialog(),
       },
       {
+        id: 'cmd:db-overview',
+        badge: 'CMD',
+        title: 'Database Tables & Sizes',
+        subtitle: this.schemaStore.activeDatabase() || 'Select a database',
+        action: () => {
+          const activeDb = this.schemaStore.activeDatabase();
+          if (activeDb) {
+            this.workspace.openDatabaseTab(activeDb);
+          } else {
+            this.schemaStore.requestOpenDbDialog();
+          }
+        },
+      },
+      {
         id: 'cmd:sql',
         badge: 'CMD',
         title: 'New SQL Query Tab',
@@ -286,6 +300,7 @@ export class CommandPaletteComponent {
   private activateSearchResult(r: SearchResult): void {
     if (r.kind === 'database') {
       this.schemaStore.openDatabase(r.database);
+      this.workspace.openDatabaseTab(r.database);
       return;
     }
     this.schemaStore.setActiveDatabase(r.database);

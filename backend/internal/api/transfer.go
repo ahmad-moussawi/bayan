@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,24 @@ import (
 	"woodb/internal/db"
 	"woodb/internal/session"
 )
+
+func optionalQueryBool(q url.Values, key string) *bool {
+	raw, exists := q[key]
+	if !exists || len(raw) == 0 {
+		return nil
+	}
+	v := strings.TrimSpace(raw[0])
+	if v == "" {
+		return nil
+	}
+	b := v != "false" && v != "0"
+	return &b
+}
+
+func queryBoolTrue(q url.Values, key string) bool {
+	v := strings.TrimSpace(q.Get(key))
+	return strings.EqualFold(v, "true") || v == "1"
+}
 
 func handleExport() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -82,13 +101,22 @@ func handleExport() http.HandlerFunc {
 		}
 
 		err := sess.Conn.Export(r.Context(), db.ExportRequest{
-			Database:         database,
-			Tables:           tables,
-			Format:           format,
-			IncludeStructure: includeStructure,
-			IncludeData:      includeData,
-			BatchSize:        batchSize,
-			LineEnding:       lineEnding,
+			Database:           database,
+			Tables:             tables,
+			Format:             format,
+			IncludeStructure:   includeStructure,
+			IncludeData:        includeData,
+			BatchSize:          batchSize,
+			LineEnding:         lineEnding,
+			DropTable:          optionalQueryBool(q, "dropTable"),
+			CreateIfNotExists:  queryBoolTrue(q, "createIfNotExists"),
+			CreateDatabase:     queryBoolTrue(q, "createDatabase"),
+			DisableForeignKeys: optionalQueryBool(q, "disableForeignKeys"),
+			LockTables:         queryBoolTrue(q, "lockTables"),
+			InsertMode:         strings.TrimSpace(q.Get("insertMode")),
+			CompleteInserts:    optionalQueryBool(q, "completeInserts"),
+			SingleTransaction:  queryBoolTrue(q, "singleTransaction"),
+			IncludeAutoInc:     optionalQueryBool(q, "includeAutoInc"),
 		}, dst)
 
 		if gw != nil {

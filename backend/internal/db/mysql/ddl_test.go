@@ -202,4 +202,65 @@ func TestBuildAlterTableAndOperationsSQL(t *testing.T) {
 	if err != nil || dropProg != "DROP PROCEDURE `app`.`sp_sync`" {
 		t.Errorf("dropProg = %q, err=%v", dropProg, err)
 	}
+
+	opRepair, err := buildTableOperationSQL(db.TableOperationRequest{
+		Database: "app",
+		Table:    "users",
+		Action:   "repair",
+	})
+	if err != nil || opRepair != "REPAIR TABLE `app`.`users`" {
+		t.Errorf("repair = %q, err=%v", opRepair, err)
+	}
+}
+
+func TestBuildBatchTableOperationStatements(t *testing.T) {
+	stmts, preview, isQuery, err := buildBatchTableOperationStatements(db.BatchTableOperationRequest{
+		Database:          "app",
+		Tables:            []string{"orders", "users", "orders"},
+		Action:            "truncate",
+		IgnoreForeignKeys: true,
+	})
+	if err != nil {
+		t.Fatalf("batch truncate error: %v", err)
+	}
+	if isQuery || len(stmts) != 2 {
+		t.Fatalf("unexpected stmts=%v isQuery=%v", stmts, isQuery)
+	}
+	wantPreview := "SET FOREIGN_KEY_CHECKS = 0;\nTRUNCATE TABLE `app`.`orders`;\nTRUNCATE TABLE `app`.`users`;\nSET FOREIGN_KEY_CHECKS = 1;"
+	if preview != wantPreview {
+		t.Errorf("truncate preview =\n%s\nwant:\n%s", preview, wantPreview)
+	}
+
+	_, dropPreview, isQuery, err := buildBatchTableOperationStatements(db.BatchTableOperationRequest{
+		Database:          "app",
+		Tables:            []string{"orders", "users"},
+		Action:            "drop",
+		IfExists:          true,
+		IgnoreForeignKeys: true,
+	})
+	if err != nil || isQuery {
+		t.Fatalf("batch drop error: %v isQuery=%v", err, isQuery)
+	}
+	wantDrop := "SET FOREIGN_KEY_CHECKS = 0;\nDROP TABLE IF EXISTS `app`.`orders`, `app`.`users`;\nSET FOREIGN_KEY_CHECKS = 1;"
+	if dropPreview != wantDrop {
+		t.Errorf("drop preview =\n%s\nwant:\n%s", dropPreview, wantDrop)
+	}
+
+	_, maintPreview, isQuery, err := buildBatchTableOperationStatements(db.BatchTableOperationRequest{
+		Database: "app",
+		Tables:   []string{"orders", "users"},
+		Action:   "optimize",
+	})
+	if err != nil || !isQuery || maintPreview != "OPTIMIZE TABLE `app`.`orders`, `app`.`users`;" {
+		t.Fatalf("batch optimize unexpected: preview=%q isQuery=%v err=%v", maintPreview, isQuery, err)
+	}
+
+	if _, _, _, err := buildBatchTableOperationStatements(db.BatchTableOperationRequest{
+		Database: "app",
+		Tables:   []string{"orders"},
+		Action:   "drop",
+		Cascade:  true,
+	}); err == nil {
+		t.Fatal("expected error for unsupported Cascade option in mysql")
+	}
 }

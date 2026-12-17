@@ -60,6 +60,9 @@ func (noopConn) AlterTable(context.Context, db.AlterTableRequest) (*db.DDLResult
 func (noopConn) TableOperation(context.Context, db.TableOperationRequest) (*db.DDLResult, error) {
 	return nil, nil
 }
+func (noopConn) BatchTableOperation(context.Context, db.BatchTableOperationRequest) (*db.DDLResult, error) {
+	return nil, nil
+}
 func (noopConn) ShowCreateTable(context.Context, string, string) (string, error) { return "", nil }
 func (noopConn) ListProgrammables(context.Context, string) (*db.DatabaseProgrammables, error) {
 	return nil, nil

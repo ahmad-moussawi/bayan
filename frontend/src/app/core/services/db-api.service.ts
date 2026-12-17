@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   AlterTableRequest,
+  BatchTableOperationRequest,
   CharsetInfo,
   CreateDatabaseRequest,
   CreateTableRequest,
@@ -14,6 +15,7 @@ import {
   ExecuteQueryRequest,
   ExecuteQueryResponse,
   ExplainResult,
+  ExportOptions,
   ImportProgressEvent,
   PrivilegeChangeRequest,
   ProcessInfo,
@@ -101,6 +103,18 @@ export class DbApiService {
     return firstValueFrom(
       this.http.post<DDLResult>(
         `/api/v1/databases/${enc(database)}/tables/${enc(table)}/operations`,
+        req
+      )
+    );
+  }
+
+  async batchTableOperation(
+    database: string,
+    req: Omit<BatchTableOperationRequest, 'database'>
+  ): Promise<DDLResult> {
+    return firstValueFrom(
+      this.http.post<DDLResult>(
+        `/api/v1/databases/${enc(database)}/tables/batch-operations`,
         req
       )
     );
@@ -344,16 +358,7 @@ export class DbApiService {
     );
   }
 
-  buildExportUrl(opts: {
-    database: string;
-    tables?: string[];
-    format: 'sql' | 'csv' | 'json';
-    includeStructure?: boolean;
-    includeData?: boolean;
-    batchSize?: number;
-    lineEnding?: 'lf' | 'crlf';
-    gzip?: boolean;
-  }): string {
+  buildExportUrl(opts: ExportOptions): string {
     const params = new URLSearchParams();
     params.set('database', opts.database);
     params.set('format', opts.format);
@@ -375,19 +380,39 @@ export class DbApiService {
     if (opts.gzip) {
       params.set('gzip', 'true');
     }
+    if (opts.dropTable !== undefined) {
+      params.set('dropTable', String(opts.dropTable));
+    }
+    if (opts.createIfNotExists) {
+      params.set('createIfNotExists', 'true');
+    }
+    if (opts.createDatabase) {
+      params.set('createDatabase', 'true');
+    }
+    if (opts.disableForeignKeys !== undefined) {
+      params.set('disableForeignKeys', String(opts.disableForeignKeys));
+    }
+    if (opts.lockTables) {
+      params.set('lockTables', 'true');
+    }
+    if (opts.insertMode) {
+      params.set('insertMode', opts.insertMode);
+    }
+    if (opts.completeInserts !== undefined) {
+      params.set('completeInserts', String(opts.completeInserts));
+    }
+    if (opts.singleTransaction) {
+      params.set('singleTransaction', 'true');
+    }
+    if (opts.includeAutoInc !== undefined) {
+      params.set('includeAutoInc', String(opts.includeAutoInc));
+    }
     return `/api/v1/transfer/export?${params.toString()}`;
   }
 
-  async desktopExport(opts: {
-    database: string;
-    tables?: string[];
-    format: 'sql' | 'csv' | 'json';
-    includeStructure?: boolean;
-    includeData?: boolean;
-    batchSize?: number;
-    lineEnding?: 'lf' | 'crlf';
-    gzip?: boolean;
-  }): Promise<{ cancelled?: boolean; savedPath?: string }> {
+  async desktopExport(
+    opts: ExportOptions
+  ): Promise<{ cancelled?: boolean; savedPath?: string }> {
     return firstValueFrom(
       this.http.post<{ cancelled?: boolean; savedPath?: string }>(
         '/api/v1/desktop/export',

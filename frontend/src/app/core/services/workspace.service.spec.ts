@@ -119,4 +119,21 @@ describe('WorkspaceService', () => {
     expect(workspace.tabs().map((t) => t.id)).toEqual(['overview', 'sql-1']);
     expect(workspace.canCloseAllTabs()).toBe(false);
   });
+
+  it('opens and closes database overview tabs cleanly', () => {
+    TestBed.configureTestingModule({});
+    const workspace = TestBed.inject(WorkspaceService);
+
+    workspace.openDatabaseTab('app');
+    workspace.openTableTab('app', 'users');
+    workspace.openDatabaseTab('app');
+
+    const dbTabs = workspace.tabs().filter((t) => t.kind === 'database');
+    expect(dbTabs.length).toBe(1);
+    expect(dbTabs[0].id).toBe('database:app');
+    expect(workspace.activeTabId()).toBe('database:app');
+
+    workspace.closeTabsForDatabase('app');
+    expect(workspace.tabs().some((t) => t.database === 'app')).toBe(false);
+  });
 });

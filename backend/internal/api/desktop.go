@@ -23,14 +23,23 @@ type DesktopHooks struct {
 }
 
 type desktopExportHTTPRequest struct {
-	Database         string   `json:"database"`
-	Tables           []string `json:"tables"`
-	Format           string   `json:"format"`
-	IncludeStructure *bool    `json:"includeStructure"`
-	IncludeData      *bool    `json:"includeData"`
-	BatchSize        int      `json:"batchSize"`
-	LineEnding       string   `json:"lineEnding"`
-	Gzip             bool     `json:"gzip"`
+	Database           string   `json:"database"`
+	Tables             []string `json:"tables"`
+	Format             string   `json:"format"`
+	IncludeStructure   *bool    `json:"includeStructure"`
+	IncludeData        *bool    `json:"includeData"`
+	BatchSize          int      `json:"batchSize"`
+	LineEnding         string   `json:"lineEnding"`
+	Gzip               bool     `json:"gzip"`
+	DropTable          *bool    `json:"dropTable"`
+	CreateIfNotExists  bool     `json:"createIfNotExists"`
+	CreateDatabase     bool     `json:"createDatabase"`
+	DisableForeignKeys *bool    `json:"disableForeignKeys"`
+	LockTables         bool     `json:"lockTables"`
+	InsertMode         string   `json:"insertMode"`
+	CompleteInserts    *bool    `json:"completeInserts"`
+	SingleTransaction  bool     `json:"singleTransaction"`
+	IncludeAutoInc     *bool    `json:"includeAutoInc"`
 }
 
 type desktopImportHTTPRequest struct {
@@ -146,13 +155,22 @@ func handleDesktopExport(hooks *DesktopHooks) http.HandlerFunc {
 		includeData := req.IncludeData == nil || *req.IncludeData
 
 		exportErr := sess.Conn.Export(r.Context(), db.ExportRequest{
-			Database:         database,
-			Tables:           tables,
-			Format:           format,
-			IncludeStructure: includeStructure,
-			IncludeData:      includeData,
-			BatchSize:        req.BatchSize,
-			LineEnding:       req.LineEnding,
+			Database:           database,
+			Tables:             tables,
+			Format:             format,
+			IncludeStructure:   includeStructure,
+			IncludeData:        includeData,
+			BatchSize:          req.BatchSize,
+			LineEnding:         req.LineEnding,
+			DropTable:          req.DropTable,
+			CreateIfNotExists:  req.CreateIfNotExists,
+			CreateDatabase:     req.CreateDatabase,
+			DisableForeignKeys: req.DisableForeignKeys,
+			LockTables:         req.LockTables,
+			InsertMode:         req.InsertMode,
+			CompleteInserts:    req.CompleteInserts,
+			SingleTransaction:  req.SingleTransaction,
+			IncludeAutoInc:     req.IncludeAutoInc,
 		}, dst)
 
 		if gw != nil {

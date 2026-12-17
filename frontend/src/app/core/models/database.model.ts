@@ -23,6 +23,15 @@ export interface ObjectSummary {
   type: 'table' | 'view' | string;
   engine?: string;
   rows?: number;
+  dataLength?: number;
+  indexLength?: number;
+  dataFree?: number;
+  totalSize?: number;
+  collation?: string;
+  autoIncrement?: number;
+  createTime?: string;
+  updateTime?: string;
+  comment?: string;
 }
 
 export interface DatabaseObjects {
@@ -132,9 +141,40 @@ export interface AlterTableRequest {
 }
 
 export interface TableOperationRequest {
-  action: 'rename' | 'truncate' | 'drop' | 'optimize' | 'analyze' | 'check';
+  action: 'rename' | 'truncate' | 'drop' | 'optimize' | 'analyze' | 'check' | 'repair';
   newName?: string;
   preview?: boolean;
+}
+
+export interface BatchTableOperationRequest {
+  database?: string;
+  tables: string[];
+  action: 'truncate' | 'drop' | 'optimize' | 'analyze' | 'check' | 'repair' | string;
+  ignoreForeignKeys?: boolean;
+  cascade?: boolean;
+  restartIdentity?: boolean;
+  ifExists?: boolean;
+  preview?: boolean;
+}
+
+export interface ExportOptions {
+  database: string;
+  tables?: string[];
+  format: 'sql' | 'csv' | 'json';
+  includeStructure?: boolean;
+  includeData?: boolean;
+  batchSize?: number;
+  lineEnding?: 'lf' | 'crlf';
+  gzip?: boolean;
+  dropTable?: boolean;
+  createIfNotExists?: boolean;
+  createDatabase?: boolean;
+  disableForeignKeys?: boolean;
+  lockTables?: boolean;
+  insertMode?: 'insert' | 'insert_ignore' | 'replace';
+  completeInserts?: boolean;
+  singleTransaction?: boolean;
+  includeAutoInc?: boolean;
 }
 
 export interface DDLResult {

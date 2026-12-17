@@ -48,6 +48,9 @@ func (s *stubConn) AlterTable(context.Context, db.AlterTableRequest) (*db.DDLRes
 func (s *stubConn) TableOperation(context.Context, db.TableOperationRequest) (*db.DDLResult, error) {
 	return nil, nil
 }
+func (s *stubConn) BatchTableOperation(context.Context, db.BatchTableOperationRequest) (*db.DDLResult, error) {
+	return nil, nil
+}
 func (s *stubConn) ShowCreateTable(context.Context, string, string) (string, error) {
 	return "", nil
 }

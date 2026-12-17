@@ -8,9 +8,10 @@ import {
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ImportProgressEvent } from '../../core/models/database.model';
+import { ExportOptions, ImportProgressEvent } from '../../core/models/database.model';
 import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
 import { DbApiService } from '../../core/services/db-api.service';
@@ -179,6 +180,101 @@ import { SchemaStoreService } from '../../core/services/schema-store.service';
                 <span>Compress with Gzip (.gz)</span>
               </label>
             </div>
+
+            @if (exportFormat() === 'sql' && hasAdvancedExportOptions()) {
+              @if (exportCaps(); as expCaps) {
+                <details
+                  data-testid="advanced-export-options"
+                  class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3"
+                >
+                  <summary class="cursor-pointer font-semibold text-[var(--text-primary)] select-none">
+                    Advanced SQL Options
+                  </summary>
+
+                  <div class="mt-3 grid gap-4 sm:grid-cols-2">
+                    @if (includeStructure) {
+                      <div class="space-y-2">
+                        <div class="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          Structure
+                        </div>
+                        @if (expCaps.createDatabase) {
+                          <label class="flex items-center gap-2">
+                            <input [(ngModel)]="createDatabase" name="expCreateDatabase" type="checkbox" />
+                            <span>Include CREATE DATABASE / USE</span>
+                          </label>
+                        }
+                        @if (expCaps.dropTable) {
+                          <label class="flex items-center gap-2">
+                            <input [(ngModel)]="dropTable" name="expDropTable" type="checkbox" />
+                            <span>Add DROP TABLE IF EXISTS</span>
+                          </label>
+                        }
+                        @if (expCaps.createIfNotExists) {
+                          <label class="flex items-center gap-2">
+                            <input [(ngModel)]="createIfNotExists" name="expCreateIfNotExists" type="checkbox" />
+                            <span>Use CREATE TABLE IF NOT EXISTS</span>
+                          </label>
+                        }
+                        @if (expCaps.includeAutoInc) {
+                          <label class="flex items-center gap-2">
+                            <input [(ngModel)]="includeAutoInc" name="expIncludeAutoInc" type="checkbox" />
+                            <span>Include AUTO_INCREMENT value</span>
+                          </label>
+                        }
+                      </div>
+                    }
+
+                    <div class="space-y-2">
+                      <div class="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Data &amp; Transaction
+                      </div>
+                      @if (includeData && (expCaps.insertIgnore || expCaps.replaceInto)) {
+                        <label class="block">
+                          <span class="mb-1 block text-[var(--text-muted)]">Insert Statement Mode</span>
+                          <select
+                            [(ngModel)]="insertMode"
+                            name="expInsertMode"
+                            class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
+                          >
+                            <option value="insert">INSERT INTO</option>
+                            @if (expCaps.insertIgnore) {
+                              <option value="insert_ignore">INSERT IGNORE INTO</option>
+                            }
+                            @if (expCaps.replaceInto) {
+                              <option value="replace">REPLACE INTO</option>
+                            }
+                          </select>
+                        </label>
+                      }
+                      @if (includeData && expCaps.completeInserts) {
+                        <label class="flex items-center gap-2">
+                          <input [(ngModel)]="completeInserts" name="expCompleteInserts" type="checkbox" />
+                          <span>Complete inserts (include column names)</span>
+                        </label>
+                      }
+                      @if (expCaps.disableForeignKeys) {
+                        <label class="flex items-center gap-2">
+                          <input [(ngModel)]="disableForeignKeys" name="expDisableForeignKeys" type="checkbox" />
+                          <span>Disable foreign key checks during import</span>
+                        </label>
+                      }
+                      @if (includeData && expCaps.lockTables) {
+                        <label class="flex items-center gap-2">
+                          <input [(ngModel)]="lockTables" name="expLockTables" type="checkbox" />
+                          <span>Lock tables around INSERTs</span>
+                        </label>
+                      }
+                      @if (expCaps.singleTransaction) {
+                        <label class="flex items-center gap-2">
+                          <input [(ngModel)]="singleTransaction" name="expSingleTransaction" type="checkbox" />
+                          <span>Wrap dump in single transaction</span>
+                        </label>
+                      }
+                    </div>
+                  </div>
+                </details>
+              }
+            }
 
             @if (exportMessage(); as msg) {
               <div class="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-700 dark:text-emerald-300">
@@ -372,10 +468,16 @@ export class TransferTabComponent {
 
   readonly initialDatabase = input<string | undefined>(undefined);
   readonly initialTable = input<string | undefined>(undefined);
+  readonly initialTables = input<string[] | undefined>(undefined);
 
   readonly mode = signal<'export' | 'import'>('export');
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
   readonly isDesktop = computed(() => this.configService.config()?.desktop === true);
+  readonly exportCaps = computed(() => this.auth.session()?.capabilities?.exportOptions);
+  readonly hasAdvancedExportOptions = computed(() => {
+    const c = this.exportCaps();
+    return !!c && Object.values(c).some(Boolean);
+  });
 
   // Export state
   readonly exportDb = signal('');
@@ -390,6 +492,15 @@ export class TransferTabComponent {
   batchSize = 250;
   lineEnding: 'lf' | 'crlf' = 'lf';
   exportGzip = false;
+  dropTable = true;
+  createIfNotExists = false;
+  createDatabase = false;
+  disableForeignKeys = true;
+  lockTables = false;
+  insertMode: 'insert' | 'insert_ignore' | 'replace' = 'insert';
+  completeInserts = true;
+  singleTransaction = false;
+  includeAutoInc = true;
 
   // Import state
   readonly importDb = signal('');
@@ -427,17 +538,25 @@ export class TransferTabComponent {
     });
     effect(() => {
       const db = this.initialDatabase() || this.schemaStore.activeDatabase() || '';
-      if (db && !this.exportDb()) {
-        this.onExportDbChange(db);
-      }
-      if (db && !this.importDb()) {
-        this.onImportDbChange(db);
-      }
       const tbl = this.initialTable();
-      if (tbl) {
-        this.singleExportTable = tbl;
-        this.importTable = tbl;
-      }
+      const tbls = this.initialTables();
+      untracked(() => {
+        if (db && (tbls && tbls.length > 0 ? this.exportDb() !== db : !this.exportDb())) {
+          this.onExportDbChange(db);
+        }
+        if (db && !this.importDb()) {
+          this.onImportDbChange(db);
+        }
+        if (tbl) {
+          this.singleExportTable = tbl;
+          this.importTable = tbl;
+        }
+        if (tbls && tbls.length > 0) {
+          this.mode.set('export');
+          this.exportFormat.set('sql');
+          this.selectedSqlTables.set(new Set(tbls));
+        }
+      });
     });
   }
 
@@ -493,32 +612,70 @@ export class TransferTabComponent {
     return true;
   }
 
-  async downloadExport(): Promise<void> {
-    if (!this.canDownloadExport() || this.exporting()) {
-      return;
-    }
+  buildCurrentExportOptions(): ExportOptions {
     const fmt = this.exportFormat();
     const tables =
       fmt === 'sql'
         ? Array.from(this.selectedSqlTables())
         : [this.singleExportTable];
+    const caps = this.exportCaps();
 
+    const opts: ExportOptions = {
+      database: this.exportDb(),
+      tables,
+      format: fmt,
+      includeStructure: this.includeStructure,
+      includeData: this.includeData,
+      batchSize: this.batchSize,
+      lineEnding: this.lineEnding,
+      gzip: this.exportGzip,
+    };
+
+    if (fmt === 'sql' && caps) {
+      if (caps.dropTable) {
+        opts.dropTable = this.dropTable;
+      }
+      if (caps.createIfNotExists) {
+        opts.createIfNotExists = this.createIfNotExists;
+      }
+      if (caps.createDatabase) {
+        opts.createDatabase = this.createDatabase;
+      }
+      if (caps.disableForeignKeys) {
+        opts.disableForeignKeys = this.disableForeignKeys;
+      }
+      if (caps.lockTables) {
+        opts.lockTables = this.lockTables;
+      }
+      if (caps.insertIgnore || caps.replaceInto) {
+        opts.insertMode = this.insertMode;
+      }
+      if (caps.completeInserts) {
+        opts.completeInserts = this.completeInserts;
+      }
+      if (caps.singleTransaction) {
+        opts.singleTransaction = this.singleTransaction;
+      }
+      if (caps.includeAutoInc) {
+        opts.includeAutoInc = this.includeAutoInc;
+      }
+    }
+    return opts;
+  }
+
+  async downloadExport(): Promise<void> {
+    if (!this.canDownloadExport() || this.exporting()) {
+      return;
+    }
+
+    const opts = this.buildCurrentExportOptions();
     this.exportMessage.set(null);
     this.exportError.set(null);
 
     if (this.isDesktop()) {
       this.exporting.set(true);
       try {
-        const res = await this.api.desktopExport({
-          database: this.exportDb(),
-          tables,
-          format: fmt,
-          includeStructure: this.includeStructure,
-          includeData: this.includeData,
-          batchSize: this.batchSize,
-          lineEnding: this.lineEnding,
-          gzip: this.exportGzip,
-        });
+        const res = await this.api.desktopExport(opts);
         if (!res.cancelled && res.savedPath) {
           this.exportMessage.set(`Saved export to ${res.savedPath}`);
         }
@@ -530,16 +687,7 @@ export class TransferTabComponent {
       return;
     }
 
-    const url = this.api.buildExportUrl({
-      database: this.exportDb(),
-      tables,
-      format: fmt,
-      includeStructure: this.includeStructure,
-      includeData: this.includeData,
-      batchSize: this.batchSize,
-      lineEnding: this.lineEnding,
-      gzip: this.exportGzip,
-    });
+    const url = this.api.buildExportUrl(opts);
 
     const link = document.createElement('a');
     link.href = url;

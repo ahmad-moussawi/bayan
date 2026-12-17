@@ -53,6 +53,7 @@ import { SchemaStoreService } from '../core/services/schema-store.service';
 import { WorkspaceService } from '../core/services/workspace.service';
 import { AdminTabComponent } from '../features/admin/admin-tab.component';
 import { ConnectionManagerDialogComponent } from '../features/connections/connection-manager-dialog.component';
+import { DatabaseOverviewComponent } from '../features/database-overview/database-overview.component';
 import { DatabaseDialogsComponent } from '../features/explorer/database-dialogs.component';
 import { SchemaExplorerComponent } from '../features/explorer/schema-explorer.component';
 import { CommandPaletteComponent } from '../features/search/command-palette.component';
@@ -78,6 +79,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
     CdkConnectedOverlay,
     FormsModule,
     SchemaExplorerComponent,
+    DatabaseOverviewComponent,
     DatabaseDialogsComponent,
     TableBrowserComponent,
     TableDesignerComponent,
@@ -652,10 +654,13 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                             </div>
                           </div>
                         </div>
+                      } @else if (tab.kind === 'database' && tab.database) {
+                        <app-database-overview [database]="tab.database" />
                       } @else if (tab.kind === 'table' && tab.database && tab.table) {
                         <app-table-browser
                           [database]="tab.database"
                           [table]="tab.table"
+                          [initialSubView]="tab.initialSubView"
                         />
                       } @else if (tab.kind === 'create-table' && tab.database) {
                         <app-table-designer
@@ -678,6 +683,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                         <app-transfer-tab
                           [initialDatabase]="tab.database"
                           [initialTable]="tab.table"
+                          [initialTables]="tab.tables"
                         />
                       } @else if (tab.kind === 'admin') {
                         <app-admin-tab />

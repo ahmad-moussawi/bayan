@@ -32,12 +32,14 @@ func (f *fakeDriver) Open(_ context.Context, cfg db.ConnectionConfig) (db.Conn, 
 }
 
 type fakeConn struct {
-	lastConfig    db.ConnectionConfig
-	lastSearchDBs []string
-	killedID      atomic.Uint64
-	blockQuery    chan struct{}
-	importEntered chan struct{}
-	importRelease chan struct{}
+	lastConfig        db.ConnectionConfig
+	lastSearchDBs     []string
+	lastBatchReq      db.BatchTableOperationRequest
+	lastExportReq     db.ExportRequest
+	killedID          atomic.Uint64
+	blockQuery        chan struct{}
+	importEntered     chan struct{}
+	importRelease     chan struct{}
 }
 
 func (f *fakeConn) Ping(context.Context) error                    { return nil }
@@ -63,8 +65,19 @@ func (f *fakeConn) DropDatabase(_ context.Context, database string, preview bool
 func (f *fakeConn) ListObjects(_ context.Context, database string) (*db.DatabaseObjects, error) {
 	return &db.DatabaseObjects{
 		Database: database,
-		Objects:  []db.ObjectSummary{{Name: "users", Type: "table", Engine: "InnoDB", Rows: 2}},
-		Columns:  map[string][]string{"users": {"id", "email"}},
+		Objects: []db.ObjectSummary{{
+			Name:        "users",
+			Type:        "table",
+			Engine:      "InnoDB",
+			Rows:        2,
+			DataLength:  16384,
+			IndexLength: 8192,
+			DataFree:    4096,
+			TotalSize:   24576,
+			Collation:   "utf8mb4_0900_ai_ci",
+			Comment:     "Primary users table",
+		}},
+		Columns: map[string][]string{"users": {"id", "email"}},
 	}, nil
 }
 func (f *fakeConn) GetTableSchema(_ context.Context, database, table string) (*db.TableSchema, error) {
@@ -86,6 +99,10 @@ func (f *fakeConn) AlterTable(_ context.Context, req db.AlterTableRequest) (*db.
 }
 func (f *fakeConn) TableOperation(_ context.Context, req db.TableOperationRequest) (*db.DDLResult, error) {
 	return &db.DDLResult{SQL: req.Action + " `" + req.Table + "`", Executed: !req.Preview}, nil
+}
+func (f *fakeConn) BatchTableOperation(_ context.Context, req db.BatchTableOperationRequest) (*db.DDLResult, error) {
+	f.lastBatchReq = req
+	return &db.DDLResult{SQL: req.Action + " " + strings.Join(req.Tables, ", "), Executed: !req.Preview}, nil
 }
 func (f *fakeConn) ShowCreateTable(_ context.Context, _, table string) (string, error) {
 	return "CREATE TABLE `" + table + "` (`id` bigint NOT NULL)", nil
@@ -154,6 +171,7 @@ func (f *fakeConn) KillQuery(_ context.Context, connID uint64) error {
 	return nil
 }
 func (f *fakeConn) Export(_ context.Context, req db.ExportRequest, w io.Writer) error {
+	f.lastExportReq = req
 	switch req.Format {
 	case "csv":
 		_, _ = io.WriteString(w, "id,email\n1,alice@example.com\n")
@@ -327,6 +345,26 @@ func TestPhase1EndToEndHandlers(t *testing.T) {
 
 	// 4. Schema & rows endpoints
 	{
+		objReq := httptest.NewRequest(http.MethodGet, "/api/v1/databases/woodb_dev/objects", nil)
+		objReq.AddCookie(sessionCookie)
+		objRec := httptest.NewRecorder()
+		h.ServeHTTP(objRec, objReq)
+		if objRec.Code != http.StatusOK {
+			t.Fatalf("objects status = %d, body=%s", objRec.Code, objRec.Body.String())
+		}
+		var objResp db.DatabaseObjects
+		if err := json.Unmarshal(objRec.Body.Bytes(), &objResp); err != nil {
+			t.Fatalf("unmarshal objects response: %v", err)
+		}
+		if len(objResp.Objects) != 1 ||
+			objResp.Objects[0].DataLength != 16384 ||
+			objResp.Objects[0].IndexLength != 8192 ||
+			objResp.Objects[0].DataFree != 4096 ||
+			objResp.Objects[0].TotalSize != 24576 ||
+			objResp.Objects[0].Collation != "utf8mb4_0900_ai_ci" {
+			t.Fatalf("unexpected object size metadata: %+v", objResp.Objects)
+		}
+
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/databases/woodb_dev/tables/users/rows?page=1&pageSize=25", nil)
 		req.AddCookie(sessionCookie)
 		rec := httptest.NewRecorder()
@@ -1135,5 +1173,74 @@ func TestImportPauseAndResumeEndpoints(t *testing.T) {
 	sse := impRec.Body.String()
 	if !strings.Contains(sse, `"phase":"paused"`) || !strings.Contains(sse, `"phase":"done"`) {
 		t.Fatalf("expected paused and done SSE events, got:\n%s", sse)
+	}
+}
+
+func TestBatchTableOperationsAndAdvancedExportParams(t *testing.T) {
+	fc := &fakeConn{}
+	db.Register("mysql", &fakeDriver{conn: fc})
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeLocal
+
+	sessions := session.NewManager(time.Minute, time.Minute)
+	defer sessions.CloseAll()
+	h := NewHandler(&cfg, sessions, testLogger())
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+		bytes.NewBufferString(`{"label":"Local","engine":"mysql","host":"127.0.0.1","port":3306,"username":"root","password":"pw"}`))
+	loginReq.Host = "127.0.0.1:8080"
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+
+	var sessCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			sessCookie = c
+			break
+		}
+	}
+	var authResp authResponse
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &authResp); err != nil {
+		t.Fatal(err)
+	}
+
+	batchReq := httptest.NewRequest(http.MethodPost, "/api/v1/databases/woodb_dev/tables/batch-operations",
+		bytes.NewBufferString(`{"tables":["orders","users"],"action":"truncate","ignoreForeignKeys":true,"preview":false}`))
+	batchReq.Host = "127.0.0.1:8080"
+	batchReq.AddCookie(sessCookie)
+	batchReq.Header.Set("X-WooDB-CSRF", authResp.CSRFToken)
+	batchReq.Header.Set("Content-Type", "application/json")
+	batchRec := httptest.NewRecorder()
+	h.ServeHTTP(batchRec, batchReq)
+	if batchRec.Code != http.StatusOK {
+		t.Fatalf("batch-operations status = %d body=%s", batchRec.Code, batchRec.Body.String())
+	}
+	if fc.lastBatchReq.Action != "truncate" || !fc.lastBatchReq.IgnoreForeignKeys || len(fc.lastBatchReq.Tables) != 2 {
+		t.Fatalf("unexpected lastBatchReq: %+v", fc.lastBatchReq)
+	}
+
+	expReq := httptest.NewRequest(http.MethodGet,
+		"/api/v1/transfer/export?database=woodb_dev&format=sql&dropTable=false&createIfNotExists=true&createDatabase=true&disableForeignKeys=false&lockTables=true&insertMode=insert_ignore&completeInserts=false&singleTransaction=true&includeAutoInc=false",
+		nil)
+	expReq.Host = "127.0.0.1:8080"
+	expReq.AddCookie(sessCookie)
+	expRec := httptest.NewRecorder()
+	h.ServeHTTP(expRec, expReq)
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("export status = %d body=%s", expRec.Code, expRec.Body.String())
+	}
+	gotExp := fc.lastExportReq
+	if gotExp.DropTable == nil || *gotExp.DropTable ||
+		!gotExp.CreateIfNotExists || !gotExp.CreateDatabase ||
+		gotExp.DisableForeignKeys == nil || *gotExp.DisableForeignKeys ||
+		!gotExp.LockTables || gotExp.InsertMode != "insert_ignore" ||
+		gotExp.CompleteInserts == nil || *gotExp.CompleteInserts ||
+		!gotExp.SingleTransaction ||
+		gotExp.IncludeAutoInc == nil || *gotExp.IncludeAutoInc {
+		t.Fatalf("unexpected parsed ExportRequest: %+v", gotExp)
 	}
 }

@@ -690,6 +690,11 @@ export class WorkspaceTabBarComponent {
 
   tabKindBadge(kind: WorkspaceTab['kind']): { label: string; classes: string } | null {
     switch (kind) {
+      case 'database':
+        return {
+          label: 'DB',
+          classes: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300',
+        };
       case 'table':
         return {
           label: 'T',

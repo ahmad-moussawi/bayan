@@ -1228,6 +1228,7 @@ export class TableBrowserComponent {
 
   readonly database = input.required<string>();
   readonly table = input.required<string>();
+  readonly initialSubView = input<'data' | 'structure' | 'operations' | undefined>(undefined);
 
   readonly nullSentinel = NULL_SENTINEL;
   readonly multilinePositions = MULTILINE_POSITIONS;
@@ -1404,6 +1405,15 @@ export class TableBrowserComponent {
         this.columnWidths.set({});
         this.clearPendingState();
         void this.loadAll(db, tbl);
+      });
+    });
+
+    effect(() => {
+      const target = this.initialSubView();
+      untracked(() => {
+        if (target) {
+          this.subView.set(target);
+        }
       });
     });
 

@@ -1,10 +1,43 @@
+export interface MaintenanceAction {
+  id: string;
+  label: string;
+  description?: string;
+  readOnly?: boolean;
+}
+
+export interface TableOpCapabilities {
+  ignoreForeignKeys?: boolean;
+  cascade?: boolean;
+  restartIdentity?: boolean;
+  ifExists?: boolean;
+  supportsTruncate?: boolean;
+}
+
+export interface ExportOptionCapabilities {
+  dropTable?: boolean;
+  createIfNotExists?: boolean;
+  createDatabase?: boolean;
+  disableForeignKeys?: boolean;
+  lockTables?: boolean;
+  insertIgnore?: boolean;
+  replaceInto?: boolean;
+  completeInserts?: boolean;
+  singleTransaction?: boolean;
+  includeAutoInc?: boolean;
+}
+
 export interface Capabilities {
   engine: string;
   hierarchy: string;
+  identifierQuote?: string;
   supportsUsers: boolean;
   supportsProcessList: boolean;
   supportsRoutines: boolean;
   supportsExplain: boolean;
+  supportsShowDDL?: boolean;
+  maintenanceActions?: MaintenanceAction[];
+  tableOps?: TableOpCapabilities;
+  exportOptions?: ExportOptionCapabilities;
 }
 
 export interface SessionInfo {

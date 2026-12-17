@@ -4,11 +4,13 @@ import { ProgrammableKind } from '../models/database.model';
 export interface WorkspaceTab {
   id: string;
   title: string;
-  kind: 'overview' | 'table' | 'sql' | 'create-table' | 'programmable' | 'transfer' | 'admin';
+  kind: 'overview' | 'database' | 'table' | 'sql' | 'create-table' | 'programmable' | 'transfer' | 'admin';
   closable: boolean;
   pinned?: boolean;
   database?: string;
   table?: string;
+  tables?: string[];
+  initialSubView?: 'data' | 'structure' | 'operations';
   sql?: string;
   programmableKind?: ProgrammableKind;
   programmableName?: string;
@@ -130,7 +132,28 @@ export class WorkspaceService {
     this.rightPanelOpen.update((open) => !open);
   }
 
-  openTableTab(database: string, table: string): void {
+  openDatabaseTab(database: string): void {
+    const id = `database:${database}`;
+    if (!this.tabs().some((t) => t.id === id)) {
+      this.tabs.update((list) => [
+        ...list,
+        {
+          id,
+          title: database,
+          kind: 'database',
+          closable: true,
+          database,
+        },
+      ]);
+    }
+    this.activeTabId.set(id);
+  }
+
+  openTableTab(
+    database: string,
+    table: string,
+    subView?: 'data' | 'structure' | 'operations'
+  ): void {
     const id = `table:${database}.${table}`;
     const existing = this.tabs().find((t) => t.id === id);
     if (!existing) {
@@ -143,8 +166,13 @@ export class WorkspaceService {
           closable: true,
           database,
           table,
+          initialSubView: subView,
         },
       ]);
+    } else if (subView) {
+      this.tabs.update((list) =>
+        list.map((t) => (t.id === id ? { ...t, initialSubView: subView } : t))
+      );
     }
     this.activeTabId.set(id);
   }
@@ -188,13 +216,21 @@ export class WorkspaceService {
     this.activeTabId.set(id);
   }
 
-  openTransferTab(database?: string, table?: string): void {
+  openTransferTab(database?: string, table?: string, tables?: string[]): void {
     const id = 'transfer';
+    const nextTables = tables && tables.length > 0 ? [...tables] : undefined;
     const existing = this.tabs().find((t) => t.id === id);
     if (existing) {
       this.tabs.update((list) =>
         list.map((t) =>
-          t.id === id ? { ...t, database: database ?? t.database, table: table ?? t.table } : t
+          t.id === id
+            ? {
+                ...t,
+                database: database ?? t.database,
+                table: table ?? t.table,
+                tables: nextTables ?? t.tables,
+              }
+            : t
         )
       );
     } else {
@@ -207,6 +243,7 @@ export class WorkspaceService {
           closable: true,
           database,
           table,
+          tables: nextTables,
         },
       ]);
     }
@@ -448,8 +485,13 @@ export class WorkspaceService {
   closeTabsForDatabase(database: string): void {
     const remaining = this.tabs().filter(
       (t) =>
-        !((t.kind === 'table' || t.kind === 'create-table' || t.kind === 'programmable') &&
-          t.database === database)
+        !(
+          (t.kind === 'database' ||
+            t.kind === 'table' ||
+            t.kind === 'create-table' ||
+            t.kind === 'programmable') &&
+          t.database === database
+        )
     );
     this.tabs.set(remaining);
     if (!remaining.some((t) => t.id === this.activeTabId())) {

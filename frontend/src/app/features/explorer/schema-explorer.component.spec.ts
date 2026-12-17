@@ -1,0 +1,203 @@
+import { provideHttpClient } from '@angular/common/http';
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { AuthService } from '../../core/services/auth.service';
+import { DbApiService } from '../../core/services/db-api.service';
+import { SchemaStoreService } from '../../core/services/schema-store.service';
+import { WorkspaceService } from '../../core/services/workspace.service';
+import { SchemaExplorerComponent } from './schema-explorer.component';
+
+describe('SchemaExplorerComponent', () => {
+  let getTableSchemaSpy: ReturnType<typeof vi.fn>;
+  let batchOpSpy: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    getTableSchemaSpy = vi.fn().mockResolvedValue({
+      database: 'app',
+      name: 'orders',
+      columns: [
+        { name: 'id', type: 'bigint', nullable: false, autoIncrement: true, key: 'PRI' },
+        { name: 'status', type: 'varchar(32)', nullable: false },
+      ],
+      indexes: [{ name: 'PRIMARY', columns: ['id'], unique: true, primary: true }],
+      foreignKeys: [],
+    });
+    batchOpSpy = vi.fn().mockResolvedValue({
+      sql: 'SET FOREIGN_KEY_CHECKS = 0;\nTRUNCATE TABLE `app`.`orders`;\nTRUNCATE TABLE `app`.`users`;\nSET FOREIGN_KEY_CHECKS = 1;',
+      executed: false,
+    });
+
+    await TestBed.configureTestingModule({
+      imports: [SchemaExplorerComponent],
+      providers: [
+        provideHttpClient(),
+        {
+          provide: AuthService,
+          useValue: {
+            session: signal({
+              id: 's1',
+              label: 'Local',
+              engine: 'mysql',
+              username: 'root',
+              readOnly: false,
+              serverVersion: '8.4.3',
+              capabilities: {
+                engine: 'mysql',
+                hierarchy: 'db-table',
+                identifierQuote: '`',
+                supportsUsers: true,
+                supportsProcessList: true,
+                supportsRoutines: true,
+                supportsExplain: true,
+                supportsShowDDL: true,
+                maintenanceActions: [
+                  { id: 'optimize', label: 'Optimize Table' },
+                  { id: 'check', label: 'Check Table', readOnly: true },
+                ],
+                tableOps: {
+                  ignoreForeignKeys: true,
+                  ifExists: true,
+                  supportsTruncate: true,
+                },
+              },
+            }),
+          },
+        },
+        {
+          provide: DbApiService,
+          useValue: {
+            getTableSchema: getTableSchemaSpy,
+            batchTableOperation: batchOpSpy,
+            showCreateTable: vi.fn().mockResolvedValue('CREATE TABLE `orders` (`id` bigint)'),
+            listDatabases: vi.fn().mockResolvedValue([{ name: 'app' }]),
+            listObjects: vi.fn().mockResolvedValue({
+              database: 'app',
+              objects: [
+                { name: 'orders', type: 'table', rows: 10 },
+                { name: 'users', type: 'table', rows: 5 },
+              ],
+              columns: { orders: ['id', 'status'], users: ['id', 'email'] },
+            }),
+            listProgrammables: vi.fn().mockResolvedValue({
+              database: 'app',
+              views: [],
+              triggers: [],
+              routines: [],
+              events: [],
+            }),
+          },
+        },
+      ],
+    }).compileComponents();
+
+    const schemaStore = TestBed.inject(SchemaStoreService);
+    schemaStore.databases.set([{ name: 'app' }]);
+    schemaStore.openedDatabases.set(['app']);
+    schemaStore.activeDatabase.set('app');
+    schemaStore.objectsByDb.set({
+      app: {
+        database: 'app',
+        objects: [
+          { name: 'orders', type: 'table', rows: 10 },
+          { name: 'users', type: 'table', rows: 5 },
+        ],
+        columns: { orders: ['id', 'status'], users: ['id', 'email'] },
+      },
+    });
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it('supports Ctrl/Cmd multi-select and opens multi-table context menu with batch truncate and ignore-FK preview', async () => {
+    const fixture = TestBed.createComponent(SchemaExplorerComponent);
+    const workspace = TestBed.inject(WorkspaceService);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const hostEl: HTMLElement = fixture.nativeElement;
+    const ordersEl = hostEl.querySelector('[data-tree-table="app.orders"]') as HTMLElement;
+    const usersEl = hostEl.querySelector('[data-tree-table="app.users"]') as HTMLElement;
+    expect(ordersEl).toBeTruthy();
+    expect(usersEl).toBeTruthy();
+
+    ordersEl.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+    usersEl.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+    fixture.detectChanges();
+
+    const selBar = hostEl.querySelector('[data-testid="table-selection-bar"]') as HTMLElement;
+    expect(selBar).toBeTruthy();
+    expect(selBar.textContent).toContain('2 tables');
+
+    // Right-click one of the selected tables -> operates on all selected tables.
+    ordersEl.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+    );
+    fixture.detectChanges();
+
+    const menuEl = hostEl.querySelector('[data-testid="explorer-context-menu"]') as HTMLElement;
+    expect(menuEl).toBeTruthy();
+    expect(menuEl.textContent).toContain('2 tables selected');
+    expect(menuEl.textContent).toContain('Optimize Table');
+    expect(menuEl.textContent).toContain('Truncate 2 Tables...');
+    expect(menuEl.textContent).toContain('Drop 2 Tables...');
+
+    const truncateBtn = Array.from(menuEl.querySelectorAll('[role="menuitem"]')).find((b) =>
+      b.textContent?.includes('Truncate 2 Tables')
+    ) as HTMLButtonElement;
+    truncateBtn.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(batchOpSpy).toHaveBeenCalledWith(
+      'app',
+      expect.objectContaining({
+        tables: ['orders', 'users'],
+        action: 'truncate',
+        preview: true,
+      })
+    );
+
+    const dialogEl = hostEl.querySelector('dialog') as HTMLElement;
+    expect(dialogEl.textContent).toContain('Ignore foreign key checks');
+    const ignoreFkCheckbox = dialogEl.querySelector('input[name="batchIgnoreFk"]') as HTMLInputElement;
+    ignoreFkCheckbox.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(batchOpSpy).toHaveBeenLastCalledWith(
+      'app',
+      expect.objectContaining({
+        tables: ['orders', 'users'],
+        action: 'truncate',
+        ignoreForeignKeys: true,
+        preview: true,
+      })
+    );
+
+    // Single-table context menu generates SELECT snippet SQL tab.
+    fixture.componentInstance.clearMultiSelection();
+    fixture.detectChanges();
+    ordersEl.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+    );
+    fixture.detectChanges();
+
+    const singleMenu = hostEl.querySelector('[data-testid="explorer-context-menu"]') as HTMLElement;
+    const selectBtn = Array.from(singleMenu.querySelectorAll('[role="menuitem"]')).find((b) =>
+      b.textContent?.includes('SELECT <cols>')
+    ) as HTMLButtonElement;
+    selectBtn.click();
+    await vi.waitFor(() => {
+      expect(getTableSchemaSpy).toHaveBeenCalledWith('app', 'orders');
+      const activeTab = workspace.tabs().find((t) => t.id === workspace.activeTabId());
+      expect(activeTab?.kind).toBe('sql');
+      expect(activeTab?.sql).toContain('SELECT `id`, `status`');
+      expect(activeTab?.sql).toContain('FROM `app`.`orders`');
+    });
+  });
+});

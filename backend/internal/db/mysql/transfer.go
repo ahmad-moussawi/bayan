@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -181,7 +182,7 @@ func (c *Conn) Export(ctx context.Context, req db.ExportRequest, w io.Writer) er
 
 	switch format {
 	case "sql":
-		return c.exportSQL(ctx, dbName, tables, req.IncludeStructure, req.IncludeData, batchSize, nl, w)
+		return c.exportSQL(ctx, dbName, tables, req, batchSize, nl, w)
 	case "csv":
 		if len(tables) != 1 {
 			return fmt.Errorf("%w: CSV export requires exactly one table", db.ErrInvalidInput)
@@ -197,7 +198,58 @@ func (c *Conn) Export(ctx context.Context, req db.ExportRequest, w io.Writer) er
 	}
 }
 
-func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, includeStruct, includeData bool, batchSize int, nl string, w io.Writer) error {
+var (
+	reCreateTablePrefix = regexp.MustCompile(`(?is)^CREATE\s+(TEMPORARY\s+)?TABLE\s+`)
+	reCreateIfNotExists = regexp.MustCompile(`(?is)^CREATE\s+(TEMPORARY\s+)?TABLE\s+IF\s+NOT\s+EXISTS\b`)
+	reTrailingAutoInc   = regexp.MustCompile(`(?i)\s+AUTO_INCREMENT=\d+`)
+)
+
+func boolOrDefault(ptr *bool, def bool) bool {
+	if ptr == nil {
+		return def
+	}
+	return *ptr
+}
+
+func transformCreateTableDDL(ddl string, ifNotExists bool, includeAutoInc bool) string {
+	out := ddl
+	if ifNotExists && !reCreateIfNotExists.MatchString(out) {
+		out = reCreateTablePrefix.ReplaceAllString(out, "CREATE ${1}TABLE IF NOT EXISTS ")
+	}
+	if !includeAutoInc {
+		if idx := strings.LastIndex(out, ")"); idx != -1 {
+			head := out[:idx+1]
+			tail := reTrailingAutoInc.ReplaceAllString(out[idx+1:], "")
+			out = head + tail
+		}
+	}
+	return out
+}
+
+func normalizeInsertKeyword(insertMode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(insertMode)) {
+	case "", "insert":
+		return "INSERT INTO", nil
+	case "insert_ignore", "ignore":
+		return "INSERT IGNORE INTO", nil
+	case "replace":
+		return "REPLACE INTO", nil
+	default:
+		return "", fmt.Errorf("%w: unsupported insertMode %q", db.ErrInvalidInput, insertMode)
+	}
+}
+
+func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, req db.ExportRequest, batchSize int, nl string, w io.Writer) error {
+	insertKeyword, err := normalizeInsertKeyword(req.InsertMode)
+	if err != nil {
+		return err
+	}
+
+	dropTable := boolOrDefault(req.DropTable, true)
+	disableFK := boolOrDefault(req.DisableForeignKeys, true)
+	completeInserts := boolOrDefault(req.CompleteInserts, true)
+	includeAutoInc := boolOrDefault(req.IncludeAutoInc, true)
+
 	bw := bufio.NewWriterSize(w, 64*1024)
 	writeLine := func(s string) error {
 		if _, err := bw.WriteString(s); err != nil {
@@ -213,15 +265,30 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, in
 	if err := writeLine(fmt.Sprintf("-- Database: %s%s", QuoteIdentifier(dbName), nl)); err != nil {
 		return err
 	}
-	if err := writeLine("SET FOREIGN_KEY_CHECKS=0;"); err != nil {
-		return err
+	if disableFK {
+		if err := writeLine("SET FOREIGN_KEY_CHECKS=0;"); err != nil {
+			return err
+		}
+	}
+	if req.CreateDatabase {
+		if err := writeLine(fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s;", QuoteIdentifier(dbName))); err != nil {
+			return err
+		}
+		if err := writeLine(fmt.Sprintf("USE %s;", QuoteIdentifier(dbName))); err != nil {
+			return err
+		}
+	}
+	if req.SingleTransaction {
+		if err := writeLine("START TRANSACTION;"); err != nil {
+			return err
+		}
 	}
 
 	for _, tbl := range tables {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if includeStruct {
+		if req.IncludeStructure {
 			ddl, err := c.ShowCreateTable(ctx, dbName, tbl)
 			if err != nil {
 				return err
@@ -229,28 +296,48 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, in
 			if err := writeLine(fmt.Sprintf("%s-- Structure for table %s", nl, QuoteIdentifier(tbl))); err != nil {
 				return err
 			}
-			if err := writeLine(fmt.Sprintf("DROP TABLE IF EXISTS %s;", QuoteIdentifier(tbl))); err != nil {
-				return err
+			if dropTable {
+				if err := writeLine(fmt.Sprintf("DROP TABLE IF EXISTS %s;", QuoteIdentifier(tbl))); err != nil {
+					return err
+				}
 			}
-			if err := writeLine(ddl + ";"); err != nil {
+			formattedDDL := transformCreateTableDDL(ddl, req.CreateIfNotExists, includeAutoInc)
+			if err := writeLine(formattedDDL + ";"); err != nil {
 				return err
 			}
 		}
 
-		if includeData {
-			if err := c.streamTableInserts(ctx, dbName, tbl, batchSize, nl, bw); err != nil {
+		if req.IncludeData {
+			if req.LockTables {
+				if err := writeLine(fmt.Sprintf("%sLOCK TABLES %s WRITE;", nl, QuoteIdentifier(tbl))); err != nil {
+					return err
+				}
+			}
+			if err := c.streamTableInserts(ctx, dbName, tbl, batchSize, nl, insertKeyword, completeInserts, bw); err != nil {
 				return err
+			}
+			if req.LockTables {
+				if err := writeLine("UNLOCK TABLES;"); err != nil {
+					return err
+				}
 			}
 		}
 	}
 
-	if err := writeLine(nl + "SET FOREIGN_KEY_CHECKS=1;"); err != nil {
-		return err
+	if req.SingleTransaction {
+		if err := writeLine(nl + "COMMIT;"); err != nil {
+			return err
+		}
+	}
+	if disableFK {
+		if err := writeLine(nl + "SET FOREIGN_KEY_CHECKS=1;"); err != nil {
+			return err
+		}
 	}
 	return bw.Flush()
 }
 
-func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batchSize int, nl string, bw *bufio.Writer) error {
+func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batchSize int, nl string, insertKeyword string, completeInserts bool, bw *bufio.Writer) error {
 	rows, err := c.db.QueryContext(ctx, "SELECT * FROM "+qualifiedTable(dbName, tbl))
 	if err != nil {
 		return fmt.Errorf("mysql: export select %s.%s: %w", dbName, tbl, err)
@@ -266,11 +353,16 @@ func (c *Conn) streamTableInserts(ctx context.Context, dbName, tbl string, batch
 		return nil
 	}
 
-	quotedCols := make([]string, len(cols))
-	for i, col := range cols {
-		quotedCols[i] = QuoteIdentifier(col.Name)
+	var insertPrefix string
+	if completeInserts {
+		quotedCols := make([]string, len(cols))
+		for i, col := range cols {
+			quotedCols[i] = QuoteIdentifier(col.Name)
+		}
+		insertPrefix = fmt.Sprintf("%s %s (%s) VALUES%s", insertKeyword, QuoteIdentifier(tbl), strings.Join(quotedCols, ", "), nl)
+	} else {
+		insertPrefix = fmt.Sprintf("%s %s VALUES%s", insertKeyword, QuoteIdentifier(tbl), nl)
 	}
-	insertPrefix := fmt.Sprintf("INSERT INTO %s (%s) VALUES%s", QuoteIdentifier(tbl), strings.Join(quotedCols, ", "), nl)
 
 	inBatch := 0
 	for rows.Next() {

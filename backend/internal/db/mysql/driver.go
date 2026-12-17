@@ -176,10 +176,35 @@ func CapabilitiesFromVersion(version string) db.Capabilities {
 	return db.Capabilities{
 		Engine:              engine,
 		Hierarchy:           "db-table",
+		IdentifierQuote:     "`",
 		SupportsUsers:       true,
 		SupportsProcessList: true,
 		SupportsRoutines:    true,
 		SupportsExplain:     true,
+		SupportsShowDDL:     true,
+		MaintenanceActions: []db.MaintenanceAction{
+			{ID: "optimize", Label: "Optimize Table", Description: "Reclaim unused space and defragment data/index pages"},
+			{ID: "analyze", Label: "Analyze Table", Description: "Update index cardinality statistics for the query optimizer"},
+			{ID: "check", Label: "Check Table", Description: "Verify table and index integrity", ReadOnly: true},
+			{ID: "repair", Label: "Repair Table", Description: "Repair corrupted MyISAM/ARCHIVE/CSV tables"},
+		},
+		TableOps: db.TableOpCapabilities{
+			IgnoreForeignKeys: true,
+			IfExists:          true,
+			SupportsTruncate:  true,
+		},
+		ExportOptions: db.ExportOptionCapabilities{
+			DropTable:          true,
+			CreateIfNotExists:  true,
+			CreateDatabase:     true,
+			DisableForeignKeys: true,
+			LockTables:         true,
+			InsertIgnore:       true,
+			ReplaceInto:        true,
+			CompleteInserts:    true,
+			SingleTransaction:  true,
+			IncludeAutoInc:     true,
+		},
 	}
 }
 
@@ -267,7 +292,18 @@ func (c *Conn) ListObjects(ctx context.Context, database string) (*db.DatabaseOb
 		return nil, fmt.Errorf("%w: database is required", db.ErrInvalidInput)
 	}
 
-	const tablesQuery = `SELECT TABLE_NAME, TABLE_TYPE, COALESCE(ENGINE, ''), COALESCE(TABLE_ROWS, 0)
+	const tablesQuery = `SELECT TABLE_NAME,
+		       TABLE_TYPE,
+		       COALESCE(ENGINE, ''),
+		       COALESCE(TABLE_ROWS, 0),
+		       COALESCE(DATA_LENGTH, 0),
+		       COALESCE(INDEX_LENGTH, 0),
+		       COALESCE(DATA_FREE, 0),
+		       COALESCE(TABLE_COLLATION, ''),
+		       AUTO_INCREMENT,
+		       COALESCE(DATE_FORMAT(CREATE_TIME, '%Y-%m-%d %H:%i:%s'), ''),
+		       COALESCE(DATE_FORMAT(UPDATE_TIME, '%Y-%m-%d %H:%i:%s'), ''),
+		       COALESCE(TABLE_COMMENT, '')
 		FROM INFORMATION_SCHEMA.TABLES
 		WHERE TABLE_SCHEMA = ?
 		ORDER BY TABLE_NAME`
@@ -280,20 +316,53 @@ func (c *Conn) ListObjects(ctx context.Context, database string) (*db.DatabaseOb
 
 	objects := make([]db.ObjectSummary, 0)
 	for rows.Next() {
-		var name, tableType, engine string
-		var rowCount int64
-		if err := rows.Scan(&name, &tableType, &engine, &rowCount); err != nil {
+		var name, tableType, engine, collation, createTime, updateTime, comment string
+		var rowCount, dataLen, indexLen, dataFree int64
+		var autoInc sql.NullInt64
+		if err := rows.Scan(
+			&name,
+			&tableType,
+			&engine,
+			&rowCount,
+			&dataLen,
+			&indexLen,
+			&dataFree,
+			&collation,
+			&autoInc,
+			&createTime,
+			&updateTime,
+			&comment,
+		); err != nil {
 			return nil, fmt.Errorf("mysql: scan object: %w", err)
 		}
 		objType := "table"
+		totalSize := dataLen + indexLen
 		if strings.EqualFold(tableType, "VIEW") {
 			objType = "view"
+			dataLen = 0
+			indexLen = 0
+			dataFree = 0
+			totalSize = 0
+		}
+		var autoIncPtr *int64
+		if autoInc.Valid {
+			val := autoInc.Int64
+			autoIncPtr = &val
 		}
 		objects = append(objects, db.ObjectSummary{
-			Name:   name,
-			Type:   objType,
-			Engine: engine,
-			Rows:   rowCount,
+			Name:          name,
+			Type:          objType,
+			Engine:        engine,
+			Rows:          rowCount,
+			DataLength:    dataLen,
+			IndexLength:   indexLen,
+			DataFree:      dataFree,
+			TotalSize:     totalSize,
+			Collation:     collation,
+			AutoIncrement: autoIncPtr,
+			CreateTime:    createTime,
+			UpdateTime:    updateTime,
+			Comment:       comment,
 		})
 	}
 	if err := rows.Err(); err != nil {

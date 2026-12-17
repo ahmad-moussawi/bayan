@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 
 	"woodb/internal/db"
@@ -502,9 +503,81 @@ func buildTableOperationSQL(req db.TableOperationRequest) (string, error) {
 		return "ANALYZE TABLE " + tbl, nil
 	case "check":
 		return "CHECK TABLE " + tbl, nil
+	case "repair":
+		return "REPAIR TABLE " + tbl, nil
 	default:
 		return "", fmt.Errorf("%w: unsupported table operation %q", db.ErrInvalidInput, req.Action)
 	}
+}
+
+func buildBatchTableOperationStatements(req db.BatchTableOperationRequest) (stmts []string, preview string, isQuery bool, err error) {
+	dbName, err := validateIdentifier(req.Database)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if req.Cascade {
+		return nil, "", false, fmt.Errorf("%w: cascade is not supported by mysql", db.ErrInvalidInput)
+	}
+	if req.RestartIdentity {
+		return nil, "", false, fmt.Errorf("%w: restartIdentity is not supported by mysql", db.ErrInvalidInput)
+	}
+
+	seen := make(map[string]struct{}, len(req.Tables))
+	qualified := make([]string, 0, len(req.Tables))
+	for _, raw := range req.Tables {
+		tblName, err := validateIdentifier(raw)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if _, exists := seen[tblName]; exists {
+			continue
+		}
+		seen[tblName] = struct{}{}
+		qualified = append(qualified, qualifiedTable(dbName, tblName))
+	}
+	if len(qualified) == 0 {
+		return nil, "", false, fmt.Errorf("%w: at least one table is required", db.ErrInvalidInput)
+	}
+
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	switch action {
+	case "truncate":
+		for _, tbl := range qualified {
+			stmts = append(stmts, "TRUNCATE TABLE "+tbl)
+		}
+	case "drop":
+		prefix := "DROP TABLE "
+		if req.IfExists {
+			prefix = "DROP TABLE IF EXISTS "
+		}
+		stmts = []string{prefix + strings.Join(qualified, ", ")}
+	case "optimize":
+		stmts = []string{"OPTIMIZE TABLE " + strings.Join(qualified, ", ")}
+		isQuery = true
+	case "analyze":
+		stmts = []string{"ANALYZE TABLE " + strings.Join(qualified, ", ")}
+		isQuery = true
+	case "check":
+		stmts = []string{"CHECK TABLE " + strings.Join(qualified, ", ")}
+		isQuery = true
+	case "repair":
+		stmts = []string{"REPAIR TABLE " + strings.Join(qualified, ", ")}
+		isQuery = true
+	default:
+		return nil, "", false, fmt.Errorf("%w: unsupported batch table operation %q", db.ErrInvalidInput, req.Action)
+	}
+
+	var previewLines []string
+	if req.IgnoreForeignKeys && !isQuery {
+		previewLines = append(previewLines, "SET FOREIGN_KEY_CHECKS = 0;")
+	}
+	for _, stmt := range stmts {
+		previewLines = append(previewLines, stmt+";")
+	}
+	if req.IgnoreForeignKeys && !isQuery {
+		previewLines = append(previewLines, "SET FOREIGN_KEY_CHECKS = 1;")
+	}
+	return stmts, strings.Join(previewLines, "\n"), isQuery, nil
 }
 
 func (c *Conn) ListCharsets(ctx context.Context) ([]db.CharsetInfo, error) {
@@ -626,41 +699,94 @@ func (c *Conn) TableOperation(ctx context.Context, req db.TableOperationRequest)
 		return &db.DDLResult{SQL: sqlStr, Executed: false}, nil
 	}
 
-	if req.Action == "optimize" || req.Action == "analyze" || req.Action == "check" {
-		rows, err := c.db.QueryContext(ctx, sqlStr)
-		if err != nil {
-			return nil, fmt.Errorf("mysql: %s table: %w", req.Action, err)
-		}
-		defer rows.Close()
-
-		colTypes, err := rows.ColumnTypes()
-		if err != nil {
-			return nil, fmt.Errorf("mysql: column types: %w", err)
-		}
-		cols := buildResultColumns(colTypes)
-		var data [][]any
-		for rows.Next() {
-			vals, scanErr := scanRowValues(rows, cols)
-			if scanErr != nil {
-				return nil, fmt.Errorf("mysql: scan operation row: %w", scanErr)
-			}
-			data = append(data, vals)
-		}
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("mysql: iterate operation rows: %w", err)
-		}
-		return &db.DDLResult{
-			SQL:      sqlStr,
-			Executed: true,
-			Columns:  cols,
-			Rows:     data,
-		}, nil
+	if req.Action == "optimize" || req.Action == "analyze" || req.Action == "check" || req.Action == "repair" {
+		return c.execMaintenanceQuery(ctx, req.Action, sqlStr)
 	}
 
 	if _, err := c.db.ExecContext(ctx, sqlStr); err != nil {
 		return nil, fmt.Errorf("mysql: %s table: %w", req.Action, err)
 	}
 	return &db.DDLResult{SQL: sqlStr, Executed: true}, nil
+}
+
+func (c *Conn) BatchTableOperation(ctx context.Context, req db.BatchTableOperationRequest) (*db.DDLResult, error) {
+	stmts, previewSQL, isQuery, err := buildBatchTableOperationStatements(req)
+	if err != nil {
+		return nil, err
+	}
+	if req.Preview {
+		return &db.DDLResult{SQL: previewSQL, Executed: false}, nil
+	}
+
+	if isQuery {
+		res, err := c.execMaintenanceQuery(ctx, req.Action, stmts[0])
+		if err != nil {
+			return nil, err
+		}
+		res.SQL = previewSQL
+		return res, nil
+	}
+
+	if req.IgnoreForeignKeys {
+		pinned, err := c.db.Conn(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("mysql: acquire connection for batch %s: %w", req.Action, err)
+		}
+		defer func() {
+			resetCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = pinned.ExecContext(resetCtx, "SET FOREIGN_KEY_CHECKS = 1")
+			_ = pinned.Close()
+		}()
+
+		if _, err := pinned.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS = 0"); err != nil {
+			return nil, fmt.Errorf("mysql: disable foreign key checks: %w", err)
+		}
+		for _, stmt := range stmts {
+			if _, err := pinned.ExecContext(ctx, stmt); err != nil {
+				return nil, fmt.Errorf("mysql: %s: %w", stmt, err)
+			}
+		}
+		return &db.DDLResult{SQL: previewSQL, Executed: true}, nil
+	}
+
+	for _, stmt := range stmts {
+		if _, err := c.db.ExecContext(ctx, stmt); err != nil {
+			return nil, fmt.Errorf("mysql: %s: %w", stmt, err)
+		}
+	}
+	return &db.DDLResult{SQL: previewSQL, Executed: true}, nil
+}
+
+func (c *Conn) execMaintenanceQuery(ctx context.Context, action, sqlStr string) (*db.DDLResult, error) {
+	rows, err := c.db.QueryContext(ctx, sqlStr)
+	if err != nil {
+		return nil, fmt.Errorf("mysql: %s table: %w", action, err)
+	}
+	defer rows.Close()
+
+	colTypes, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, fmt.Errorf("mysql: column types: %w", err)
+	}
+	cols := buildResultColumns(colTypes)
+	var data [][]any
+	for rows.Next() {
+		vals, scanErr := scanRowValues(rows, cols)
+		if scanErr != nil {
+			return nil, fmt.Errorf("mysql: scan operation row: %w", scanErr)
+		}
+		data = append(data, vals)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("mysql: iterate operation rows: %w", err)
+	}
+	return &db.DDLResult{
+		SQL:      sqlStr,
+		Executed: true,
+		Columns:  cols,
+		Rows:     data,
+	}, nil
 }
 
 func (c *Conn) ShowCreateTable(ctx context.Context, database, table string) (string, error) {

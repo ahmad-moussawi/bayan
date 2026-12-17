@@ -134,6 +134,28 @@ func handleTableOperation() http.HandlerFunc {
 	}
 }
 
+func handleBatchTableOperation() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+		var req db.BatchTableOperationRequest
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+		req.Database = r.PathValue("db")
+		req.Action = strings.ToLower(strings.TrimSpace(req.Action))
+		if !req.Preview && req.Action != "check" && !requireWritable(w, sess) {
+			return
+		}
+		res, err := sess.Conn.BatchTableOperation(r.Context(), req)
+		if err != nil {
+			writeDBError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
 func handleShowCreateTable() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())

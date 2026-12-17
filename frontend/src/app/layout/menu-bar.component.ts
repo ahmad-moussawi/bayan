@@ -266,6 +266,15 @@ import { WorkspaceService } from '../core/services/workspace.service';
             <button
               type="button"
               ngMenuItem
+              value="db:tables-overview"
+              [disabled]="!authService.connected() || !schemaStore.activeDatabase()"
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+            >
+              <span>Database Tables &amp; Sizes</span>
+            </button>
+            <button
+              type="button"
+              ngMenuItem
               value="db:create-db"
               [disabled]="!authService.connected() || isReadOnly()"
               class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
@@ -501,6 +510,11 @@ export class MenuBarComponent {
       case 'file:open-db':
       case 'db:open-db':
         this.schemaStore.requestOpenDbDialog();
+        break;
+      case 'db:tables-overview':
+        if (this.schemaStore.activeDatabase()) {
+          this.workspace.openDatabaseTab(this.schemaStore.activeDatabase());
+        }
         break;
       case 'db:create-db':
         this.schemaStore.requestCreateDbDialog();

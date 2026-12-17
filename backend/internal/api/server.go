@@ -120,6 +120,7 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 	mux.HandleFunc("GET /api/v1/databases/{db}/tables/{table}/ddl", requireSession(sessions, handleShowCreateTable()))
 	mux.HandleFunc("POST /api/v1/databases/{db}/tables/{table}/alter", requireSession(sessions, handleAlterTable()))
 	mux.HandleFunc("POST /api/v1/databases/{db}/tables/{table}/operations", requireSession(sessions, handleTableOperation()))
+	mux.HandleFunc("POST /api/v1/databases/{db}/tables/batch-operations", requireSession(sessions, handleBatchTableOperation()))
 	mux.HandleFunc("GET /api/v1/databases/{db}/programmables", requireSession(sessions, handleListProgrammables()))
 	mux.HandleFunc("GET /api/v1/databases/{db}/programmables/{kind}/{name}/ddl", requireSession(sessions, handleShowCreateProgrammable()))
 	mux.HandleFunc("DELETE /api/v1/databases/{db}/programmables/{kind}/{name}", requireSession(sessions, handleDropProgrammable()))

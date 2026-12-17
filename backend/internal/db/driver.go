@@ -23,14 +23,50 @@ var (
 	ErrInvalidInput = errors.New("db: invalid input")
 )
 
+// MaintenanceAction describes an engine-specific table maintenance operation.
+type MaintenanceAction struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	ReadOnly    bool   `json:"readOnly,omitempty"`
+}
+
+// TableOpCapabilities describes supported batch/single table lifecycle options.
+type TableOpCapabilities struct {
+	IgnoreForeignKeys bool `json:"ignoreForeignKeys,omitempty"`
+	Cascade           bool `json:"cascade,omitempty"`
+	RestartIdentity   bool `json:"restartIdentity,omitempty"`
+	IfExists          bool `json:"ifExists,omitempty"`
+	SupportsTruncate  bool `json:"supportsTruncate,omitempty"`
+}
+
+// ExportOptionCapabilities describes engine-supported SQL dump options.
+type ExportOptionCapabilities struct {
+	DropTable          bool `json:"dropTable,omitempty"`
+	CreateIfNotExists  bool `json:"createIfNotExists,omitempty"`
+	CreateDatabase     bool `json:"createDatabase,omitempty"`
+	DisableForeignKeys bool `json:"disableForeignKeys,omitempty"`
+	LockTables         bool `json:"lockTables,omitempty"`
+	InsertIgnore       bool `json:"insertIgnore,omitempty"`
+	ReplaceInto        bool `json:"replaceInto,omitempty"`
+	CompleteInserts    bool `json:"completeInserts,omitempty"`
+	SingleTransaction  bool `json:"singleTransaction,omitempty"`
+	IncludeAutoInc     bool `json:"includeAutoInc,omitempty"`
+}
+
 // Capabilities describes what features an active database connection supports.
 type Capabilities struct {
-	Engine              string `json:"engine"`
-	Hierarchy           string `json:"hierarchy"`
-	SupportsUsers       bool   `json:"supportsUsers"`
-	SupportsProcessList bool   `json:"supportsProcessList"`
-	SupportsRoutines    bool   `json:"supportsRoutines"`
-	SupportsExplain     bool   `json:"supportsExplain"`
+	Engine              string                   `json:"engine"`
+	Hierarchy           string                   `json:"hierarchy"`
+	IdentifierQuote     string                   `json:"identifierQuote,omitempty"`
+	SupportsUsers       bool                     `json:"supportsUsers"`
+	SupportsProcessList bool                     `json:"supportsProcessList"`
+	SupportsRoutines    bool                     `json:"supportsRoutines"`
+	SupportsExplain     bool                     `json:"supportsExplain"`
+	SupportsShowDDL     bool                     `json:"supportsShowDDL,omitempty"`
+	MaintenanceActions  []MaintenanceAction      `json:"maintenanceActions,omitempty"`
+	TableOps            TableOpCapabilities      `json:"tableOps"`
+	ExportOptions       ExportOptionCapabilities `json:"exportOptions"`
 }
 
 // ConnectionConfig carries parameters required to establish a DB session.
@@ -72,10 +108,19 @@ type CreateDatabaseRequest struct {
 
 // ObjectSummary represents a table or view in a database.
 type ObjectSummary struct {
-	Name   string `json:"name"`
-	Type   string `json:"type"` // "table" | "view"
-	Engine string `json:"engine,omitempty"`
-	Rows   int64  `json:"rows,omitempty"`
+	Name          string `json:"name"`
+	Type          string `json:"type"` // "table" | "view"
+	Engine        string `json:"engine,omitempty"`
+	Rows          int64  `json:"rows,omitempty"`
+	DataLength    int64  `json:"dataLength,omitempty"`
+	IndexLength   int64  `json:"indexLength,omitempty"`
+	DataFree      int64  `json:"dataFree,omitempty"`
+	TotalSize     int64  `json:"totalSize,omitempty"`
+	Collation     string `json:"collation,omitempty"`
+	AutoIncrement *int64 `json:"autoIncrement,omitempty"`
+	CreateTime    string `json:"createTime,omitempty"`
+	UpdateTime    string `json:"updateTime,omitempty"`
+	Comment       string `json:"comment,omitempty"`
 }
 
 // DatabaseObjects holds tables/views and a column lookup map for autocomplete.
@@ -193,9 +238,21 @@ type AlterTableRequest struct {
 type TableOperationRequest struct {
 	Database string `json:"database"`
 	Table    string `json:"table"`
-	Action   string `json:"action"` // rename | truncate | drop | optimize | analyze | check
+	Action   string `json:"action"` // rename | truncate | drop | optimize | analyze | check | repair
 	NewName  string `json:"newName,omitempty"`
 	Preview  bool   `json:"preview,omitempty"`
+}
+
+// BatchTableOperationRequest defines multi-table maintenance, truncate, or drop operations.
+type BatchTableOperationRequest struct {
+	Database          string   `json:"database"`
+	Tables            []string `json:"tables"`
+	Action            string   `json:"action"` // truncate | drop | optimize | analyze | check | repair
+	IgnoreForeignKeys bool     `json:"ignoreForeignKeys,omitempty"`
+	Cascade           bool     `json:"cascade,omitempty"`
+	RestartIdentity   bool     `json:"restartIdentity,omitempty"`
+	IfExists          bool     `json:"ifExists,omitempty"`
+	Preview           bool     `json:"preview,omitempty"`
 }
 
 // DDLResult reports generated SQL and whether it was executed.
@@ -228,13 +285,22 @@ type DatabaseProgrammables struct {
 
 // ExportRequest configures streaming SQL, CSV, or JSON export.
 type ExportRequest struct {
-	Database         string   `json:"database"`
-	Tables           []string `json:"tables,omitempty"`
-	Format           string   `json:"format"` // sql | csv | json
-	IncludeStructure bool     `json:"includeStructure"`
-	IncludeData      bool     `json:"includeData"`
-	BatchSize        int      `json:"batchSize,omitempty"`
-	LineEnding       string   `json:"lineEnding,omitempty"` // lf | crlf
+	Database           string   `json:"database"`
+	Tables             []string `json:"tables,omitempty"`
+	Format             string   `json:"format"` // sql | csv | json
+	IncludeStructure   bool     `json:"includeStructure"`
+	IncludeData        bool     `json:"includeData"`
+	BatchSize          int      `json:"batchSize,omitempty"`
+	LineEnding         string   `json:"lineEnding,omitempty"` // lf | crlf
+	DropTable          *bool    `json:"dropTable,omitempty"`
+	CreateIfNotExists  bool     `json:"createIfNotExists,omitempty"`
+	CreateDatabase     bool     `json:"createDatabase,omitempty"`
+	DisableForeignKeys *bool    `json:"disableForeignKeys,omitempty"`
+	LockTables         bool     `json:"lockTables,omitempty"`
+	InsertMode         string   `json:"insertMode,omitempty"` // "" | "insert" | "insert_ignore" | "replace"
+	CompleteInserts    *bool    `json:"completeInserts,omitempty"`
+	SingleTransaction  bool     `json:"singleTransaction,omitempty"`
+	IncludeAutoInc     *bool    `json:"includeAutoInc,omitempty"`
 }
 
 // ImportProgress reports streaming SQL or CSV import progress.
@@ -417,6 +483,7 @@ type Conn interface {
 	CreateTable(ctx context.Context, req CreateTableRequest) (*DDLResult, error)
 	AlterTable(ctx context.Context, req AlterTableRequest) (*DDLResult, error)
 	TableOperation(ctx context.Context, req TableOperationRequest) (*DDLResult, error)
+	BatchTableOperation(ctx context.Context, req BatchTableOperationRequest) (*DDLResult, error)
 	ShowCreateTable(ctx context.Context, database, table string) (string, error)
 	ListProgrammables(ctx context.Context, database string) (*DatabaseProgrammables, error)
 	ShowCreateProgrammable(ctx context.Context, database, kind, name string) (string, error)
