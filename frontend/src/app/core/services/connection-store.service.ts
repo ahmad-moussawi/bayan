@@ -48,8 +48,8 @@ export interface SavedConnection {
   id: string;
   name: string;
   color: ConnectionColor;
-  engine: 'mysql' | 'mariadb' | 'postgres' | string;
-  transport: 'tcp' | 'socket';
+  engine: 'mysql' | 'mariadb' | 'postgres' | 'sqlite' | string;
+  transport: 'tcp' | 'socket' | 'file';
   host?: string;
   port?: number;
   socket?: string;
@@ -58,6 +58,7 @@ export interface SavedConnection {
   rememberPassword?: boolean;
   hasSavedPassword?: boolean;
   database?: string;
+  createIfMissing?: boolean;
   tls?: string;
   readOnly?: boolean;
   ssh?: SavedSSHConfig;
@@ -130,12 +131,31 @@ function sanitizeSSH(
 function sanitizeConnection(raw: SavedConnection, keepTransientSecrets = false): SavedConnection {
   const remember = raw.rememberPassword === true;
   const color: ConnectionColor = CONNECTION_COLORS.includes(raw.color) ? raw.color : 'blue';
+  const engine = (raw.engine || 'mysql').toLowerCase();
+  if (engine === 'sqlite') {
+    const dbPath = raw.database?.trim() || '';
+    const defaultName = dbPath ? dbPath.split(/[\\/]/).pop() || dbPath : 'SQLite Database';
+    return {
+      id: raw.id || createConnectionId(),
+      name: raw.name?.trim() || defaultName,
+      color,
+      engine: 'sqlite',
+      transport: 'file',
+      username: '',
+      database: dbPath || undefined,
+      createIfMissing: raw.createIfMissing === true && raw.readOnly !== true,
+      readOnly: raw.readOnly === true,
+      createdAt: raw.createdAt || new Date().toISOString(),
+      updatedAt: raw.updatedAt || new Date().toISOString(),
+      lastUsedAt: raw.lastUsedAt,
+    };
+  }
   const transport = raw.transport === 'socket' ? 'socket' : 'tcp';
   return {
     id: raw.id || createConnectionId(),
     name: raw.name.trim() || 'Untitled Connection',
     color,
-    engine: raw.engine || 'mysql',
+    engine,
     transport,
     host: transport === 'tcp' ? (raw.host?.trim() || '127.0.0.1') : undefined,
     port: transport === 'tcp' ? Number(raw.port) || defaultPortForEngine(raw.engine) : undefined,
@@ -180,6 +200,19 @@ export function buildLoginRequest(
         hostKeyFingerprint: conn.ssh.hostKeyFingerprint || undefined,
       }
     : undefined;
+
+  if ((conn.engine || '').toLowerCase() === 'sqlite') {
+    return {
+      connectionId: conn.id && conn.id !== 'draft' ? conn.id : undefined,
+      label: conn.name,
+      engine: 'sqlite',
+      username: '',
+      password: '',
+      database: conn.database?.trim() || undefined,
+      createIfMissing: conn.createIfMissing === true && conn.readOnly !== true,
+      readOnly: conn.readOnly === true,
+    };
+  }
 
   return {
     connectionId: conn.id && conn.id !== 'draft' ? conn.id : undefined,

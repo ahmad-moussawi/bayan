@@ -67,6 +67,19 @@ func main() {
 				},
 			})
 		},
+		OpenDatabaseFile: func(title string) (string, error) {
+			ctx := getCtx()
+			if ctx == nil {
+				return "", fmt.Errorf("desktop window is not ready")
+			}
+			return wailsruntime.OpenFileDialog(ctx, wailsruntime.OpenDialogOptions{
+				Title: title,
+				Filters: []wailsruntime.FileFilter{
+					{DisplayName: "SQLite Databases (*.sqlite, *.sqlite3, *.db)", Pattern: "*.sqlite;*.sqlite3;*.db"},
+					{DisplayName: "All Files (*.*)", Pattern: "*"},
+				},
+			})
+		},
 	}, logger)
 	if err != nil {
 		logger.Error("failed to initialize WooDB desktop", "error", err)

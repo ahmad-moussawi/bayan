@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
-export type DbEngineIconKind = 'mysql' | 'mariadb' | 'postgres' | 'generic';
+export type DbEngineIconKind = 'mysql' | 'mariadb' | 'postgres' | 'sqlite' | 'generic';
 
 /** Returns a human-readable database engine display name. */
 export function engineDisplayName(engine?: string): string {
@@ -13,6 +13,9 @@ export function engineDisplayName(engine?: string): string {
       return 'MariaDB';
     case 'mysql':
       return 'MySQL';
+    case 'sqlite':
+    case 'sqlite3':
+      return 'SQLite';
     default:
       return engine?.trim() || 'Database';
   }
@@ -73,6 +76,9 @@ export class DbEngineIconComponent {
     if (raw === 'mysql') {
       return 'mysql';
     }
+    if (raw === 'sqlite' || raw === 'sqlite3') {
+      return 'sqlite';
+    }
     return 'generic';
   });
 
@@ -84,6 +90,8 @@ export class DbEngineIconComponent {
         return 'icons/mysql.svg';
       case 'mariadb':
         return 'icons/mariadb.svg';
+      case 'sqlite':
+        return 'icons/sqlite.svg';
       default:
         return null;
     }

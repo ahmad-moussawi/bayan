@@ -31,11 +31,12 @@ export interface LocalSSHInfo {
 export interface ServerPreset {
   id: string;
   name: string;
-  engine: 'mysql' | 'mariadb' | string;
+  engine: 'mysql' | 'mariadb' | 'postgres' | 'sqlite' | string;
   host?: string;
   port?: number;
   socket?: string;
   database?: string;
+  createIfMissing?: boolean;
   tls?: string;
   readOnly?: boolean;
   ssh?: SSHPreset;

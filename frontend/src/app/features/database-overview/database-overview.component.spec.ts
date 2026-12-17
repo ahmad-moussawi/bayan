@@ -487,4 +487,48 @@ describe('DatabaseOverviewComponent', () => {
       undefined
     );
   });
+
+  it('displays SQLite truncate emulation note inside the batch dialog', async () => {
+    const schemaStore = TestBed.inject(SchemaStoreService);
+    schemaStore.databases.set([{ name: 'main' }]);
+    schemaStore.objectsByDb.set({
+      main: {
+        database: 'main',
+        objects: [{ name: 'notes', type: 'table', rows: 5 }],
+        columns: {},
+      },
+    });
+    sessionSig.set(
+      makeSession({
+        engine: 'sqlite',
+        capabilities: {
+          engine: 'sqlite',
+          hierarchy: 'db-table',
+          identifierQuote: '"',
+          supportsUsers: false,
+          supportsProcessList: false,
+          supportsRoutines: false,
+          supportsExplain: true,
+          tableOps: {
+            supportsTruncate: true,
+            restartIdentity: true,
+            ignoreForeignKeys: true,
+            ifExists: true,
+            truncateNote: 'SQLite emulates TRUNCATE TABLE with DELETE FROM.',
+          },
+        },
+      })
+    );
+
+    const fixture = TestBed.createComponent(DatabaseOverviewComponent);
+    fixture.componentRef.setInput('database', 'main');
+    fixture.detectChanges();
+
+    fixture.componentInstance.openBatch(['notes'], 'truncate');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.textContent).toContain('SQLite emulates TRUNCATE TABLE with DELETE FROM.');
+  });
 });

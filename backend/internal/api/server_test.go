@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"woodb/internal/config"
 	_ "woodb/internal/db/mysql"
+	_ "woodb/internal/db/sqlite"
 	"woodb/internal/session"
 )
 
@@ -150,6 +153,81 @@ func TestLocalHostGuard(t *testing.T) {
 	rec := httptest.NewRecorder()
 	serverHandler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Errorf("server mode custom host: status = %d, want 200", rec.Code)
+		t.Errorf("server mode arbitrary host: status = %d, want 200", rec.Code)
+	}
+}
+
+func TestSQLiteAuthPolicies(t *testing.T) {
+	tmp := t.TempDir()
+	allowedDir := filepath.Join(tmp, "sqlite")
+	if err := os.MkdirAll(allowedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingDB := filepath.Join(allowedDir, "app.sqlite")
+	if err := os.WriteFile(existingDB, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions := session.NewManager(time.Minute, time.Minute)
+	defer sessions.CloseAll()
+
+	// Server mode: reject ad-hoc SQLite, allow preset matching allowed_sqlite_dirs + pattern.
+	srvCfg := config.DefaultConfig()
+	srvCfg.Mode = config.ModeServer
+	srvCfg.AllowedSQLiteDirs = []string{allowedDir}
+	srvCfg.AllowedSQLitePatterns = []string{"*.sqlite"}
+	srvCfg.Servers = []config.ServerPreset{
+		{
+			ID:       "preset-sqlite",
+			Name:     "App SQLite",
+			Engine:   "sqlite",
+			Database: existingDB,
+		},
+	}
+	srvHandler := NewHandler(&srvCfg, sessions, testLogger())
+
+	adhocReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"engine":"sqlite","database":"`+existingDB+`","username":""}`))
+	adhocReq.Host = "dbadmin.example.com"
+	adhocReq.Header.Set("Content-Type", "application/json")
+	adhocRec := httptest.NewRecorder()
+	srvHandler.ServeHTTP(adhocRec, adhocReq)
+	if adhocRec.Code != http.StatusForbidden {
+		t.Fatalf("server mode ad-hoc sqlite status = %d, want 403 body=%s", adhocRec.Code, adhocRec.Body.String())
+	}
+
+	presetReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"serverId":"preset-sqlite","username":""}`))
+	presetReq.Host = "dbadmin.example.com"
+	presetReq.Header.Set("Content-Type", "application/json")
+	presetRec := httptest.NewRecorder()
+	srvHandler.ServeHTTP(presetRec, presetReq)
+	if presetRec.Code != http.StatusOK {
+		t.Fatalf("server mode preset sqlite status = %d, want 200 body=%s", presetRec.Code, presetRec.Body.String())
+	}
+
+	// Local mode: createIfMissing=false rejects non-existent file; createIfMissing=true creates and connects.
+	localCfg := config.DefaultConfig()
+	localCfg.Mode = config.ModeLocal
+	localHandler := NewHandler(&localCfg, sessions, testLogger())
+
+	newDB := filepath.Join(tmp, "created.sqlite")
+	noCreateReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"engine":"sqlite","database":"`+newDB+`","username":"","createIfMissing":false}`))
+	noCreateReq.Host = "127.0.0.1:8080"
+	noCreateReq.Header.Set("Content-Type", "application/json")
+	noCreateRec := httptest.NewRecorder()
+	localHandler.ServeHTTP(noCreateRec, noCreateReq)
+	if noCreateRec.Code == http.StatusOK {
+		t.Fatalf("expected missing SQLite file with createIfMissing=false to fail")
+	}
+
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"engine":"sqlite","database":"`+newDB+`","username":"","createIfMissing":true}`))
+	createReq.Host = "127.0.0.1:8080"
+	createReq.Header.Set("Content-Type", "application/json")
+	createRec := httptest.NewRecorder()
+	localHandler.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("expected createIfMissing=true login to succeed, got %d body=%s", createRec.Code, createRec.Body.String())
+	}
+	if _, statErr := os.Stat(newDB); statErr != nil {
+		t.Fatalf("expected created SQLite file on disk: %v", statErr)
 	}
 }

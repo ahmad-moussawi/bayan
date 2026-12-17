@@ -195,6 +195,14 @@ import { WorkspaceService } from '../../core/services/workspace.service';
               This removes all rows from <code class="font-mono">{{ database() }}.{{ schemaName() ? schemaName() + '.' : '' }}{{ table() }}</code>.
             }
           </p>
+          @if (confirmAction() === 'truncate' && capabilities()?.tableOps?.truncateNote; as note) {
+            <div
+              data-testid="truncate-emulation-note"
+              class="rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200"
+            >
+              {{ note }}
+            </div>
+          }
 
           @if (capabilities()?.tableOps?.cascade || (confirmAction() === 'truncate' && capabilities()?.tableOps?.restartIdentity)) {
             <div class="flex flex-wrap gap-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-2.5">

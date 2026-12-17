@@ -491,10 +491,11 @@ export class SqlTabComponent {
   newSnippetName = '';
   private activeQueryId: string | null = null;
 
-  readonly dialect = computed<'mysql' | 'mariadb' | 'postgres'>(() => {
+  readonly dialect = computed<'mysql' | 'mariadb' | 'postgres' | 'sqlite'>(() => {
     const eng = this.auth.session()?.engine;
     if (eng === 'postgres') return 'postgres';
     if (eng === 'mariadb') return 'mariadb';
+    if (eng === 'sqlite') return 'sqlite';
     return 'mysql';
   });
 

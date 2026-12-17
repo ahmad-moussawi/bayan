@@ -15,6 +15,7 @@ import (
 	"woodb/internal/config"
 	_ "woodb/internal/db/mysql"
 	_ "woodb/internal/db/postgres"
+	_ "woodb/internal/db/sqlite"
 	"woodb/internal/secrets"
 	"woodb/internal/session"
 	"woodb/internal/version"
@@ -25,8 +26,9 @@ const sessionCookieName = "woodb_session"
 
 // DesktopHooks provides native OS file dialogs to the embedded WooDB backend.
 type DesktopHooks struct {
-	SaveFile func(defaultFilename string) (string, error)
-	OpenFile func(title string) (string, error)
+	SaveFile         func(defaultFilename string) (string, error)
+	OpenFile         func(title string) (string, error)
+	OpenDatabaseFile func(title string) (string, error)
 }
 
 // DesktopApp wraps the WooDB HTTP/SSE backend and embedded frontend for in-process desktop shells (e.g. Wails).
@@ -52,8 +54,9 @@ func NewDesktop(configPath string, hooks DesktopHooks, logger *slog.Logger) (*De
 
 	sessions := session.NewManager(cfg.SessionTTL, time.Minute)
 	apiHooks := &api.DesktopHooks{
-		SaveFile: hooks.SaveFile,
-		OpenFile: hooks.OpenFile,
+		SaveFile:         hooks.SaveFile,
+		OpenFile:         hooks.OpenFile,
+		OpenDatabaseFile: hooks.OpenDatabaseFile,
 	}
 
 	inner := api.NewHandlerWithOptions(cfg, sessions, api.HandlerOptions{

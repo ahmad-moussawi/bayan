@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -40,8 +41,9 @@ type loginRequest struct {
 	Socket   string           `json:"socket"`
 	Username string           `json:"username"`
 	Password string           `json:"password"`
-	Database string           `json:"database"`
-	TLS      string           `json:"tls"`
+	Database        string           `json:"database"`
+	CreateIfMissing bool             `json:"createIfMissing"`
+	TLS             string           `json:"tls"`
 	ReadOnly bool             `json:"readOnly"`
 	SSH      *sshLoginRequest `json:"ssh"`
 }
@@ -112,14 +114,18 @@ func dialConnectionFromRequest(
 	if err != nil {
 		status := http.StatusBadRequest
 		code := "invalid_request"
-		if strings.Contains(err.Error(), "host is not in allowed_hosts") {
+		errMsg := err.Error()
+		if strings.Contains(errMsg, "host is not in allowed_hosts") {
 			status = http.StatusForbidden
 			code = "forbidden_host"
-		} else if strings.Contains(err.Error(), "only allowed in local mode") {
+		} else if strings.Contains(errMsg, "only allowed in local mode") {
 			status = http.StatusForbidden
 			code = "forbidden_local_feature"
+		} else if strings.Contains(errMsg, "allowed_sqlite") || (strings.Contains(errMsg, "sqlite") && strings.Contains(errMsg, "server mode")) {
+			status = http.StatusForbidden
+			code = "forbidden_sqlite_path"
 		}
-		writeJSONError(w, status, code, err.Error())
+		writeJSONError(w, status, code, errMsg)
 		return dialedConnection{}, false
 	}
 
@@ -254,6 +260,24 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 	if id := strings.TrimSpace(req.ServerID); id != "" {
 		for _, srv := range cfg.Servers {
 			if srv.ID == id {
+				ro := cfg.ReadOnly || srv.ReadOnly || req.ReadOnly
+				if strings.EqualFold(srv.Engine, db.EngineSQLite) {
+					createMissing := (srv.CreateIfMissing || (cfg.Mode == config.ModeLocal && req.CreateIfMissing)) && !ro
+					dbPath := strings.TrimSpace(srv.Database)
+					if cfg.Mode == config.ModeServer {
+						validated, vErr := cfg.ValidateSQLitePath(dbPath, createMissing)
+						if vErr != nil {
+							return db.ConnectionConfig{}, "", vErr
+						}
+						dbPath = validated
+					}
+					return db.ConnectionConfig{
+						Engine:          db.EngineSQLite,
+						Database:        dbPath,
+						CreateIfMissing: createMissing,
+						ReadOnly:        ro,
+					}, srv.Name, nil
+				}
 				dbName := strings.TrimSpace(req.Database)
 				if dbName == "" {
 					dbName = srv.Database
@@ -275,7 +299,7 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 					Password: req.Password,
 					Database: dbName,
 					TLS:      srv.TLS,
-					ReadOnly: cfg.ReadOnly || srv.ReadOnly || req.ReadOnly,
+					ReadOnly: ro,
 					SSH:      sshCfg,
 				}, srv.Name, nil
 			}
@@ -286,6 +310,31 @@ func resolveConnectionConfig(cfg *config.Config, req loginRequest) (db.Connectio
 	engine := strings.ToLower(strings.TrimSpace(req.Engine))
 	if engine == "" {
 		engine = db.EngineMySQL
+	}
+	if engine == db.EngineSQLite {
+		if cfg.Mode == config.ModeServer {
+			return db.ConnectionConfig{}, "", fmt.Errorf("ad-hoc sqlite connections are not allowed in server mode; select a pre-configured sqlite preset")
+		}
+		ro := cfg.ReadOnly || req.ReadOnly
+		createMissing := req.CreateIfMissing && !ro
+		dbPath, vErr := cfg.ValidateSQLitePath(req.Database, createMissing)
+		if vErr != nil {
+			return db.ConnectionConfig{}, "", vErr
+		}
+		label := strings.TrimSpace(req.Label)
+		if label == "" {
+			if strings.EqualFold(dbPath, ":memory:") {
+				label = "SQLite (:memory:)"
+			} else {
+				label = filepath.Base(dbPath)
+			}
+		}
+		return db.ConnectionConfig{
+			Engine:          db.EngineSQLite,
+			Database:        dbPath,
+			CreateIfMissing: createMissing,
+			ReadOnly:        ro,
+		}, label, nil
 	}
 	host := strings.TrimSpace(req.Host)
 	socket := strings.TrimSpace(req.Socket)
@@ -401,10 +450,14 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 }
 
 func defaultPortForEngine(engine string) int {
-	if strings.EqualFold(strings.TrimSpace(engine), db.EnginePostgres) {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case db.EnginePostgres:
 		return 5432
+	case db.EngineSQLite:
+		return 0
+	default:
+		return 3306
 	}
-	return 3306
 }
 
 func isHTTPS(r *http.Request) bool {

@@ -22,6 +22,15 @@ allowed_hosts: []
   # - 127.0.0.1
   # - db.internal.example
 
+# SQLite security policy for server mode (server mode allows pre-configured SQLite presets only):
+# Every preset path must reside within allowed_sqlite_dirs and match allowed_sqlite_patterns.
+allowed_sqlite_dirs: []
+  # - /var/lib/woodb/sqlite
+allowed_sqlite_patterns:
+  - "*.sqlite"
+  - "*.sqlite3"
+  - "*.db"
+
 # Session & connection pool settings
 session_ttl: 30m
 max_open_conns: 10
@@ -55,6 +64,13 @@ servers:
     database: woodb_dev
     tls: preferred
     read_only: false
+
+  # - id: local-sqlite
+  #   name: Sample SQLite DB
+  #   engine: sqlite
+  #   database: /var/lib/woodb/sqlite/sample.sqlite
+  #   create_if_missing: false
+  #   read_only: false
 
   # - id: prod-bastion
   #   name: Private Production Replica (via SSH)

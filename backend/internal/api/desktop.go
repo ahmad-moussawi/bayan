@@ -22,8 +22,9 @@ const maxPickedFiles = 64
 
 // DesktopHooks provides native OS file dialogs when running inside a desktop shell.
 type DesktopHooks struct {
-	SaveFile func(defaultFilename string) (string, error)
-	OpenFile func(title string) (string, error)
+	SaveFile         func(defaultFilename string) (string, error)
+	OpenFile         func(title string) (string, error)
+	OpenDatabaseFile func(title string) (string, error)
 }
 
 type desktopExportHTTPRequest struct {
@@ -365,6 +366,28 @@ func handleDesktopPickImportFile(hooks *DesktopHooks, store *pickedFileStore) ht
 			"fileToken": token,
 			"name":      filepath.Base(path),
 			"size":      info.Size(),
+		})
+	}
+}
+
+func handleDesktopPickDatabaseFile(hooks *DesktopHooks) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if hooks == nil || hooks.OpenDatabaseFile == nil {
+			writeJSONError(w, http.StatusNotImplemented, "unsupported", "native database file dialog unavailable")
+			return
+		}
+		path, err := hooks.OpenDatabaseFile("Select SQLite database file")
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "dialog_failed", err.Error())
+			return
+		}
+		if strings.TrimSpace(path) == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"cancelled": false,
+			"path":      path,
 		})
 	}
 }

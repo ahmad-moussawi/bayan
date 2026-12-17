@@ -11,7 +11,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { indentLess, insertTab } from '@codemirror/commands';
-import { MariaSQL, MySQL, PostgreSQL, sql } from '@codemirror/lang-sql';
+import { MariaSQL, MySQL, PostgreSQL, SQLite, sql } from '@codemirror/lang-sql';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap } from '@codemirror/view';
@@ -63,7 +63,7 @@ export class SqlEditorComponent {
   readonly value = input<string>('');
   readonly dark = input<boolean>(false);
   readonly schema = input<Record<string, readonly string[]>>({});
-  readonly dialect = input<'mysql' | 'mariadb' | 'postgres'>('mysql');
+  readonly dialect = input<'mysql' | 'mariadb' | 'postgres' | 'sqlite'>('mysql');
   readonly valueChange = output<string>();
   readonly runQuery = output<string>();
 
@@ -165,7 +165,9 @@ export class SqlEditorComponent {
           ? PostgreSQL
           : dialectName === 'mariadb'
             ? MariaSQL
-            : MySQL,
+            : dialectName === 'sqlite'
+              ? SQLite
+              : MySQL,
       schema: this.schema(),
       upperCaseKeywords: true,
     });

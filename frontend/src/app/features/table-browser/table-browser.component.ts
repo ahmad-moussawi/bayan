@@ -989,9 +989,19 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                 name="colFormType"
                 type="text"
                 required
-                placeholder="VARCHAR(255)"
+                [attr.list]="isSqlite() ? 'woodb-sqlite-col-types' : null"
+                [placeholder]="isSqlite() ? 'TEXT' : 'VARCHAR(255)'"
                 class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
               />
+              @if (isSqlite()) {
+                <datalist id="woodb-sqlite-col-types">
+                  <option value="INTEGER"></option>
+                  <option value="TEXT"></option>
+                  <option value="REAL"></option>
+                  <option value="BLOB"></option>
+                  <option value="NUMERIC"></option>
+                </datalist>
+              }
             </label>
           </div>
 
@@ -1377,10 +1387,15 @@ export class TableBrowserComponent {
   readonly isPostgres = computed(
     () => this.auth.session()?.capabilities?.engine === 'postgres'
   );
+  readonly isSqlite = computed(
+    () => this.auth.session()?.capabilities?.engine === 'sqlite'
+  );
   readonly indexMethods = computed(() =>
     this.isPostgres()
       ? ['BTREE', 'HASH', 'GIN', 'GIST', 'BRIN']
-      : ['BTREE', 'HASH', 'FULLTEXT']
+      : this.isSqlite()
+        ? ['BTREE']
+        : ['BTREE', 'HASH', 'FULLTEXT']
   );
   readonly selectedCount = computed(() => this.selectedRowIndices().size);
   readonly pageColumns = computed(() => this.rowPage()?.columns ?? []);
@@ -2676,6 +2691,9 @@ export class TableBrowserComponent {
     if (this.isPostgres() && (trimmed.includes('::') || upper.endsWith('()'))) {
       return true;
     }
+    if (this.isSqlite() && (trimmed.startsWith('(') && trimmed.endsWith(')'))) {
+      return true;
+    }
     return false;
   }
 
@@ -2697,7 +2715,7 @@ export class TableBrowserComponent {
       this.colEditingOrigName = null;
       this.colForm = {
         name: '',
-        type: this.isPostgres() ? 'varchar(255)' : 'VARCHAR(255)',
+        type: this.isPostgres() ? 'varchar(255)' : this.isSqlite() ? 'TEXT' : 'VARCHAR(255)',
         nullable: true,
         defaultValue: '',
         defaultExpr: false,

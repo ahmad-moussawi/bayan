@@ -14,6 +14,7 @@ describe('DbEngineIconComponent', () => {
       ['mariadb', 'mariadb', 'MariaDB', 'icons/mariadb.svg'],
       ['postgres', 'postgres', 'PostgreSQL', 'icons/postgres.svg'],
       ['postgresql', 'postgres', 'PostgreSQL', 'icons/postgres.svg'],
+      ['sqlite', 'sqlite', 'SQLite', 'icons/sqlite.svg'],
     ] as const) {
       const fixture = TestBed.createComponent(DbEngineIconComponent);
       fixture.componentRef.setInput('engine', engine);
@@ -32,7 +33,7 @@ describe('DbEngineIconComponent', () => {
     }
 
     const fallbackFixture = TestBed.createComponent(DbEngineIconComponent);
-    fallbackFixture.componentRef.setInput('engine', 'sqlite');
+    fallbackFixture.componentRef.setInput('engine', 'cockroachdb');
     fallbackFixture.componentRef.setInput('size', 16);
     fallbackFixture.detectChanges();
 
@@ -44,5 +45,6 @@ describe('DbEngineIconComponent', () => {
     expect(engineDisplayName('postgres')).toBe('PostgreSQL');
     expect(engineDisplayName('mariadb')).toBe('MariaDB');
     expect(engineDisplayName('mysql')).toBe('MySQL');
+    expect(engineDisplayName('sqlite')).toBe('SQLite');
   });
 });

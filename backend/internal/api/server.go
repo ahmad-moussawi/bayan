@@ -151,6 +151,7 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 
 	if opts.Desktop != nil {
 		pickedStore := newPickedFileStore()
+		mux.HandleFunc("POST /api/v1/desktop/pick-database-file", handleDesktopPickDatabaseFile(opts.Desktop))
 		mux.HandleFunc("POST /api/v1/desktop/export", requireSession(sessions, handleDesktopExport(sessions, opts.Desktop)))
 		mux.HandleFunc("POST /api/v1/desktop/pick-import-file", requireSession(sessions, handleDesktopPickImportFile(opts.Desktop, pickedStore)))
 		mux.HandleFunc("POST /api/v1/desktop/import", requireSession(sessions, handleDesktopImport(sessions, pickedStore)))

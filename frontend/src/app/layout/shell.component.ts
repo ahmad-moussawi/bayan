@@ -288,7 +288,11 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                                 }
                               </div>
                               <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                                {{ conn.username }}&#64;{{ savedHostLabel(conn) }}
+                                @if (conn.engine === 'sqlite') {
+                                  {{ conn.database || ':memory:' }}
+                                } @else {
+                                  {{ conn.username }}&#64;{{ savedHostLabel(conn) }}
+                                }
                               </div>
                             </div>
                           </div>
@@ -875,7 +879,7 @@ export class ShellComponent {
       conn.ssh.authMethod === 'agent' ||
       conn.ssh.hasSavedSecret === true;
     const hasPassword = conn.hasSavedPassword === true || conn.rememberPassword === true;
-    const canQuickConnect = sshQuick && hasPassword;
+    const canQuickConnect = conn.engine === 'sqlite' || (sshQuick && hasPassword);
     if (!canQuickConnect) {
       this.closeConnMenu();
       this.connectionStore.requestOpenManager(conn.id);

@@ -30,6 +30,12 @@ const DEFAULT_POSTGRES_SQL = `-- WooDB SQL Editor
 SELECT version() AS server_version, current_database() AS current_db;
 `;
 
+const DEFAULT_SQLITE_SQL = `-- WooDB SQL Editor
+-- Press Cmd/Ctrl+Enter or click Run Query to execute
+
+SELECT sqlite_version() AS server_version;
+`;
+
 const DEFAULT_SQL_RESULT_HEIGHT = 260;
 const MIN_SQL_RESULT_HEIGHT = 120;
 const MAX_SQL_RESULT_HEIGHT = 640;
@@ -385,8 +391,13 @@ export class WorkspaceService {
   addSqlTab(database?: string, initialSQL?: string, schema?: string): void {
     const num = this.nextSqlCounter++;
     const id = `sql-${num}`;
+    const eng = this.authService?.session()?.engine;
     const defaultSql =
-      this.authService?.session()?.engine === 'postgres' ? DEFAULT_POSTGRES_SQL : DEFAULT_MYSQL_SQL;
+      eng === 'postgres'
+        ? DEFAULT_POSTGRES_SQL
+        : eng === 'sqlite'
+          ? DEFAULT_SQLITE_SQL
+          : DEFAULT_MYSQL_SQL;
     const fallbackSql = num === 1 ? defaultSql : `-- SQL Query ${num}\nSELECT 1;\n`;
     this.tabs.update((list) => [
       ...list,

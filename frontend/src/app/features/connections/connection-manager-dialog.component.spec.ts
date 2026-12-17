@@ -1,6 +1,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
+import { AppConfig } from '../../core/models/config.model';
 import { AuthService } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
 import {
@@ -18,11 +19,11 @@ describe('ConnectionManagerDialogComponent', () => {
   let loginSpy: ReturnType<typeof vi.fn>;
   let saveSpy: ReturnType<typeof vi.fn>;
   let markUsedSpy: ReturnType<typeof vi.fn>;
-  const configSig = signal({
-    mode: 'local' as const,
+  const configSig = signal<AppConfig>({
+    mode: 'local',
     readOnly: false,
     version: '0.1.0-dev',
-    connectionsStorage: 'file' as const,
+    connectionsStorage: 'file',
     keychainAvailable: true,
     supportedEngines: ['mysql', 'mariadb'],
     servers: [],
@@ -33,6 +34,15 @@ describe('ConnectionManagerDialogComponent', () => {
     managerTargetIdSig.set(null);
     connectionsSig.set([]);
     activeConnectionIdSig.set(null);
+    configSig.set({
+      mode: 'local',
+      readOnly: false,
+      version: '0.1.0-dev',
+      connectionsStorage: 'file',
+      keychainAvailable: true,
+      supportedEngines: ['mysql', 'mariadb'],
+      servers: [],
+    });
     loginSpy = vi.fn().mockResolvedValue(true);
     saveSpy = vi.fn(async (input: SaveConnectionInput): Promise<SavedConnection> => ({
       ...input,
@@ -312,5 +322,39 @@ describe('ConnectionManagerDialogComponent', () => {
     expect(comp.form.port).toBe(5432);
     expect(comp.form.username).toBe('postgres');
     expect(pgOpt.getAttribute('aria-checked')).toBe('true');
+
+    // SQLite option renders in local mode and switches form to file path + createIfMissing (default false).
+    const sqliteOpt = fixture.nativeElement.querySelector('[data-engine-option="sqlite"]') as HTMLButtonElement;
+    expect(sqliteOpt).toBeTruthy();
+    sqliteOpt.click();
+    fixture.detectChanges();
+
+    expect(comp.form.engine).toBe('sqlite');
+    expect(comp.form.transport).toBe('file');
+    expect(comp.form.createIfMissing).toBe(false);
+    expect(fixture.nativeElement.querySelector('#conn-sqlite-path')).toBeTruthy();
+    expect(fixture.nativeElement.querySelector('#conn-host')).toBeNull();
+    expect(fixture.nativeElement.querySelector('input[name="connUsername"]')).toBeNull();
+
+    // Server mode hides ad-hoc SQLite while keeping pre-configured SQLite presets selectable.
+    configSig.set({
+      mode: 'server',
+      readOnly: false,
+      version: '0.1',
+      connectionsStorage: 'browser',
+      keychainAvailable: false,
+      supportedEngines: ['mysql', 'mariadb', 'postgres', 'sqlite'],
+      servers: [
+        {
+          id: 'sqlite-preset',
+          name: 'Preset SQLite',
+          engine: 'sqlite',
+          database: '/var/lib/woodb/app.sqlite',
+        },
+      ],
+    });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-engine-option="sqlite"]')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Preset SQLite');
   });
 });

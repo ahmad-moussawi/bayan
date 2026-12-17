@@ -138,3 +138,122 @@ func TestNativeHTTPSConfig(t *testing.T) {
 		t.Fatalf("unexpected TLS fields: cert=%q key=%q", cfg.TLSCert, cfg.TLSKey)
 	}
 }
+
+func TestValidateSQLitePathServerPolicy(t *testing.T) {
+	root := t.TempDir()
+	allowedDir := filepath.Join(root, "allowed")
+	outsideDir := filepath.Join(root, "outside")
+	if err := os.MkdirAll(allowedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	goodFile := filepath.Join(allowedDir, "app.sqlite")
+	badExtFile := filepath.Join(allowedDir, "notes.txt")
+	outsideFile := filepath.Join(outsideDir, "secret.sqlite")
+	for _, f := range []string{goodFile, badExtFile, outsideFile} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Symlink inside allowedDir pointing outside must be rejected.
+	escapeLink := filepath.Join(allowedDir, "escape.sqlite")
+	if err := os.Symlink(outsideFile, escapeLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Mode = ModeServer
+	if _, err := cfg.ValidateSQLitePath(goodFile, false); err == nil {
+		t.Fatal("expected error when allowed_sqlite_dirs is empty in server mode")
+	}
+
+	cfg.AllowedSQLiteDirs = []string{allowedDir}
+	cfg.AllowedSQLitePatterns = []string{"*.sqlite", "*.sqlite3"}
+
+	if got, err := cfg.ValidateSQLitePath(goodFile, false); err != nil || got == "" {
+		t.Fatalf("expected whitelisted *.sqlite path to pass, got (%q, %v)", got, err)
+	}
+	if _, err := cfg.ValidateSQLitePath(":memory:", false); err == nil {
+		t.Fatal("expected :memory: to be rejected in server mode")
+	}
+	if _, err := cfg.ValidateSQLitePath(badExtFile, false); err == nil {
+		t.Fatal("expected non-matching pattern notes.txt to be rejected")
+	}
+	if _, err := cfg.ValidateSQLitePath(outsideFile, false); err == nil {
+		t.Fatal("expected path outside allowed_sqlite_dirs to be rejected")
+	}
+	if _, err := cfg.ValidateSQLitePath(escapeLink, false); err == nil {
+		t.Fatal("expected symlink escaping allowed_sqlite_dirs to be rejected")
+	}
+	newAllowedFile := filepath.Join(allowedDir, "brand_new.sqlite3")
+	if _, err := cfg.ValidateSQLitePath(newAllowedFile, true); err != nil {
+		t.Fatalf("expected missing file with createIfMissing=true in allowed dir to pass, got %v", err)
+	}
+}
+
+func TestSQLiteServerPathValidation(t *testing.T) {
+	tmp := t.TempDir()
+	allowedDir := filepath.Join(tmp, "dbs")
+	otherDir := filepath.Join(tmp, "other")
+	if err := os.MkdirAll(allowedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	validFile := filepath.Join(allowedDir, "app.sqlite")
+	outsideFile := filepath.Join(otherDir, "secret.sqlite")
+	wrongExtFile := filepath.Join(allowedDir, "notes.txt")
+	for _, f := range []string{validFile, outsideFile, wrongExtFile} {
+		if err := os.WriteFile(f, []byte{}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlinkEscape := filepath.Join(allowedDir, "escape.sqlite")
+	if err := os.Symlink(outsideFile, symlinkEscape); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Mode = ModeServer
+	if _, err := cfg.ValidateSQLitePath(validFile, false); err == nil {
+		t.Fatal("expected error when allowed_sqlite_dirs is empty in server mode")
+	}
+
+	cfg.AllowedSQLiteDirs = []string{allowedDir}
+	cfg.AllowedSQLitePatterns = []string{"*.sqlite", "*.db"}
+
+	if _, err := cfg.ValidateSQLitePath(":memory:", false); err == nil {
+		t.Fatal("expected :memory: to be rejected in server mode")
+	}
+	if _, err := cfg.ValidateSQLitePath(outsideFile, false); err == nil {
+		t.Fatal("expected file outside allowed_sqlite_dirs to be rejected")
+	}
+	if _, err := cfg.ValidateSQLitePath(wrongExtFile, false); err == nil {
+		t.Fatal("expected non-matching extension to be rejected")
+	}
+	if _, err := cfg.ValidateSQLitePath(symlinkEscape, false); err == nil {
+		t.Fatal("expected symlink escaping allowed_sqlite_dirs to be rejected")
+	}
+
+	resolved, err := cfg.ValidateSQLitePath(validFile, false)
+	if err != nil {
+		t.Fatalf("expected valid SQLite path to pass: %v", err)
+	}
+	if resolved == "" {
+		t.Fatal("expected non-empty resolved path")
+	}
+
+	missingFile := filepath.Join(allowedDir, "new.sqlite")
+	if _, err := cfg.ValidateSQLitePath(missingFile, false); err == nil {
+		t.Fatal("expected missing SQLite path without createIfMissing to fail")
+	}
+	if _, err := cfg.ValidateSQLitePath(missingFile, true); err != nil {
+		t.Fatalf("expected missing SQLite path with createIfMissing inside allowed dir to pass: %v", err)
+	}
+}

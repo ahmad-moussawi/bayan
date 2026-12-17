@@ -594,6 +594,18 @@ export class DbApiService {
     await this.readSSEStream(response, onEvent, 'Export failed');
   }
 
+  async desktopPickDatabaseFile(): Promise<{
+    cancelled?: boolean;
+    path?: string;
+  }> {
+    return firstValueFrom(
+      this.http.post<{
+        cancelled?: boolean;
+        path?: string;
+      }>('/api/v1/desktop/pick-database-file', {})
+    );
+  }
+
   async desktopPickImportFile(): Promise<{
     cancelled?: boolean;
     fileToken?: string;

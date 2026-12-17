@@ -11,6 +11,7 @@ export interface TableOpCapabilities {
   restartIdentity?: boolean;
   ifExists?: boolean;
   supportsTruncate?: boolean;
+  truncateNote?: string;
 }
 
 export interface ExportOptionCapabilities {
@@ -54,7 +55,10 @@ export interface Capabilities {
 }
 
 export function defaultPortForEngine(engine?: string): number {
-  return engine?.trim().toLowerCase() === 'postgres' ? 5432 : 3306;
+  const norm = engine?.trim().toLowerCase();
+  if (norm === 'postgres') return 5432;
+  if (norm === 'sqlite') return 0;
+  return 3306;
 }
 
 export interface SessionInfo {
@@ -84,6 +88,9 @@ export function sessionPersistenceKey(sess: SessionInfo): string {
   }
   if (sess.serverId?.trim()) {
     return `preset:${sess.serverId.trim()}:${sess.username.trim().toLowerCase()}`;
+  }
+  if ((sess.engine || '').toLowerCase() === 'sqlite') {
+    return `adhoc:sqlite:${(sess.database ?? ':memory:').trim()}`;
   }
   const target = sess.socket?.trim()
     ? `socket:${sess.socket.trim()}`
@@ -115,6 +122,7 @@ export interface LoginRequest {
   username: string;
   password: string;
   database?: string;
+  createIfMissing?: boolean;
   tls?: string;
   readOnly?: boolean;
   ssh?: SSHLoginConfig;

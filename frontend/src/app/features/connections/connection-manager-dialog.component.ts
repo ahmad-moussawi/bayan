@@ -30,6 +30,7 @@ import { LoginRequest, defaultPortForEngine } from '../../core/models/session.mo
 import { DbEngineIconComponent } from '../../shared/db-engine-icon.component';
 import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
+import { DbApiService } from '../../core/services/db-api.service';
 import {
   CONNECTION_COLOR_CLASSES,
   CONNECTION_COLORS,
@@ -183,7 +184,11 @@ import {
                               }
                             </div>
                             <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                              {{ conn.username }}&#64;{{ conn.transport === 'socket' ? conn.socket : (conn.host + ':' + (conn.port || defaultPort(conn.engine))) }}
+                              @if (conn.engine === 'sqlite') {
+                                {{ conn.database || ':memory:' }}
+                              } @else {
+                                {{ conn.username }}&#64;{{ conn.transport === 'socket' ? conn.socket : (conn.host + ':' + (conn.port || defaultPort(conn.engine))) }}
+                              }
                             </div>
                           </div>
                         </div>
@@ -242,7 +247,11 @@ import {
                           <div class="min-w-0">
                             <div class="truncate font-semibold">{{ srv.name }}</div>
                             <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                              {{ srv.socket ? srv.socket : (srv.host + ':' + (srv.port || defaultPort(srv.engine))) }}
+                              @if (srv.engine === 'sqlite') {
+                                {{ srv.database || 'SQLite' }}
+                              } @else {
+                                {{ srv.socket ? srv.socket : (srv.host + ':' + (srv.port || defaultPort(srv.engine))) }}
+                              }
                             </div>
                           </div>
                         </div>
@@ -283,25 +292,27 @@ import {
               >
                 General
               </button>
-              <button
-                type="button"
-                role="tab"
-                [attr.aria-selected]="activeFormTab() === 'ssh'"
-                (click)="activeFormTab.set('ssh')"
-                [class.border-[var(--accent)]]="activeFormTab() === 'ssh'"
-                [class.text-[var(--text-primary)]]="activeFormTab() === 'ssh'"
-                [class.font-semibold]="activeFormTab() === 'ssh'"
-                [class.border-transparent]="activeFormTab() !== 'ssh'"
-                [class.text-[var(--text-muted)]]="activeFormTab() !== 'ssh'"
-                class="inline-flex items-center gap-1.5 border-b-2 px-2.5 pb-1.5 text-xs hover:text-[var(--text-primary)]"
-              >
-                <span>SSH Tunnel</span>
-                @if (form.sshEnabled) {
-                  <span class="rounded bg-emerald-500/15 px-1 py-0.2 font-mono text-[9px] font-semibold uppercase text-emerald-700 dark:text-emerald-300">
-                    ON
-                  </span>
-                }
-              </button>
+              @if (form.engine !== 'sqlite') {
+                <button
+                  type="button"
+                  role="tab"
+                  [attr.aria-selected]="activeFormTab() === 'ssh'"
+                  (click)="activeFormTab.set('ssh')"
+                  [class.border-[var(--accent)]]="activeFormTab() === 'ssh'"
+                  [class.text-[var(--text-primary)]]="activeFormTab() === 'ssh'"
+                  [class.font-semibold]="activeFormTab() === 'ssh'"
+                  [class.border-transparent]="activeFormTab() !== 'ssh'"
+                  [class.text-[var(--text-muted)]]="activeFormTab() !== 'ssh'"
+                  class="inline-flex items-center gap-1.5 border-b-2 px-2.5 pb-1.5 text-xs hover:text-[var(--text-primary)]"
+                >
+                  <span>SSH Tunnel</span>
+                  @if (form.sshEnabled) {
+                    <span class="rounded bg-emerald-500/15 px-1 py-0.2 font-mono text-[9px] font-semibold uppercase text-emerald-700 dark:text-emerald-300">
+                      ON
+                    </span>
+                  }
+                </button>
+              }
             </div>
 
             <!-- Scrollable Tab Panel -->
@@ -318,7 +329,11 @@ import {
                         </span>
                       </div>
                       <div class="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                        {{ preset.socket ? preset.socket : (preset.host + ':' + (preset.port || defaultPort(preset.engine))) }}
+                        @if (preset.engine === 'sqlite') {
+                          {{ preset.database || 'SQLite' }}
+                        } @else {
+                          {{ preset.socket ? preset.socket : (preset.host + ':' + (preset.port || defaultPort(preset.engine))) }}
+                        }
                       </div>
                     </div>
                   } @else {
@@ -331,7 +346,7 @@ import {
                           name="connName"
                           type="text"
                           autofocus
-                          placeholder="Optional (defaults to host:port)"
+                          [placeholder]="form.engine === 'sqlite' ? 'Optional (defaults to file name)' : 'Optional (defaults to host:port)'"
                           class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs focus:border-[var(--accent)] focus:outline-none"
                         />
                       </label>
@@ -365,9 +380,9 @@ import {
                       <div
                         role="radiogroup"
                         aria-label="Database engine"
-                        class="grid grid-cols-3 gap-1.5"
+                        [class]="visibleEngineOptions().length === 4 ? 'grid grid-cols-4 gap-1.5' : 'grid grid-cols-3 gap-1.5'"
                       >
-                        @for (opt of engineOptions; track opt.id) {
+                        @for (opt of visibleEngineOptions(); track opt.id) {
                           @let activeEngine = form.engine === opt.id;
                           <button
                             type="button"
@@ -390,176 +405,236 @@ import {
                         }
                       </div>
                     </div>
+                  }
 
-                    <!-- Row 3: Host/Port or Socket -->
-                    <div class="grid grid-cols-12 gap-2.5">
-                      @if (form.transport === 'tcp') {
-                        <div class="col-span-9">
-                          <div class="mb-1 flex items-center justify-between gap-1">
-                            <label for="conn-host" class="font-medium text-[var(--text-muted)]">Host</label>
-                            <button
-                              type="button"
-                              (click)="toggleTransport()"
-                              class="text-[10px] font-medium text-[var(--accent)] hover:underline"
-                            >
-                              Use socket
-                            </button>
+                  @if (form.engine === 'sqlite') {
+                    <!-- SQLite File Path & Options -->
+                    <div>
+                      <label for="conn-sqlite-path" class="mb-1 block font-medium text-[var(--text-muted)]">
+                        SQLite Database File Path
+                      </label>
+                      <div class="flex items-center gap-2">
+                        <input
+                          id="conn-sqlite-path"
+                          [(ngModel)]="form.database"
+                          name="connDatabase"
+                          type="text"
+                          required
+                          [disabled]="mode() === 'preset'"
+                          autocorrect="off"
+                          autocapitalize="none"
+                          spellcheck="false"
+                          placeholder="/path/to/database.sqlite or :memory:"
+                          class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs disabled:opacity-60"
+                        />
+                        @if (isDesktop() && mode() === 'saved') {
+                          <button
+                            type="button"
+                            (click)="browseSqliteFile()"
+                            data-testid="browse-sqlite-btn"
+                            class="h-8 shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 font-medium hover:bg-[var(--bg-panel)]"
+                          >
+                            Browse...
+                          </button>
+                        }
+                      </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
+                      <label class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        <input
+                          [(ngModel)]="form.readOnly"
+                          name="connReadOnly"
+                          type="checkbox"
+                          class="rounded border-[var(--border-subtle)]"
+                        />
+                        <svg lucideLock [size]="11"></svg>
+                        <span>Read-only session</span>
+                      </label>
+
+                      <label class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        <input
+                          [(ngModel)]="form.createIfMissing"
+                          name="connCreateIfMissing"
+                          type="checkbox"
+                          [disabled]="form.readOnly || mode() === 'preset'"
+                          class="rounded border-[var(--border-subtle)] disabled:opacity-40"
+                        />
+                        <span>Create file if missing</span>
+                      </label>
+                    </div>
+                  } @else {
+                    @if (mode() === 'saved') {
+                      <!-- Row 3: Host/Port or Socket -->
+                      <div class="grid grid-cols-12 gap-2.5">
+                        @if (form.transport === 'tcp') {
+                          <div class="col-span-9">
+                            <div class="mb-1 flex items-center justify-between gap-1">
+                              <label for="conn-host" class="font-medium text-[var(--text-muted)]">Host</label>
+                              <button
+                                type="button"
+                                (click)="toggleTransport()"
+                                class="text-[10px] font-medium text-[var(--accent)] hover:underline"
+                              >
+                                Use socket
+                              </button>
+                            </div>
+                            <input
+                              id="conn-host"
+                              [(ngModel)]="form.host"
+                              name="connHost"
+                              type="text"
+                              required
+                              autocorrect="off"
+                              autocapitalize="none"
+                              spellcheck="false"
+                              placeholder="127.0.0.1"
+                              class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
+                            />
                           </div>
-                          <input
-                            id="conn-host"
-                            [(ngModel)]="form.host"
-                            name="connHost"
-                            type="text"
-                            required
-                            autocorrect="off"
-                            autocapitalize="none"
-                            spellcheck="false"
-                            placeholder="127.0.0.1"
-                            class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
-                          />
-                        </div>
-                        <label class="col-span-3 block">
-                          <span class="mb-1 block font-medium text-[var(--text-muted)]">Port</span>
-                          <input
-                            [(ngModel)]="form.port"
-                            name="connPort"
-                            type="number"
-                            min="1"
-                            max="65535"
-                            class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
-                          />
+                          <label class="col-span-3 block">
+                            <span class="mb-1 block font-medium text-[var(--text-muted)]">Port</span>
+                            <input
+                              [(ngModel)]="form.port"
+                              name="connPort"
+                              type="number"
+                              min="1"
+                              max="65535"
+                              class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
+                            />
+                          </label>
+                        } @else {
+                          <div class="col-span-12">
+                            <div class="mb-1 flex items-center justify-between gap-1">
+                              <label for="conn-socket" class="font-medium text-[var(--text-muted)]">Unix Socket</label>
+                              <button
+                                type="button"
+                                (click)="toggleTransport()"
+                                class="text-[10px] font-medium text-[var(--accent)] hover:underline"
+                              >
+                                Use TCP
+                              </button>
+                            </div>
+                            <input
+                              id="conn-socket"
+                              [(ngModel)]="form.socket"
+                              name="connSocket"
+                              type="text"
+                              required
+                              autocorrect="off"
+                              autocapitalize="none"
+                              spellcheck="false"
+                              [placeholder]="form.engine === 'postgres' ? '/var/run/postgresql' : '/var/run/mysqld/mysqld.sock'"
+                              class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
+                            />
+                          </div>
+                        }
+                      </div>
+                    }
+
+                    <!-- Row 3: Credentials -->
+                    <div class="grid grid-cols-2 gap-2.5">
+                      <label class="block">
+                        <span class="mb-1 block font-medium text-[var(--text-muted)]">Username</span>
+                        <input
+                          [(ngModel)]="form.username"
+                          name="connUsername"
+                          type="text"
+                          required
+                          autocomplete="username"
+                          autocorrect="off"
+                          autocapitalize="none"
+                          spellcheck="false"
+                          [placeholder]="form.engine === 'postgres' ? 'postgres' : 'root'"
+                          class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
+                        />
+                      </label>
+
+                      <label class="block">
+                        <span class="mb-1 flex items-center justify-between gap-1 font-medium text-[var(--text-muted)]">
+                          <span>Password</span>
+                          @if (mode() === 'saved' && savedConn()?.hasSavedPassword) {
+                            <span class="rounded bg-emerald-500/15 px-1 py-0.2 text-[9px] font-semibold text-emerald-700 dark:text-emerald-300">
+                              In Keychain
+                            </span>
+                          }
+                        </span>
+                        <input
+                          [(ngModel)]="form.password"
+                          name="connPassword"
+                          type="password"
+                          autocomplete="current-password"
+                          [placeholder]="mode() === 'saved' && savedConn()?.hasSavedPassword ? 'Saved in Keychain' : ''"
+                          class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs placeholder:text-[11px]"
+                        />
+                      </label>
+                    </div>
+
+                    <!-- Row 4: Default DB + TLS -->
+                    <div class="grid grid-cols-2 gap-2.5">
+                      <label class="block">
+                        <span class="mb-1 block font-medium text-[var(--text-muted)]">Database (optional)</span>
+                        <input
+                          [(ngModel)]="form.database"
+                          name="connDatabase"
+                          type="text"
+                          autocorrect="off"
+                          autocapitalize="none"
+                          spellcheck="false"
+                          [placeholder]="form.engine === 'postgres' ? 'postgres' : 'woodb_dev'"
+                          class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
+                        />
+                      </label>
+
+                      @if (mode() === 'saved') {
+                        <label class="block">
+                          <span class="mb-1 block font-medium text-[var(--text-muted)]">TLS</span>
+                          <select
+                            [(ngModel)]="form.tls"
+                            name="connTls"
+                            class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-xs"
+                          >
+                            <option value="preferred">{{ form.engine === 'postgres' ? 'Prefer' : 'Preferred' }}</option>
+                            <option value="skip-verify">{{ form.engine === 'postgres' ? 'Require (skip verify)' : 'Skip Verify' }}</option>
+                            <option value="true">Verify CA</option>
+                            @if (form.engine === 'postgres') {
+                              <option value="verify-full">Verify Full</option>
+                            }
+                            <option value="false">Disabled</option>
+                          </select>
                         </label>
-                      } @else {
-                        <div class="col-span-12">
-                          <div class="mb-1 flex items-center justify-between gap-1">
-                            <label for="conn-socket" class="font-medium text-[var(--text-muted)]">Unix Socket</label>
-                            <button
-                              type="button"
-                              (click)="toggleTransport()"
-                              class="text-[10px] font-medium text-[var(--accent)] hover:underline"
-                            >
-                              Use TCP
-                            </button>
-                          </div>
+                      }
+                    </div>
+
+                    <!-- Row 5: Checkboxes -->
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
+                      <label class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        <input
+                          [(ngModel)]="form.readOnly"
+                          name="connReadOnly"
+                          type="checkbox"
+                          class="rounded border-[var(--border-subtle)]"
+                        />
+                        <svg lucideLock [size]="11"></svg>
+                        <span>Read-only session</span>
+                      </label>
+
+                      @if (mode() === 'saved' && isLocalMode()) {
+                        <label class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
                           <input
-                            id="conn-socket"
-                            [(ngModel)]="form.socket"
-                            name="connSocket"
-                            type="text"
-                            required
-                            autocorrect="off"
-                            autocapitalize="none"
-                            spellcheck="false"
-                            [placeholder]="form.engine === 'postgres' ? '/var/run/postgresql' : '/var/run/mysqld/mysqld.sock'"
-                            class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
+                            [(ngModel)]="form.rememberPassword"
+                            name="connRememberPassword"
+                            type="checkbox"
+                            [disabled]="!connectionStore.keychainAvailable()"
+                            class="rounded border-[var(--border-subtle)] disabled:opacity-40"
                           />
-                        </div>
+                          <span>
+                            {{ connectionStore.keychainAvailable() ? 'Save password in Keychain' : 'Keychain unavailable' }}
+                          </span>
+                        </label>
                       }
                     </div>
                   }
-
-                  <!-- Row 3: Credentials -->
-                  <div class="grid grid-cols-2 gap-2.5">
-                    <label class="block">
-                      <span class="mb-1 block font-medium text-[var(--text-muted)]">Username</span>
-                      <input
-                        [(ngModel)]="form.username"
-                        name="connUsername"
-                        type="text"
-                        required
-                        autocomplete="username"
-                        autocorrect="off"
-                        autocapitalize="none"
-                        spellcheck="false"
-                        [placeholder]="form.engine === 'postgres' ? 'postgres' : 'root'"
-                        class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
-                      />
-                    </label>
-
-                    <label class="block">
-                      <span class="mb-1 flex items-center justify-between gap-1 font-medium text-[var(--text-muted)]">
-                        <span>Password</span>
-                        @if (mode() === 'saved' && savedConn()?.hasSavedPassword) {
-                          <span class="rounded bg-emerald-500/15 px-1 py-0.2 text-[9px] font-semibold text-emerald-700 dark:text-emerald-300">
-                            In Keychain
-                          </span>
-                        }
-                      </span>
-                      <input
-                        [(ngModel)]="form.password"
-                        name="connPassword"
-                        type="password"
-                        autocomplete="current-password"
-                        [placeholder]="mode() === 'saved' && savedConn()?.hasSavedPassword ? 'Saved in Keychain' : ''"
-                        class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs placeholder:text-[11px]"
-                      />
-                    </label>
-                  </div>
-
-                  <!-- Row 4: Default DB + TLS -->
-                  <div class="grid grid-cols-2 gap-2.5">
-                    <label class="block">
-                      <span class="mb-1 block font-medium text-[var(--text-muted)]">Database (optional)</span>
-                      <input
-                        [(ngModel)]="form.database"
-                        name="connDatabase"
-                        type="text"
-                        autocorrect="off"
-                        autocapitalize="none"
-                        spellcheck="false"
-                        [placeholder]="form.engine === 'postgres' ? 'postgres' : 'woodb_dev'"
-                        class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
-                      />
-                    </label>
-
-                    @if (mode() === 'saved') {
-                      <label class="block">
-                        <span class="mb-1 block font-medium text-[var(--text-muted)]">TLS</span>
-                        <select
-                          [(ngModel)]="form.tls"
-                          name="connTls"
-                          class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-xs"
-                        >
-                          <option value="preferred">{{ form.engine === 'postgres' ? 'Prefer' : 'Preferred' }}</option>
-                          <option value="skip-verify">{{ form.engine === 'postgres' ? 'Require (skip verify)' : 'Skip Verify' }}</option>
-                          <option value="true">Verify CA</option>
-                          @if (form.engine === 'postgres') {
-                            <option value="verify-full">Verify Full</option>
-                          }
-                          <option value="false">Disabled</option>
-                        </select>
-                      </label>
-                    }
-                  </div>
-
-                  <!-- Row 5: Checkboxes -->
-                  <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
-                    <label class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                      <input
-                        [(ngModel)]="form.readOnly"
-                        name="connReadOnly"
-                        type="checkbox"
-                        class="rounded border-[var(--border-subtle)]"
-                      />
-                      <svg lucideLock [size]="11"></svg>
-                      <span>Read-only session</span>
-                    </label>
-
-                    @if (mode() === 'saved' && isLocalMode()) {
-                      <label class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                        <input
-                          [(ngModel)]="form.rememberPassword"
-                          name="connRememberPassword"
-                          type="checkbox"
-                          [disabled]="!connectionStore.keychainAvailable()"
-                          class="rounded border-[var(--border-subtle)] disabled:opacity-40"
-                        />
-                        <span>
-                          {{ connectionStore.keychainAvailable() ? 'Save password in Keychain' : 'Keychain unavailable' }}
-                        </span>
-                      </label>
-                    }
-                  </div>
                 </div>
               } @else {
                 <!-- SSH Tunnel Tab -->
@@ -860,6 +935,7 @@ import {
   `,
 })
 export class ConnectionManagerDialogComponent {
+  private readonly api = inject(DbApiService);
   readonly authService = inject(AuthService);
   readonly configService = inject(ConfigService);
   readonly connectionStore = inject(ConnectionStoreService);
@@ -871,7 +947,14 @@ export class ConnectionManagerDialogComponent {
     { id: 'mysql', label: 'MySQL' },
     { id: 'mariadb', label: 'MariaDB' },
     { id: 'postgres', label: 'PostgreSQL' },
+    { id: 'sqlite', label: 'SQLite' },
   ] as const;
+  readonly visibleEngineOptions = computed(() =>
+    this.isLocalMode()
+      ? this.engineOptions
+      : this.engineOptions.filter((o) => o.id !== 'sqlite')
+  );
+  readonly isDesktop = computed(() => this.configService.config()?.desktop === true);
   readonly mode = signal<'saved' | 'preset'>('saved');
   readonly activeFormTab = signal<'general' | 'ssh'>('general');
   readonly dialogOpen = signal(false);
@@ -968,6 +1051,21 @@ export class ConnectionManagerDialogComponent {
   onEngineChange(nextEngine: string): void {
     const prevEngine = this.form.engine;
     this.form.engine = nextEngine;
+    if (nextEngine === 'sqlite') {
+      this.form.transport = 'file';
+      this.form.port = 0;
+      this.form.username = '';
+      this.form.password = '';
+      this.form.sshEnabled = false;
+      this.activeFormTab.set('general');
+      return;
+    }
+    if (prevEngine === 'sqlite' || this.form.transport === 'file') {
+      this.form.transport = 'tcp';
+      if (!this.form.host.trim()) {
+        this.form.host = '127.0.0.1';
+      }
+    }
     const prevDefaultPort = defaultPortForEngine(prevEngine);
     const nextDefaultPort = defaultPortForEngine(nextEngine);
     if (!this.form.port || Number(this.form.port) === prevDefaultPort) {
@@ -984,6 +1082,20 @@ export class ConnectionManagerDialogComponent {
     }
   }
 
+  async browseSqliteFile(): Promise<void> {
+    try {
+      const res = await this.api.desktopPickDatabaseFile();
+      if (!res.cancelled && res.path) {
+        this.form.database = res.path;
+      }
+    } catch (err: unknown) {
+      this.statusNotice.set({
+        ok: false,
+        message: extractApiError(err, 'Failed to pick SQLite file'),
+      });
+    }
+  }
+
   colorClass(color: ConnectionColor): string {
     return CONNECTION_COLOR_CLASSES[color] ?? CONNECTION_COLOR_CLASSES.blue;
   }
@@ -993,7 +1105,7 @@ export class ConnectionManagerDialogComponent {
       name: '',
       color: 'blue' as ConnectionColor,
       engine: 'mysql',
-      transport: 'tcp' as 'tcp' | 'socket',
+      transport: 'tcp' as 'tcp' | 'socket' | 'file',
       host: '127.0.0.1',
       port: 3306,
       socket: '',
@@ -1001,6 +1113,7 @@ export class ConnectionManagerDialogComponent {
       password: '',
       rememberPassword: false,
       database: '',
+      createIfMissing: false,
       tls: 'preferred',
       readOnly: false,
       sshEnabled: false,
@@ -1134,6 +1247,7 @@ export class ConnectionManagerDialogComponent {
       rememberPassword: rememberPwd,
       password: rememberPwd ? this.form.password : '',
       database: this.form.database.trim(),
+      createIfMissing: this.form.createIfMissing === true,
       tls: this.form.tls,
       readOnly: this.form.readOnly,
       sshEnabled: this.form.sshEnabled,
@@ -1191,6 +1305,7 @@ export class ConnectionManagerDialogComponent {
       password: '',
       rememberPassword: conn.rememberPassword === true && this.connectionStore.keychainAvailable(),
       database: conn.database ?? '',
+      createIfMissing: conn.createIfMissing === true,
       tls: conn.tls ?? 'preferred',
       readOnly: conn.readOnly === true,
       sshEnabled: conn.ssh?.enabled === true,
@@ -1229,7 +1344,10 @@ export class ConnectionManagerDialogComponent {
       ...this.emptyForm(),
       name: srv.name,
       engine: srv.engine,
+      transport: (srv.engine === 'sqlite' ? 'file' : 'tcp') as 'tcp' | 'socket' | 'file',
+      username: '',
       database: srv.database ?? '',
+      createIfMissing: srv.createIfMissing === true,
       readOnly: srv.readOnly === true,
       sshEnabled: Boolean(srv.ssh),
       sshHost: srv.ssh?.host ?? '',
@@ -1294,6 +1412,21 @@ export class ConnectionManagerDialogComponent {
   }
 
   private buildSaveInput(): SaveConnectionInput {
+    if (this.form.engine === 'sqlite') {
+      const dbPath = this.form.database.trim();
+      const defaultLabel = dbPath ? dbPath.split(/[\\/]/).pop() || dbPath : 'SQLite Database';
+      return {
+        id: this.editingId() ?? undefined,
+        name: this.form.name.trim() || defaultLabel,
+        color: this.form.color,
+        engine: 'sqlite',
+        transport: 'file',
+        username: '',
+        database: dbPath || undefined,
+        createIfMissing: this.form.createIfMissing === true && !this.form.readOnly,
+        readOnly: this.form.readOnly,
+      };
+    }
     const defPort = defaultPortForEngine(this.form.engine);
     const defaultLabel =
       this.form.transport === 'socket'
@@ -1425,6 +1558,14 @@ export class ConnectionManagerDialogComponent {
   }
 
   private validateForm(): boolean {
+    if (this.form.engine === 'sqlite') {
+      if (!this.form.database.trim()) {
+        this.activeFormTab.set('general');
+        this.statusNotice.set({ ok: false, message: 'SQLite database file path is required.' });
+        return false;
+      }
+      return true;
+    }
     if (this.mode() === 'saved') {
       if (this.form.transport === 'tcp' && !this.form.host.trim()) {
         this.activeFormTab.set('general');

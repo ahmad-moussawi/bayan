@@ -23,7 +23,10 @@ const (
 	defaultServerAddr = "0.0.0.0:8080"
 )
 
-var validServerEngines = []string{"mysql", "mariadb", "postgres"}
+var (
+	validServerEngines    = []string{"mysql", "mariadb", "postgres", "sqlite"}
+	defaultSQLitePatterns = []string{"*.sqlite", "*.sqlite3", "*.db"}
+)
 
 // SSHPreset describes optional pre-configured SSH bastion target details.
 type SSHPreset struct {
@@ -38,32 +41,35 @@ type SSHPreset struct {
 // ServerPreset describes a pre-configured database target exposed to the UI.
 // Credentials are never stored in or serialized from ServerPreset.
 type ServerPreset struct {
-	ID       string     `yaml:"id" json:"id"`
-	Name     string     `yaml:"name" json:"name"`
-	Engine   string     `yaml:"engine" json:"engine"`
-	Host     string     `yaml:"host,omitempty" json:"host,omitempty"`
-	Port     int        `yaml:"port,omitempty" json:"port,omitempty"`
-	Socket   string     `yaml:"socket,omitempty" json:"socket,omitempty"`
-	Database string     `yaml:"database,omitempty" json:"database,omitempty"`
-	TLS      string     `yaml:"tls,omitempty" json:"tls,omitempty"`
-	ReadOnly bool       `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
-	SSH      *SSHPreset `yaml:"ssh,omitempty" json:"ssh,omitempty"`
+	ID              string     `yaml:"id" json:"id"`
+	Name            string     `yaml:"name" json:"name"`
+	Engine          string     `yaml:"engine" json:"engine"`
+	Host            string     `yaml:"host,omitempty" json:"host,omitempty"`
+	Port            int        `yaml:"port,omitempty" json:"port,omitempty"`
+	Socket          string     `yaml:"socket,omitempty" json:"socket,omitempty"`
+	Database        string     `yaml:"database,omitempty" json:"database,omitempty"`
+	CreateIfMissing bool       `yaml:"create_if_missing,omitempty" json:"createIfMissing,omitempty"`
+	TLS             string     `yaml:"tls,omitempty" json:"tls,omitempty"`
+	ReadOnly        bool       `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
+	SSH             *SSHPreset `yaml:"ssh,omitempty" json:"ssh,omitempty"`
 }
 
 // Config holds runtime configuration for WooDB.
 type Config struct {
-	Mode            string         `yaml:"mode"`
-	Addr            string         `yaml:"addr"`
-	ReadOnly        bool           `yaml:"read_only"`
-	OpenBrowser     bool           `yaml:"open_browser"`
-	ConnectionsFile string         `yaml:"connections_file,omitempty"`
-	TLSCert         string         `yaml:"tls_cert,omitempty"`
-	TLSKey          string         `yaml:"tls_key,omitempty"`
-	AllowedHosts    []string       `yaml:"allowed_hosts"`
-	SessionTTL      time.Duration  `yaml:"session_ttl"`
-	MaxOpenConns    int            `yaml:"max_open_conns"`
-	MaxIdleConns    int            `yaml:"max_idle_conns"`
-	Servers         []ServerPreset `yaml:"servers"`
+	Mode                  string         `yaml:"mode"`
+	Addr                  string         `yaml:"addr"`
+	ReadOnly              bool           `yaml:"read_only"`
+	OpenBrowser           bool           `yaml:"open_browser"`
+	ConnectionsFile       string         `yaml:"connections_file,omitempty"`
+	TLSCert               string         `yaml:"tls_cert,omitempty"`
+	TLSKey                string         `yaml:"tls_key,omitempty"`
+	AllowedHosts          []string       `yaml:"allowed_hosts"`
+	AllowedSQLiteDirs     []string       `yaml:"allowed_sqlite_dirs,omitempty"`
+	AllowedSQLitePatterns []string       `yaml:"allowed_sqlite_patterns,omitempty"`
+	SessionTTL            time.Duration  `yaml:"session_ttl"`
+	MaxOpenConns          int            `yaml:"max_open_conns"`
+	MaxIdleConns          int            `yaml:"max_idle_conns"`
+	Servers               []ServerPreset `yaml:"servers"`
 }
 
 // Overrides carries explicit CLI flag values (nil means flag was not set).
@@ -199,11 +205,128 @@ func (c *Config) Validate() error {
 		if !slices.Contains(validServerEngines, srv.Engine) {
 			return fmt.Errorf("servers[%d] (%s): unsupported engine %q", i, srv.ID, srv.Engine)
 		}
+		if srv.Engine == "sqlite" {
+			if strings.TrimSpace(srv.Database) == "" {
+				return fmt.Errorf("servers[%d] (%s): database file path is required for sqlite", i, srv.ID)
+			}
+			if c.Mode == ModeServer {
+				cleaned, err := c.ValidateSQLitePath(srv.Database, srv.CreateIfMissing)
+				if err != nil {
+					return fmt.Errorf("servers[%d] (%s): %w", i, srv.ID, err)
+				}
+				srv.Database = cleaned
+			}
+			continue
+		}
 		if srv.Host == "" && srv.Socket == "" {
 			return fmt.Errorf("servers[%d] (%s): host or socket is required", i, srv.ID)
 		}
 	}
 	return nil
+}
+
+// ValidateSQLitePath normalizes and enforces server-mode directory & pattern policies on SQLite file paths.
+func (c *Config) ValidateSQLitePath(rawPath string, createIfMissing bool) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", errors.New("sqlite database path is required")
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", errors.New("sqlite database path contains NUL byte")
+	}
+
+	if c == nil || c.Mode != ModeServer {
+		if strings.EqualFold(trimmed, ":memory:") {
+			return ":memory:", nil
+		}
+		absPath, err := filepath.Abs(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("resolve sqlite path: %w", err)
+		}
+		return absPath, nil
+	}
+
+	if strings.EqualFold(trimmed, ":memory:") {
+		return "", errors.New("in-memory sqlite databases are not allowed in server mode")
+	}
+	if len(c.AllowedSQLiteDirs) == 0 {
+		return "", errors.New("SQLite requires allowed_sqlite_dirs to be configured in server mode")
+	}
+
+	absPath, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("resolve sqlite path: %w", err)
+	}
+
+	patterns := c.AllowedSQLitePatterns
+	if len(patterns) == 0 {
+		patterns = defaultSQLitePatterns
+	}
+	baseLower := strings.ToLower(filepath.Base(absPath))
+	slashPathLower := strings.ToLower(filepath.ToSlash(absPath))
+	matchedPattern := false
+	for _, pat := range patterns {
+		p := strings.ToLower(strings.TrimSpace(pat))
+		if p == "" {
+			continue
+		}
+		target := baseLower
+		if strings.Contains(p, "/") {
+			target = slashPathLower
+		}
+		if ok, matchErr := filepath.Match(p, target); matchErr == nil && ok {
+			matchedPattern = true
+			break
+		}
+	}
+	if !matchedPattern {
+		return "", fmt.Errorf("sqlite path %q does not match allowed_sqlite_patterns", filepath.Base(absPath))
+	}
+
+	resolvedPath, err := resolveSQLiteTargetForContainment(absPath, createIfMissing)
+	if err != nil {
+		return "", err
+	}
+
+	for _, rawDir := range c.AllowedSQLiteDirs {
+		trimmedDir := strings.TrimSpace(rawDir)
+		if trimmedDir == "" {
+			continue
+		}
+		absDir, dirErr := filepath.Abs(trimmedDir)
+		if dirErr != nil {
+			continue
+		}
+		evalDir := absDir
+		if resolvedDir, evalErr := filepath.EvalSymlinks(absDir); evalErr == nil {
+			evalDir = resolvedDir
+		}
+		rel, relErr := filepath.Rel(evalDir, resolvedPath)
+		if relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return resolvedPath, nil
+		}
+	}
+
+	return "", fmt.Errorf("sqlite path %q is outside allowed_sqlite_dirs", absPath)
+}
+
+func resolveSQLiteTargetForContainment(absPath string, createIfMissing bool) (string, error) {
+	resolved, err := filepath.EvalSymlinks(absPath)
+	if err == nil {
+		return resolved, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", fmt.Errorf("inspect sqlite path %q: %w", absPath, err)
+	}
+	if !createIfMissing {
+		return "", fmt.Errorf("sqlite path %q does not exist", absPath)
+	}
+	dir := filepath.Dir(absPath)
+	resolvedDir, dirErr := filepath.EvalSymlinks(dir)
+	if dirErr != nil {
+		return "", fmt.Errorf("sqlite parent directory %q does not exist: %w", dir, dirErr)
+	}
+	return filepath.Join(resolvedDir, filepath.Base(absPath)), nil
 }
 
 func resolveConfigPath(flagPath string) (path string, explicit bool, err error) {
@@ -277,6 +400,12 @@ func applyEnv(cfg *Config) error {
 	}
 	if v, ok := os.LookupEnv("WOODB_ALLOWED_HOSTS"); ok {
 		cfg.AllowedHosts = splitCommaList(v)
+	}
+	if v, ok := os.LookupEnv("WOODB_ALLOWED_SQLITE_DIRS"); ok {
+		cfg.AllowedSQLiteDirs = splitCommaList(v)
+	}
+	if v, ok := os.LookupEnv("WOODB_ALLOWED_SQLITE_PATTERNS"); ok {
+		cfg.AllowedSQLitePatterns = splitCommaList(v)
 	}
 	return nil
 }

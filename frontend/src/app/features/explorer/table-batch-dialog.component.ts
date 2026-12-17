@@ -52,6 +52,9 @@ import { WorkspaceService } from '../../core/services/workspace.service';
               <strong>Destructive action:</strong> Selected tables and all of their rows, indexes, and triggers will be permanently deleted.
             } @else {
               <strong>Destructive action:</strong> All rows inside the selected tables will be permanently removed.
+              @if (tableOps()?.truncateNote; as note) {
+                <div class="mt-1 text-[var(--text-primary)]/90">{{ note }}</div>
+              }
             }
           </div>
 

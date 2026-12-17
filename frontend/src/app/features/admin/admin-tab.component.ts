@@ -51,7 +51,7 @@ const PRIVILEGE_LIST = [
       <!-- Sub-navigation -->
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2">
         <div class="flex items-center gap-3">
-          <h1 class="text-xs font-semibold">Server Administration</h1>
+          <h1 class="text-xs font-semibold">{{ isSqlite() ? 'SQLite Database Info & PRAGMAs' : 'Server Administration' }}</h1>
           <div class="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
             <button
               type="button"
@@ -61,28 +61,32 @@ const PRIVILEGE_LIST = [
               [class.shadow-[var(--shadow-xs)]]="subView() === 'metrics'"
               class="rounded px-2.5 py-1"
             >
-              Metrics
+              {{ isSqlite() ? 'Database Info' : 'Metrics' }}
             </button>
-            <button
-              type="button"
-              (click)="switchView('processes')"
-              [class.bg-[var(--bg-panel)]]="subView() === 'processes'"
-              [class.font-semibold]="subView() === 'processes'"
-              [class.shadow-[var(--shadow-xs)]]="subView() === 'processes'"
-              class="rounded px-2.5 py-1"
-            >
-              Process List
-            </button>
-            <button
-              type="button"
-              (click)="switchView('users')"
-              [class.bg-[var(--bg-panel)]]="subView() === 'users'"
-              [class.font-semibold]="subView() === 'users'"
-              [class.shadow-[var(--shadow-xs)]]="subView() === 'users'"
-              class="rounded px-2.5 py-1"
-            >
-              Users &amp; Privileges
-            </button>
+            @if (capabilities()?.supportsProcessList !== false) {
+              <button
+                type="button"
+                (click)="switchView('processes')"
+                [class.bg-[var(--bg-panel)]]="subView() === 'processes'"
+                [class.font-semibold]="subView() === 'processes'"
+                [class.shadow-[var(--shadow-xs)]]="subView() === 'processes'"
+                class="rounded px-2.5 py-1"
+              >
+                Process List
+              </button>
+            }
+            @if (capabilities()?.supportsUsers !== false) {
+              <button
+                type="button"
+                (click)="switchView('users')"
+                [class.bg-[var(--bg-panel)]]="subView() === 'users'"
+                [class.font-semibold]="subView() === 'users'"
+                [class.shadow-[var(--shadow-xs)]]="subView() === 'users'"
+                class="rounded px-2.5 py-1"
+              >
+                Users &amp; Privileges
+              </button>
+            }
             <button
               type="button"
               (click)="switchView('variables')"
@@ -91,7 +95,7 @@ const PRIVILEGE_LIST = [
               [class.shadow-[var(--shadow-xs)]]="subView() === 'variables'"
               class="rounded px-2.5 py-1"
             >
-              Variables
+              {{ isSqlite() ? 'PRAGMAs' : 'Variables' }}
             </button>
           </div>
         </div>
@@ -134,44 +138,46 @@ const PRIVILEGE_LIST = [
       @if (subView() === 'metrics') {
         <div cdkScrollable class="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 text-xs">
           @if (status(); as st) {
-            <div class="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
-              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-                <div class="text-[11px] text-[var(--text-muted)]">Uptime</div>
-                <div class="mt-1 font-mono text-base font-semibold">{{ formatUptime(st.uptimeSec) }}</div>
-              </div>
-              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-                <div class="text-[11px] text-[var(--text-muted)]">Connections</div>
-                <div class="mt-1 font-mono text-base font-semibold">{{ st.threadsConnected }}</div>
-              </div>
-              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-                <div class="text-[11px] text-[var(--text-muted)]">
-                  {{ isPostgres() ? 'Active Queries' : 'Threads Running' }}
+            @if (!isSqlite()) {
+              <div class="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
+                  <div class="text-[11px] text-[var(--text-muted)]">Uptime</div>
+                  <div class="mt-1 font-mono text-base font-semibold">{{ formatUptime(st.uptimeSec) }}</div>
                 </div>
-                <div class="mt-1 font-mono text-base font-semibold">{{ st.threadsRunning }}</div>
-              </div>
-              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-                <div class="text-[11px] text-[var(--text-muted)]">Queries / sec</div>
-                <div class="mt-1 font-mono text-base font-semibold">{{ qps() === null ? '-' : qps() }}</div>
-              </div>
-              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-                <div class="text-[11px] text-[var(--text-muted)]">
-                  {{ isPostgres() ? 'Transactions' : 'Total Questions' }}
+                <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
+                  <div class="text-[11px] text-[var(--text-muted)]">Connections</div>
+                  <div class="mt-1 font-mono text-base font-semibold">{{ st.threadsConnected }}</div>
                 </div>
-                <div class="mt-1 font-mono text-base font-semibold">{{ st.questions }}</div>
-              </div>
-              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
-                <div class="text-[11px] text-[var(--text-muted)]">
-                  {{ isPostgres() ? 'Deadlocks' : 'Slow Queries' }}
+                <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
+                  <div class="text-[11px] text-[var(--text-muted)]">
+                    {{ isPostgres() ? 'Active Queries' : 'Threads Running' }}
+                  </div>
+                  <div class="mt-1 font-mono text-base font-semibold">{{ st.threadsRunning }}</div>
                 </div>
-                <div class="mt-1 font-mono text-base font-semibold">{{ st.slowQueries }}</div>
+                <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
+                  <div class="text-[11px] text-[var(--text-muted)]">Queries / sec</div>
+                  <div class="mt-1 font-mono text-base font-semibold">{{ qps() === null ? '-' : qps() }}</div>
+                </div>
+                <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
+                  <div class="text-[11px] text-[var(--text-muted)]">
+                    {{ isPostgres() ? 'Transactions' : 'Total Questions' }}
+                  </div>
+                  <div class="mt-1 font-mono text-base font-semibold">{{ st.questions }}</div>
+                </div>
+                <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
+                  <div class="text-[11px] text-[var(--text-muted)]">
+                    {{ isPostgres() ? 'Deadlocks' : 'Slow Queries' }}
+                  </div>
+                  <div class="mt-1 font-mono text-base font-semibold">{{ st.slowQueries }}</div>
+                </div>
               </div>
-            </div>
+            }
 
             <div class="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
               <table class="w-full border-collapse text-left">
                 <thead class="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
                   <tr>
-                    <th class="px-3 py-2">Status Counter</th>
+                    <th class="px-3 py-2">{{ isSqlite() ? 'SQLite Property' : 'Status Counter' }}</th>
                     <th class="px-3 py-2">Value</th>
                   </tr>
                 </thead>
@@ -592,7 +598,7 @@ const PRIVILEGE_LIST = [
       >
         <form (ngSubmit)="submitVar(false)" class="space-y-3 text-xs">
           <h1 id="var-dialog-title" class="font-mono text-sm font-semibold">
-            {{ isPostgres() ? 'ALTER SYSTEM SET' : 'SET GLOBAL' }} {{ editingVarName }}
+            {{ isPostgres() ? 'ALTER SYSTEM SET' : isSqlite() ? 'PRAGMA' : 'SET GLOBAL' }} {{ editingVarName }}
           </h1>
           <input [(ngModel)]="editingVarValue" name="editingVarValue" autofocus class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono" />
           @if (varModalSQL(); as sql) {
@@ -625,6 +631,7 @@ export class AdminTabComponent {
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
   readonly capabilities = computed(() => this.auth.session()?.capabilities);
   readonly isPostgres = computed(() => this.capabilities()?.engine === 'postgres');
+  readonly isSqlite = computed(() => this.capabilities()?.engine === 'sqlite');
   readonly supportsUserHost = computed(() => this.capabilities()?.supportsUserHost !== false);
 
   // Metrics & QPS

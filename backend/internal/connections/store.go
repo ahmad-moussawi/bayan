@@ -53,6 +53,7 @@ type SavedConnection struct {
 	RememberPassword bool      `yaml:"remember_password,omitempty" json:"rememberPassword,omitempty"`
 	HasSavedPassword bool      `yaml:"has_saved_password,omitempty" json:"hasSavedPassword,omitempty"`
 	Database         string    `yaml:"database,omitempty" json:"database,omitempty"`
+	CreateIfMissing  bool      `yaml:"create_if_missing,omitempty" json:"createIfMissing,omitempty"`
 	TLS              string    `yaml:"tls,omitempty" json:"tls,omitempty"`
 	ReadOnly         bool      `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
 	SSH              *SavedSSH `yaml:"ssh,omitempty" json:"ssh,omitempty"`
@@ -405,6 +406,42 @@ func sanitizeConnection(input SavedConnection, existing *SavedConnection, now st
 	engine := strings.ToLower(strings.TrimSpace(input.Engine))
 	if engine == "" {
 		engine = "mysql"
+	}
+
+	if engine == "sqlite" {
+		dbPath := strings.TrimSpace(input.Database)
+		name := strings.TrimSpace(input.Name)
+		if name == "" {
+			if dbPath != "" {
+				name = filepath.Base(dbPath)
+			} else {
+				name = "SQLite Database"
+			}
+		}
+		createdAt := strings.TrimSpace(input.CreatedAt)
+		if existing != nil && strings.TrimSpace(existing.CreatedAt) != "" {
+			createdAt = existing.CreatedAt
+		}
+		if createdAt == "" {
+			createdAt = now
+		}
+		lastUsedAt := strings.TrimSpace(input.LastUsedAt)
+		if lastUsedAt == "" && existing != nil {
+			lastUsedAt = strings.TrimSpace(existing.LastUsedAt)
+		}
+		return SavedConnection{
+			ID:              id,
+			Name:            name,
+			Color:           color,
+			Engine:          engine,
+			Transport:       "file",
+			Database:        dbPath,
+			CreateIfMissing: input.CreateIfMissing && !input.ReadOnly,
+			ReadOnly:        input.ReadOnly,
+			CreatedAt:       createdAt,
+			UpdatedAt:       now,
+			LastUsedAt:      lastUsedAt,
+		}
 	}
 
 	transport := strings.ToLower(strings.TrimSpace(input.Transport))

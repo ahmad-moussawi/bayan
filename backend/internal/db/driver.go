@@ -33,11 +33,12 @@ type MaintenanceAction struct {
 
 // TableOpCapabilities describes supported batch/single table lifecycle options.
 type TableOpCapabilities struct {
-	IgnoreForeignKeys bool `json:"ignoreForeignKeys,omitempty"`
-	Cascade           bool `json:"cascade,omitempty"`
-	RestartIdentity   bool `json:"restartIdentity,omitempty"`
-	IfExists          bool `json:"ifExists,omitempty"`
-	SupportsTruncate  bool `json:"supportsTruncate,omitempty"`
+	IgnoreForeignKeys bool   `json:"ignoreForeignKeys,omitempty"`
+	Cascade           bool   `json:"cascade,omitempty"`
+	RestartIdentity   bool   `json:"restartIdentity,omitempty"`
+	IfExists          bool   `json:"ifExists,omitempty"`
+	SupportsTruncate  bool   `json:"supportsTruncate,omitempty"`
+	TruncateNote      string `json:"truncateNote,omitempty"`
 }
 
 // ExportOptionCapabilities describes engine-supported SQL dump options.
@@ -84,16 +85,17 @@ type Capabilities struct {
 
 // ConnectionConfig carries parameters required to establish a DB session.
 type ConnectionConfig struct {
-	Engine   string            `json:"engine"`
-	Host     string            `json:"host"`
-	Port     int               `json:"port"`
-	Socket   string            `json:"socket"`
-	Username string            `json:"username"`
-	Password string            `json:"-"`
-	Database string            `json:"database"`
-	TLS      string            `json:"tls"`
-	ReadOnly bool              `json:"readOnly"`
-	SSH      *sshtunnel.Config `json:"ssh,omitempty"`
+	Engine          string            `json:"engine"`
+	Host            string            `json:"host"`
+	Port            int               `json:"port"`
+	Socket          string            `json:"socket"`
+	Username        string            `json:"username"`
+	Password        string            `json:"-"`
+	Database        string            `json:"database"`
+	CreateIfMissing bool              `json:"createIfMissing,omitempty"`
+	TLS             string            `json:"tls"`
+	ReadOnly        bool              `json:"readOnly"`
+	SSH             *sshtunnel.Config `json:"ssh,omitempty"`
 }
 
 // DatabaseInfo represents a logical database/catalog.

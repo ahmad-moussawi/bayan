@@ -20,6 +20,7 @@ import (
 	"woodb/internal/config"
 	_ "woodb/internal/db/mysql"
 	_ "woodb/internal/db/postgres"
+	_ "woodb/internal/db/sqlite"
 	"woodb/internal/session"
 	"woodb/internal/version"
 )

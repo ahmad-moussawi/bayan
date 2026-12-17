@@ -77,6 +77,16 @@ const POSTGRES_COMMON_TYPES = [
   'bytea',
 ];
 
+const SQLITE_COMMON_TYPES = [
+  'INTEGER',
+  'TEXT',
+  'REAL',
+  'BLOB',
+  'NUMERIC',
+  'VARCHAR(255)',
+  'DATETIME',
+];
+
 @Component({
   selector: 'app-table-designer',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -132,7 +142,7 @@ const POSTGRES_COMMON_TYPES = [
               class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
             />
           </label>
-          @if (!isPostgres()) {
+          @if (!isPostgres() && !isSqlite()) {
             <label class="block">
               <span class="mb-1 block font-medium text-[var(--text-muted)]">Engine</span>
               <select
@@ -443,13 +453,22 @@ export class TableDesignerComponent {
   readonly isPostgres = computed(
     () => this.auth.session()?.capabilities?.engine === 'postgres'
   );
+  readonly isSqlite = computed(
+    () => this.auth.session()?.capabilities?.engine === 'sqlite'
+  );
   readonly commonTypes = computed(() =>
-    this.isPostgres() ? POSTGRES_COMMON_TYPES : MYSQL_COMMON_TYPES
+    this.isPostgres()
+      ? POSTGRES_COMMON_TYPES
+      : this.isSqlite()
+        ? SQLITE_COMMON_TYPES
+        : MYSQL_COMMON_TYPES
   );
   readonly indexMethods = computed(() =>
     this.isPostgres()
       ? ['BTREE', 'HASH', 'GIN', 'GIST', 'BRIN']
-      : ['BTREE', 'HASH', 'FULLTEXT']
+      : this.isSqlite()
+        ? ['BTREE']
+        : ['BTREE', 'HASH', 'FULLTEXT']
   );
 
   tableName = '';
@@ -517,16 +536,31 @@ export class TableDesignerComponent {
             return c;
           })
         );
+      } else if (this.isSqlite() && !this.initializedForSqlite) {
+        this.initializedForSqlite = true;
+        this.columns.update((cols) =>
+          cols.map((c) => {
+            if (c.name === 'id' && c.type === 'BIGINT UNSIGNED') {
+              return { ...c, type: 'INTEGER' };
+            }
+            if (c.name === 'created_at' && c.type === 'TIMESTAMP') {
+              return { ...c, type: 'TEXT' };
+            }
+            return c;
+          })
+        );
       }
     });
   }
+
+  private initializedForSqlite = false;
 
   addColumn(): void {
     this.columns.update((list) => [
       ...list,
       {
         name: '',
-        type: this.isPostgres() ? 'varchar(255)' : 'VARCHAR(255)',
+        type: this.isPostgres() ? 'varchar(255)' : this.isSqlite() ? 'TEXT' : 'VARCHAR(255)',
         nullable: true,
         primaryKey: false,
         autoIncrement: false,
@@ -608,8 +642,8 @@ export class TableDesignerComponent {
     return {
       schema: this.schemaName() || undefined,
       name: this.tableName.trim(),
-      engine: this.isPostgres() ? undefined : this.engine,
-      charset: this.isPostgres() ? undefined : this.charset,
+      engine: this.isPostgres() || this.isSqlite() ? undefined : this.engine,
+      charset: this.isPostgres() || this.isSqlite() ? undefined : this.charset,
       comment: this.comment.trim() || undefined,
       columns: cols,
       indexes: idxs,
