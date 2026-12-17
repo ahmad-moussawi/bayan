@@ -45,7 +45,7 @@ import {
   SchemaInfo,
   TableSchema,
 } from '../../core/models/database.model';
-import { AuthService } from '../../core/services/auth.service';
+import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
@@ -961,6 +961,9 @@ export class SchemaExplorerComponent {
         return true;
       }
       const schemas = objectsMap[db.name]?.schemas ?? [];
+      const hiddenSysSchemas = includeSysSchemas
+        ? null
+        : new Set(schemas.filter((s) => s.isSystem).map((s) => s.name));
       if (
         schemas.some(
           (s) => (includeSysSchemas || !s.isSystem) && s.name.toLowerCase().includes(q)
@@ -969,13 +972,23 @@ export class SchemaExplorerComponent {
         return true;
       }
       const objs = objectsMap[db.name]?.objects ?? [];
-      if (objs.some((o) => o.name.toLowerCase().includes(q))) {
+      if (
+        objs.some(
+          (o) =>
+            (!hiddenSysSchemas || !o.schema || !hiddenSysSchemas.has(o.schema)) &&
+            o.name.toLowerCase().includes(q)
+        )
+      ) {
         return true;
       }
       const p = progsMap[db.name];
       if (p) {
         const allProgs = [...p.triggers, ...p.routines, ...p.events];
-        return allProgs.some((item) => item.name.toLowerCase().includes(q));
+        return allProgs.some(
+          (item) =>
+            (!hiddenSysSchemas || !item.schema || !hiddenSysSchemas.has(item.schema)) &&
+            item.name.toLowerCase().includes(q)
+        );
       }
       return false;
     });
@@ -1383,9 +1396,7 @@ export class SchemaExplorerComponent {
         message: res.sql || `Refreshed materialized view "${name}"`,
       });
     } catch (err: unknown) {
-      const msg = (err as { error?: { error?: string }; message?: string })?.error?.error
-        ?? (err as { message?: string })?.message
-        ?? 'Refresh materialized view failed';
+      const msg = extractApiError(err, 'Refresh materialized view failed');
       this.actionNotice.set({ kind: 'error', message: msg });
     }
   }
@@ -1491,7 +1502,8 @@ export class SchemaExplorerComponent {
       dbName,
       prog.kind as ProgrammableKind,
       prog.name,
-      prog.schema
+      prog.schema,
+      prog.table
     );
   }
 
@@ -1545,11 +1557,7 @@ export class SchemaExplorerComponent {
       });
       this.schemaDialogPreviewSql.set(res.sql);
     } catch (err: unknown) {
-      this.schemaDialogError.set(
-        (err as { error?: { error?: string }; message?: string })?.error?.error ??
-          (err as { message?: string })?.message ??
-          'Preview failed'
-      );
+      this.schemaDialogError.set(extractApiError(err, 'Preview failed'));
     } finally {
       this.schemaDialogBusy.set(false);
     }
@@ -1574,11 +1582,7 @@ export class SchemaExplorerComponent {
       }));
       await this.schemaStore.refreshDatabase(dbName);
     } catch (err: unknown) {
-      this.schemaDialogError.set(
-        (err as { error?: { error?: string }; message?: string })?.error?.error ??
-          (err as { message?: string })?.message ??
-          'Failed to create schema'
-      );
+      this.schemaDialogError.set(extractApiError(err, 'Failed to create schema'));
     } finally {
       this.schemaDialogBusy.set(false);
     }
@@ -1616,11 +1620,7 @@ export class SchemaExplorerComponent {
       );
       this.schemaDialogPreviewSql.set(res.sql);
     } catch (err: unknown) {
-      this.schemaDialogError.set(
-        (err as { error?: { error?: string }; message?: string })?.error?.error ??
-          (err as { message?: string })?.message ??
-          'Preview failed'
-      );
+      this.schemaDialogError.set(extractApiError(err, 'Preview failed'));
     }
   }
 
@@ -1640,11 +1640,7 @@ export class SchemaExplorerComponent {
       this.closeDropSchemaDialog();
       await this.schemaStore.refreshDatabase(target.database);
     } catch (err: unknown) {
-      this.schemaDialogError.set(
-        (err as { error?: { error?: string }; message?: string })?.error?.error ??
-          (err as { message?: string })?.message ??
-          'Failed to drop schema'
-      );
+      this.schemaDialogError.set(extractApiError(err, 'Failed to drop schema'));
     } finally {
       this.schemaDialogBusy.set(false);
     }

@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"woodb/internal/db"
 )
@@ -118,7 +119,8 @@ func handleShowUserGrants() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
 		q := r.URL.Query()
-		grants, err := sess.Conn.ShowUserGrants(r.Context(), q.Get("user"), q.Get("host"))
+		ctx := db.WithDatabase(r.Context(), strings.TrimSpace(q.Get("database")))
+		grants, err := sess.Conn.ShowUserGrants(ctx, q.Get("user"), q.Get("host"))
 		if err != nil {
 			writeDBError(w, err)
 			return

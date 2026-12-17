@@ -400,5 +400,8 @@ describe('TransferTabComponent', () => {
     expect(opts.createSchema).toBe(true);
     expect(opts.resetSequences).toBe(true);
     expect(opts.insertMode).toBe('copy');
+    expect(comp.disableForeignKeys).toBe(false);
+    expect(comp.availableTables('analytics', '')).toEqual(['reporting.orders']);
+    expect(comp.availableTables('analytics', 'reporting')).toEqual(['orders']);
   });
 });

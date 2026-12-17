@@ -3,26 +3,38 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"woodb/internal/db"
 )
 
-var allowedPGPrivileges = map[string]bool{
-	"ALL PRIVILEGES": true,
-	"SELECT":         true,
-	"INSERT":         true,
-	"UPDATE":         true,
-	"DELETE":         true,
-	"TRUNCATE":       true,
-	"REFERENCES":     true,
-	"TRIGGER":        true,
-	"USAGE":          true,
-	"CREATE":         true,
-	"CONNECT":        true,
-	"TEMPORARY":      true,
-}
+var (
+	rePGNumericLiteral = regexp.MustCompile(`^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$`)
+
+	allowedPGDatabasePrivileges = map[string]bool{
+		"ALL PRIVILEGES": true,
+		"CONNECT":        true,
+		"CREATE":         true,
+		"TEMPORARY":      true,
+	}
+	allowedPGSchemaPrivileges = map[string]bool{
+		"ALL PRIVILEGES": true,
+		"USAGE":          true,
+		"CREATE":         true,
+	}
+	allowedPGTablePrivileges = map[string]bool{
+		"ALL PRIVILEGES": true,
+		"SELECT":         true,
+		"INSERT":         true,
+		"UPDATE":         true,
+		"DELETE":         true,
+		"TRUNCATE":       true,
+		"REFERENCES":     true,
+		"TRIGGER":        true,
+	}
+)
 
 func buildCreateUserSQL(req db.CreateUserRequest, maskPassword bool) (string, error) {
 	roleName, err := validateIdentifier(req.User)
@@ -82,21 +94,29 @@ func buildPrivilegeSQL(req db.PrivilegeChangeRequest) (sqlStr string, targetDB s
 	}
 
 	privs := make([]string, len(req.Privileges))
-	hasSchemaLevel := false
-	hasDBLevel := false
+	hasSchemaOnly := false
+	hasDBOnly := false
+	hasTableOnly := false
 	for i, p := range req.Privileges {
 		upper := strings.ToUpper(strings.TrimSpace(p))
-		if upper == "ALL" {
+		switch upper {
+		case "ALL":
 			upper = "ALL PRIVILEGES"
+		case "TEMP":
+			upper = "TEMPORARY"
 		}
-		if !allowedPGPrivileges[upper] {
+		switch {
+		case upper == "ALL PRIVILEGES":
+		case upper == "USAGE":
+			hasSchemaOnly = true
+		case upper == "CONNECT" || upper == "TEMPORARY":
+			hasDBOnly = true
+		case upper == "CREATE":
+			// Valid on both DATABASE and SCHEMA.
+		case allowedPGTablePrivileges[upper]:
+			hasTableOnly = true
+		default:
 			return "", "", fmt.Errorf("%w: unsupported privilege %q", db.ErrInvalidInput, p)
-		}
-		if upper == "USAGE" {
-			hasSchemaLevel = true
-		}
-		if upper == "CONNECT" || upper == "TEMPORARY" {
-			hasDBLevel = true
 		}
 		privs[i] = upper
 	}
@@ -112,7 +132,10 @@ func buildPrivilegeSQL(req db.PrivilegeChangeRequest) (sqlStr string, targetDB s
 		return "", "", err
 	}
 
-	var targetClause string
+	var (
+		targetClause string
+		allowedSet   map[string]bool
+	)
 	if tblPart != "" && tblPart != "*" {
 		sch := schemaPart
 		if sch == "" {
@@ -126,21 +149,34 @@ func buildPrivilegeSQL(req db.PrivilegeChangeRequest) (sqlStr string, targetDB s
 			return "", "", err
 		}
 		targetClause = "TABLE " + qualifiedRelation(sch, validTbl)
+		allowedSet = allowedPGTablePrivileges
 		targetDB = validDB
-	} else if schemaPart != "" && !hasDBLevel {
+	} else if schemaPart != "" {
+		if hasDBOnly {
+			return "", "", fmt.Errorf("%w: CONNECT/TEMPORARY privileges cannot target a schema", db.ErrInvalidInput)
+		}
 		validSch, err := validateIdentifier(schemaPart)
 		if err != nil {
 			return "", "", err
 		}
-		if hasSchemaLevel || (len(privs) == 1 && privs[0] == "CREATE") {
+		if hasSchemaOnly || (!hasTableOnly && containsPrivilege(privs, "CREATE")) {
 			targetClause = "SCHEMA " + QuoteIdentifier(validSch)
+			allowedSet = allowedPGSchemaPrivileges
 		} else {
 			targetClause = "ALL TABLES IN SCHEMA " + QuoteIdentifier(validSch)
+			allowedSet = allowedPGTablePrivileges
 		}
 		targetDB = validDB
 	} else {
 		targetClause = "DATABASE " + QuoteIdentifier(validDB)
+		allowedSet = allowedPGDatabasePrivileges
 		targetDB = ""
+	}
+
+	for _, p := range privs {
+		if !allowedSet[p] {
+			return "", "", fmt.Errorf("%w: privilege %q cannot be combined with target %s", db.ErrInvalidInput, p, targetClause)
+		}
 	}
 
 	privList := strings.Join(privs, ", ")
@@ -154,6 +190,28 @@ func buildPrivilegeSQL(req db.PrivilegeChangeRequest) (sqlStr string, targetDB s
 	return fmt.Sprintf("REVOKE %s ON %s FROM %s", privList, targetClause, QuoteIdentifier(roleName)), targetDB, nil
 }
 
+func containsPrivilege(privs []string, target string) bool {
+	for _, p := range privs {
+		if p == target {
+			return true
+		}
+	}
+	return false
+}
+
+func quoteQualifiedGUC(name string) (string, error) {
+	parts := strings.Split(name, ".")
+	quoted := make([]string, len(parts))
+	for i, part := range parts {
+		valid, err := validateIdentifier(part)
+		if err != nil {
+			return "", err
+		}
+		quoted[i] = QuoteIdentifier(valid)
+	}
+	return strings.Join(quoted, "."), nil
+}
+
 func buildAlterSystemSQL(name, value string) (string, error) {
 	varName, err := validateSafeToken(name, "setting name")
 	if err != nil {
@@ -162,13 +220,17 @@ func buildAlterSystemSQL(name, value string) (string, error) {
 	if varName == "" {
 		return "", fmt.Errorf("%w: setting name is required", db.ErrInvalidInput)
 	}
+	qualifiedName, err := quoteQualifiedGUC(varName)
+	if err != nil {
+		return "", err
+	}
 
 	trimmed := strings.TrimSpace(value)
 	upper := strings.ToUpper(trimmed)
 	var literal string
 	switch {
 	case upper == "DEFAULT":
-		return fmt.Sprintf("ALTER SYSTEM RESET %s", QuoteIdentifier(varName)), nil
+		return fmt.Sprintf("ALTER SYSTEM RESET %s", qualifiedName), nil
 	case upper == "ON" || upper == "OFF" || upper == "TRUE" || upper == "FALSE":
 		literal = strings.ToLower(upper)
 	case isNumericLiteral(trimmed):
@@ -176,18 +238,11 @@ func buildAlterSystemSQL(name, value string) (string, error) {
 	default:
 		literal = quoteStringLiteral(value)
 	}
-	return fmt.Sprintf("ALTER SYSTEM SET %s = %s", QuoteIdentifier(varName), literal), nil
+	return fmt.Sprintf("ALTER SYSTEM SET %s = %s", qualifiedName, literal), nil
 }
 
 func isNumericLiteral(s string) bool {
-	if s == "" {
-		return false
-	}
-	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return true
-	}
-	_, err := strconv.ParseFloat(s, 64)
-	return err == nil
+	return rePGNumericLiteral.MatchString(s)
 }
 
 func (c *Conn) ListUsers(ctx context.Context) ([]db.UserAccount, error) {
@@ -260,7 +315,16 @@ func (c *Conn) ShowUserGrants(ctx context.Context, user, _ string) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	p, err := c.poolForDB(ctx, c.defaultDB)
+	targetDB := strings.TrimSpace(db.DatabaseFromContext(ctx))
+	if targetDB == "" || targetDB == "*" {
+		targetDB = c.defaultDB
+	} else {
+		targetDB, err = validateIdentifier(targetDB)
+		if err != nil {
+			return nil, err
+		}
+	}
+	p, err := c.poolForDB(ctx, targetDB)
 	if err != nil {
 		return nil, err
 	}
@@ -303,20 +367,28 @@ func (c *Conn) ShowUserGrants(ctx context.Context, user, _ string) ([]string, er
 		JOIN pg_roles u ON u.oid = m.member
 		WHERE u.rolname = $1
 		ORDER BY r.rolname`
-	if rows, qErr := p.Query(ctx, memQ, roleName); qErr == nil {
-		for rows.Next() {
-			var parent string
-			var adminOpt bool
-			if rows.Scan(&parent, &adminOpt) == nil {
-				line := fmt.Sprintf("GRANT %s TO %s", QuoteIdentifier(parent), QuoteIdentifier(roleName))
-				if adminOpt {
-					line += " WITH ADMIN OPTION"
-				}
-				grants = append(grants, line+";")
-			}
-		}
-		rows.Close()
+	memRows, qErr := p.Query(ctx, memQ, roleName)
+	if qErr != nil {
+		return nil, fmt.Errorf("postgres: show role memberships: %w", qErr)
 	}
+	for memRows.Next() {
+		var parent string
+		var adminOpt bool
+		if err := memRows.Scan(&parent, &adminOpt); err != nil {
+			memRows.Close()
+			return nil, fmt.Errorf("postgres: scan role membership: %w", err)
+		}
+		line := fmt.Sprintf("GRANT %s TO %s", QuoteIdentifier(parent), QuoteIdentifier(roleName))
+		if adminOpt {
+			line += " WITH ADMIN OPTION"
+		}
+		grants = append(grants, line+";")
+	}
+	if err := memRows.Err(); err != nil {
+		memRows.Close()
+		return nil, fmt.Errorf("postgres: show role memberships: %w", err)
+	}
+	memRows.Close()
 
 	// Database-level ACLs
 	const dbAclQ = `SELECT d.datname,
@@ -328,17 +400,27 @@ func (c *Conn) ShowUserGrants(ctx context.Context, user, _ string) ([]string, er
 		FROM pg_database d
 		WHERE NOT d.datistemplate
 		ORDER BY d.datname`
-	if rows, qErr := p.Query(ctx, dbAclQ, roleName); qErr == nil {
-		for rows.Next() {
-			var dbName, privs string
-			if rows.Scan(&dbName, &privs) == nil && privs != "" {
-				grants = append(grants, fmt.Sprintf("GRANT %s ON DATABASE %s TO %s;", privs, QuoteIdentifier(dbName), QuoteIdentifier(roleName)))
-			}
-		}
-		rows.Close()
+	dbRows, qErr := p.Query(ctx, dbAclQ, roleName)
+	if qErr != nil {
+		return nil, fmt.Errorf("postgres: show database grants: %w", qErr)
 	}
+	for dbRows.Next() {
+		var dbName, privs string
+		if err := dbRows.Scan(&dbName, &privs); err != nil {
+			dbRows.Close()
+			return nil, fmt.Errorf("postgres: scan database grant: %w", err)
+		}
+		if privs != "" {
+			grants = append(grants, fmt.Sprintf("GRANT %s ON DATABASE %s TO %s;", privs, QuoteIdentifier(dbName), QuoteIdentifier(roleName)))
+		}
+	}
+	if err := dbRows.Err(); err != nil {
+		dbRows.Close()
+		return nil, fmt.Errorf("postgres: show database grants: %w", err)
+	}
+	dbRows.Close()
 
-	// Table grants in default/connected DB
+	// Table grants in target database
 	const tblGrantsQ = `SELECT table_schema, table_name, string_agg(privilege_type, ', ' ORDER BY privilege_type)
 		FROM information_schema.role_table_grants
 		WHERE grantee = $1
@@ -346,15 +428,23 @@ func (c *Conn) ShowUserGrants(ctx context.Context, user, _ string) ([]string, er
 		GROUP BY table_schema, table_name
 		ORDER BY table_schema, table_name
 		LIMIT 100`
-	if rows, qErr := p.Query(ctx, tblGrantsQ, roleName); qErr == nil {
-		for rows.Next() {
-			var sch, tbl, privs string
-			if rows.Scan(&sch, &tbl, &privs) == nil {
-				grants = append(grants, fmt.Sprintf("GRANT %s ON TABLE %s TO %s;", privs, qualifiedRelation(sch, tbl), QuoteIdentifier(roleName)))
-			}
-		}
-		rows.Close()
+	tblRows, qErr := p.Query(ctx, tblGrantsQ, roleName)
+	if qErr != nil {
+		return nil, fmt.Errorf("postgres: show table grants in %s: %w", targetDB, qErr)
 	}
+	for tblRows.Next() {
+		var sch, tbl, privs string
+		if err := tblRows.Scan(&sch, &tbl, &privs); err != nil {
+			tblRows.Close()
+			return nil, fmt.Errorf("postgres: scan table grant in %s: %w", targetDB, err)
+		}
+		grants = append(grants, fmt.Sprintf("-- DB %s\nGRANT %s ON TABLE %s TO %s;", QuoteIdentifier(targetDB), privs, qualifiedRelation(sch, tbl), QuoteIdentifier(roleName)))
+	}
+	if err := tblRows.Err(); err != nil {
+		tblRows.Close()
+		return nil, fmt.Errorf("postgres: show table grants in %s: %w", targetDB, err)
+	}
+	tblRows.Close()
 
 	if grants == nil {
 		grants = []string{}

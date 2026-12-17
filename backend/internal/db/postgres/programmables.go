@@ -57,25 +57,33 @@ func (c *Conn) ListProgrammables(ctx context.Context, database string) (*db.Data
 		  AND n.nspname NOT LIKE 'pg_toast%'
 		  AND n.nspname NOT LIKE 'pg_temp_%'
 		ORDER BY n.nspname, c.relname`
-	if rows, qErr := p.Query(ctx, viewsQ); qErr == nil {
-		for rows.Next() {
-			var sch, name, relKind, owner, status string
-			if rows.Scan(&sch, &name, &relKind, &owner, &status) == nil {
-				kind := "view"
-				if relKind == "m" {
-					kind = "materialized_view"
-				}
-				out.Views = append(out.Views, db.ProgrammableSummary{
-					Name:    name,
-					Schema:  sch,
-					Kind:    kind,
-					Status:  status,
-					Definer: owner,
-				})
-			}
-		}
-		rows.Close()
+	rows, qErr := p.Query(ctx, viewsQ)
+	if qErr != nil {
+		return nil, fmt.Errorf("postgres: list views: %w", qErr)
 	}
+	for rows.Next() {
+		var sch, name, relKind, owner, status string
+		if err := rows.Scan(&sch, &name, &relKind, &owner, &status); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("postgres: scan view: %w", err)
+		}
+		kind := "view"
+		if relKind == "m" {
+			kind = "materialized_view"
+		}
+		out.Views = append(out.Views, db.ProgrammableSummary{
+			Name:    name,
+			Schema:  sch,
+			Kind:    kind,
+			Status:  status,
+			Definer: owner,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("postgres: list views: %w", err)
+	}
+	rows.Close()
 
 	// Triggers
 	const trigQ = `SELECT n.nspname,
@@ -98,22 +106,30 @@ func (c *Conn) ListProgrammables(ctx context.Context, database string) (*db.Data
 		WHERE NOT t.tgisinternal
 		  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 		ORDER BY n.nspname, c.relname, t.tgname`
-	if rows, qErr := p.Query(ctx, trigQ); qErr == nil {
-		for rows.Next() {
-			var sch, name, tbl, timing, event string
-			if rows.Scan(&sch, &name, &tbl, &timing, &event) == nil {
-				out.Triggers = append(out.Triggers, db.ProgrammableSummary{
-					Name:   name,
-					Schema: sch,
-					Kind:   "trigger",
-					Table:  tbl,
-					Timing: timing,
-					Event:  event,
-				})
-			}
-		}
-		rows.Close()
+	rows, qErr = p.Query(ctx, trigQ)
+	if qErr != nil {
+		return nil, fmt.Errorf("postgres: list triggers: %w", qErr)
 	}
+	for rows.Next() {
+		var sch, name, tbl, timing, event string
+		if err := rows.Scan(&sch, &name, &tbl, &timing, &event); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("postgres: scan trigger: %w", err)
+		}
+		out.Triggers = append(out.Triggers, db.ProgrammableSummary{
+			Name:   name,
+			Schema: sch,
+			Kind:   "trigger",
+			Table:  tbl,
+			Timing: timing,
+			Event:  event,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("postgres: list triggers: %w", err)
+	}
+	rows.Close()
 
 	// Functions & Procedures (with identity args so overloaded routines are uniquely addressable)
 	const procQ = `SELECT n.nspname,
@@ -128,24 +144,32 @@ func (c *Conn) ListProgrammables(ctx context.Context, database string) (*db.Data
 		  AND n.nspname NOT LIKE 'pg_toast%'
 		  AND n.nspname NOT LIKE 'pg_temp_%'
 		ORDER BY n.nspname, pr.prokind, pr.proname, pr.oid`
-	if rows, qErr := p.Query(ctx, procQ); qErr == nil {
-		for rows.Next() {
-			var sch, name, args, proKind, owner string
-			if rows.Scan(&sch, &name, &args, &proKind, &owner) == nil {
-				kind := "function"
-				if proKind == "p" {
-					kind = "procedure"
-				}
-				out.Routines = append(out.Routines, db.ProgrammableSummary{
-					Name:    formatRoutineSignatureName(name, args),
-					Schema:  sch,
-					Kind:    kind,
-					Definer: owner,
-				})
-			}
-		}
-		rows.Close()
+	rows, qErr = p.Query(ctx, procQ)
+	if qErr != nil {
+		return nil, fmt.Errorf("postgres: list routines: %w", qErr)
 	}
+	for rows.Next() {
+		var sch, name, args, proKind, owner string
+		if err := rows.Scan(&sch, &name, &args, &proKind, &owner); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("postgres: scan routine: %w", err)
+		}
+		kind := "function"
+		if proKind == "p" {
+			kind = "procedure"
+		}
+		out.Routines = append(out.Routines, db.ProgrammableSummary{
+			Name:    formatRoutineSignatureName(name, args),
+			Schema:  sch,
+			Kind:    kind,
+			Definer: owner,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("postgres: list routines: %w", err)
+	}
+	rows.Close()
 
 	return out, nil
 }
@@ -245,15 +269,52 @@ func (c *Conn) ShowCreateProgrammable(ctx context.Context, database, kind, name 
 		if err != nil {
 			return "", err
 		}
-		var def string
-		err = p.QueryRow(ctx, `SELECT pg_get_triggerdef(t.oid, true)
+		tblFilter := strings.TrimSpace(db.TableFromContext(ctx))
+		if tblFilter != "" {
+			tblName, err := validateIdentifier(tblFilter)
+			if err != nil {
+				return "", err
+			}
+			var def string
+			err = p.QueryRow(ctx, `SELECT pg_get_triggerdef(t.oid, true)
+				FROM pg_trigger t
+				JOIN pg_class c ON c.oid = t.tgrelid
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = $1 AND t.tgname = $2 AND c.relname = $3 AND NOT t.tgisinternal`,
+				schemaName, objName, tblName).Scan(&def)
+			if err != nil {
+				return "", fmt.Errorf("postgres: show trigger %s.%s on %s: %w", schemaName, objName, tblName, err)
+			}
+			return strings.TrimRight(def, "; ") + ";", nil
+		}
+		rows, err := p.Query(ctx, `SELECT c.relname, pg_get_triggerdef(t.oid, true)
 			FROM pg_trigger t
 			JOIN pg_class c ON c.oid = t.tgrelid
 			JOIN pg_namespace n ON n.oid = c.relnamespace
 			WHERE n.nspname = $1 AND t.tgname = $2 AND NOT t.tgisinternal
-			LIMIT 1`, schemaName, objName).Scan(&def)
+			ORDER BY c.relname`, schemaName, objName)
 		if err != nil {
 			return "", fmt.Errorf("postgres: show trigger %s.%s: %w", schemaName, objName, err)
+		}
+		defer rows.Close()
+		var tables []string
+		var def string
+		for rows.Next() {
+			var tblName, d string
+			if err := rows.Scan(&tblName, &d); err != nil {
+				return "", fmt.Errorf("postgres: scan trigger %s.%s: %w", schemaName, objName, err)
+			}
+			tables = append(tables, tblName)
+			def = d
+		}
+		if err := rows.Err(); err != nil {
+			return "", fmt.Errorf("postgres: show trigger %s.%s: %w", schemaName, objName, err)
+		}
+		if len(tables) == 0 {
+			return "", fmt.Errorf("postgres: show trigger %s.%s: %w", schemaName, objName, pgx.ErrNoRows)
+		}
+		if len(tables) > 1 {
+			return "", fmt.Errorf("%w: trigger %s.%s exists on multiple tables (%s); specify table", db.ErrInvalidInput, schemaName, objName, strings.Join(tables, ", "))
 		}
 		return strings.TrimRight(def, "; ") + ";", nil
 
@@ -308,15 +369,53 @@ func (c *Conn) DropProgrammable(ctx context.Context, database, kind, name string
 		if err != nil {
 			return nil, err
 		}
+		tblFilter := strings.TrimSpace(db.TableFromContext(ctx))
 		var tblName string
-		err = p.QueryRow(ctx, `SELECT c.relname
-			FROM pg_trigger t
-			JOIN pg_class c ON c.oid = t.tgrelid
-			JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = $1 AND t.tgname = $2 AND NOT t.tgisinternal
-			LIMIT 1`, schemaName, objName).Scan(&tblName)
-		if err != nil {
-			return nil, fmt.Errorf("postgres: find trigger table %s.%s: %w", schemaName, objName, err)
+		if tblFilter != "" {
+			tblName, err = validateIdentifier(tblFilter)
+			if err != nil {
+				return nil, err
+			}
+			err = p.QueryRow(ctx, `SELECT c.relname
+				FROM pg_trigger t
+				JOIN pg_class c ON c.oid = t.tgrelid
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = $1 AND t.tgname = $2 AND c.relname = $3 AND NOT t.tgisinternal`,
+				schemaName, objName, tblName).Scan(&tblName)
+			if err != nil {
+				return nil, fmt.Errorf("postgres: find trigger %s.%s on %s: %w", schemaName, objName, tblFilter, err)
+			}
+		} else {
+			rows, qErr := p.Query(ctx, `SELECT c.relname
+				FROM pg_trigger t
+				JOIN pg_class c ON c.oid = t.tgrelid
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = $1 AND t.tgname = $2 AND NOT t.tgisinternal
+				ORDER BY c.relname`, schemaName, objName)
+			if qErr != nil {
+				return nil, fmt.Errorf("postgres: find trigger table %s.%s: %w", schemaName, objName, qErr)
+			}
+			var tables []string
+			for rows.Next() {
+				var t string
+				if sErr := rows.Scan(&t); sErr != nil {
+					rows.Close()
+					return nil, fmt.Errorf("postgres: scan trigger table %s.%s: %w", schemaName, objName, sErr)
+				}
+				tables = append(tables, t)
+			}
+			if rErr := rows.Err(); rErr != nil {
+				rows.Close()
+				return nil, fmt.Errorf("postgres: find trigger table %s.%s: %w", schemaName, objName, rErr)
+			}
+			rows.Close()
+			if len(tables) == 0 {
+				return nil, fmt.Errorf("postgres: find trigger table %s.%s: %w", schemaName, objName, pgx.ErrNoRows)
+			}
+			if len(tables) > 1 {
+				return nil, fmt.Errorf("%w: trigger %s.%s exists on multiple tables (%s); specify table", db.ErrInvalidInput, schemaName, objName, strings.Join(tables, ", "))
+			}
+			tblName = tables[0]
 		}
 		sqlStr = fmt.Sprintf("DROP TRIGGER %s ON %s", QuoteIdentifier(objName), qualifiedRelation(schemaName, tblName))
 

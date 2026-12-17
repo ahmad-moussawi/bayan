@@ -5,8 +5,10 @@ import {
   DestroyRef,
   ElementRef,
   computed,
+  effect,
   inject,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -339,11 +341,14 @@ const PRIVILEGE_LIST = [
 
                   <div [class]="isPostgres() ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-2 gap-2'">
                     <label class="block">
-                      <span class="mb-1 block text-[var(--text-muted)]">Database (* for global)</span>
+                      <span class="mb-1 block text-[var(--text-muted)]">
+                        {{ isPostgres() ? 'Database' : 'Database (* for global)' }}
+                      </span>
                       <input
                         [(ngModel)]="privDb"
                         name="privDb"
                         list="woodb-priv-dbs"
+                        [placeholder]="isPostgres() ? 'postgres' : '*'"
                         class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 font-mono"
                       />
                     </label>
@@ -368,7 +373,9 @@ const PRIVILEGE_LIST = [
                     </label>
                   </div>
                   <datalist id="woodb-priv-dbs">
-                    <option value="*"></option>
+                    @if (!isPostgres()) {
+                      <option value="*"></option>
+                    }
                     @for (db of schemaStore.databases(); track db.name) {
                       <option [value]="db.name"></option>
                     }
@@ -667,6 +674,19 @@ export class AdminTabComponent {
 
   constructor() {
     void this.loadStatus();
+    effect(() => {
+      const pg = this.isPostgres();
+      const activeDb = this.schemaStore.activeDatabase();
+      const firstDb = this.schemaStore.databases()[0]?.name ?? '';
+      untracked(() => {
+        if (pg && (this.privDb === '*' || !this.privDb)) {
+          const fallback = activeDb || firstDb;
+          if (fallback) {
+            this.privDb = fallback;
+          }
+        }
+      });
+    });
     this.destroyRef.onDestroy(() => this.clearTimer());
   }
 
@@ -777,7 +797,10 @@ export class AdminTabComponent {
     this.selectedUser.set(u);
     this.userPreviewSQL.set(null);
     try {
-      this.userGrants.set(await this.api.showUserGrants(u.user, u.host));
+      const targetDb = this.isPostgres()
+        ? (this.privDb.trim() && this.privDb.trim() !== '*' ? this.privDb.trim() : this.schemaStore.activeDatabase()) || undefined
+        : undefined;
+      this.userGrants.set(await this.api.showUserGrants(u.user, u.host, targetDb));
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Failed to load grants'));
     }
@@ -808,7 +831,7 @@ export class AdminTabComponent {
         user: u.user,
         host: u.host,
         privileges: Array.from(this.selectedPrivileges()),
-        database: this.privDb.trim() || '*',
+        database: this.isPostgres() ? this.privDb.trim() : (this.privDb.trim() || '*'),
         schema: this.privSchema.trim() || undefined,
         table: this.privTable.trim() || '*',
         withGrantOption: this.withGrantOption,

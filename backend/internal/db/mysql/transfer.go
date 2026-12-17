@@ -794,6 +794,15 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 		go func() {
 			defer dispWG.Done()
 			defer close(jobs)
+			dispatched := 0
+			defer func() {
+				for j := dispatched; j < len(tables); j++ {
+					if streams[j].err == nil {
+						streams[j].err = workCtx.Err()
+					}
+					close(streams[j].ch)
+				}
+			}()
 			for i := 0; i < len(tables); i++ {
 				select {
 				case <-workCtx.Done():
@@ -804,6 +813,7 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 				case <-workCtx.Done():
 					return
 				case jobs <- i:
+					dispatched = i + 1
 				}
 			}
 		}()
@@ -842,18 +852,30 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 			rep.currentTable = tables[i]
 			rep.emit(true)
 
-			for chunk := range streams[i].ch {
-				_, wErr := bw.Write(chunk.buf)
-				if chunk.poolPtr != nil && cap(chunk.buf) <= exportChunkSize*2 {
-					*chunk.poolPtr = chunk.buf[:0]
-					exportChunkPool.Put(chunk.poolPtr)
-				}
-				if wErr != nil {
-					loopErr = wErr
-					break
-				}
-				if chunk.rows > 0 {
-					rep.rowsAdded(chunk.rows)
+		consumeStream:
+			for {
+				select {
+				case <-workCtx.Done():
+					if loopErr == nil {
+						loopErr = workCtx.Err()
+					}
+					break consumeStream
+				case chunk, ok := <-streams[i].ch:
+					if !ok {
+						break consumeStream
+					}
+					_, wErr := bw.Write(chunk.buf)
+					if chunk.poolPtr != nil && cap(chunk.buf) <= exportChunkSize*2 {
+						*chunk.poolPtr = chunk.buf[:0]
+						exportChunkPool.Put(chunk.poolPtr)
+					}
+					if wErr != nil {
+						loopErr = wErr
+						break consumeStream
+					}
+					if chunk.rows > 0 {
+						rep.rowsAdded(chunk.rows)
+					}
 				}
 			}
 			if loopErr != nil {

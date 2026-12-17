@@ -81,3 +81,50 @@ func TestReadPGImportStreamWithCopyAndMetaCommands(t *testing.T) {
 		t.Fatalf("copy payload = %q, want %q", copyPayloads[0], wantPayload)
 	}
 }
+
+func TestReadPGImportStreamCommentedCopyAndMetaCommands(t *testing.T) {
+	dump := strings.Join([]string{
+		`-- leading comment before meta command`,
+		`\connect target_db`,
+		`/* block comment`,
+		`   spanning multiple lines */`,
+		`COPY public.metrics (id, label) FROM stdin WITH (FORMAT csv);`,
+		`1,"alpha"`,
+		`\.`,
+		`/* post copy comment */`,
+		`\unrestrict token123`,
+		`SELECT 1;`,
+	}, "\n") + "\n"
+
+	var stmts []string
+	var copies []string
+	var copyPayloads []string
+	err := readPGImportStream(
+		strings.NewReader(dump),
+		func(stmt string) error {
+			stmts = append(stmts, stmt)
+			return nil
+		},
+		func(copySQL string, data io.Reader) error {
+			copies = append(copies, copySQL)
+			b, err := io.ReadAll(data)
+			if err != nil {
+				return err
+			}
+			copyPayloads = append(copyPayloads, string(b))
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("readPGImportStream failed: %v", err)
+	}
+	if len(copies) != 1 || !strings.HasPrefix(copies[0], "COPY public.metrics") || !strings.Contains(copies[0], "WITH (FORMAT csv)") {
+		t.Fatalf("expected commented COPY ... WITH (FORMAT csv) to dispatch as copy, got copies=%#v stmts=%#v", copies, stmts)
+	}
+	if len(copyPayloads) != 1 || copyPayloads[0] != "1,\"alpha\"\n" {
+		t.Fatalf("unexpected copy payload: %#v", copyPayloads)
+	}
+	if len(stmts) != 1 || stmts[0] != "SELECT 1" {
+		t.Fatalf("expected meta-command to be skipped after comment and SELECT 1 executed, got %#v", stmts)
+	}
+}

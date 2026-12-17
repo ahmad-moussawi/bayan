@@ -51,6 +51,14 @@ func schemaColumnSet(schema *db.TableSchema) map[string]bool {
 	return cols
 }
 
+func schemaColumnTypes(schema *db.TableSchema) map[string]string {
+	types := make(map[string]string, len(schema.Columns))
+	for _, c := range schema.Columns {
+		types[c.Name] = strings.ToLower(strings.TrimSpace(c.Type))
+	}
+	return types
+}
+
 func primaryKeyColumns(schema *db.TableSchema) []string {
 	for _, idx := range schema.Indexes {
 		if idx.Primary && len(idx.Columns) > 0 {
@@ -100,6 +108,7 @@ func validateRawWhere(raw string) (string, error) {
 	}
 
 	var quote byte
+	var singleEscape bool
 	var dollarTag string
 	depth := 0
 	blockCommentDepth := 0
@@ -119,20 +128,33 @@ func validateRawWhere(raw string) (string, error) {
 			continue
 		}
 		if quote != 0 {
+			if singleEscape && ch == '\\' && i+1 < n {
+				i += 2
+				continue
+			}
 			if ch == quote {
 				if i+1 < n && cleaned[i+1] == quote {
 					i += 2
 					continue
 				}
 				quote = 0
+				singleEscape = false
 			}
 			i++
+			continue
+		}
+
+		if (ch == 'E' || ch == 'e') && i+1 < n && cleaned[i+1] == '\'' && (i == 0 || !isRawWhereIdentChar(cleaned[i-1])) {
+			quote = '\''
+			singleEscape = true
+			i += 2
 			continue
 		}
 
 		switch ch {
 		case '\'', '"':
 			quote = ch
+			singleEscape = false
 			i++
 			continue
 		case '$':
@@ -362,6 +384,7 @@ func buildKeyPredicate(schema *db.TableSchema, key map[string]any, startArg int)
 		return "", nil, false, fmt.Errorf("%w: row key must not be empty", db.ErrInvalidInput)
 	}
 	validCols := schemaColumnSet(schema)
+	colTypes := schemaColumnTypes(schema)
 	keys := make([]string, 0, len(key))
 	for k := range key {
 		if !validCols[k] {
@@ -378,6 +401,22 @@ func buildKeyPredicate(schema *db.TableSchema, key map[string]any, startArg int)
 		val := key[k]
 		if val == nil {
 			parts = append(parts, QuoteIdentifier(k)+" IS NULL")
+		} else if colTypes[k] == "json" {
+			parts = append(parts, fmt.Sprintf("CAST(%s AS TEXT) = $%d", QuoteIdentifier(k), nextArg))
+			args = append(args, fmt.Sprint(val))
+			nextArg++
+		} else if colTypes[k] == "bytea" {
+			if s, ok := val.(string); ok && strings.HasPrefix(s, "[BLOB ") && strings.HasSuffix(s, " bytes]") {
+				if nBytes, pErr := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(s, "[BLOB "), " bytes]")); pErr == nil {
+					parts = append(parts, fmt.Sprintf("octet_length(%s) = $%d", QuoteIdentifier(k), nextArg))
+					args = append(args, nBytes)
+					nextArg++
+					continue
+				}
+			}
+			parts = append(parts, fmt.Sprintf("%s = $%d", QuoteIdentifier(k), nextArg))
+			args = append(args, val)
+			nextArg++
 		} else {
 			parts = append(parts, fmt.Sprintf("%s = $%d", QuoteIdentifier(k), nextArg))
 			args = append(args, val)
@@ -419,7 +458,7 @@ func buildUpdateSQL(schema *db.TableSchema, key map[string]any, changes map[stri
 	tbl := qualifiedRelation(schema.Schema, schema.Name)
 	var sqlStr string
 	if needsCTID {
-		sqlStr = fmt.Sprintf("UPDATE %s SET %s WHERE ctid = (SELECT ctid FROM %s WHERE %s LIMIT 1)",
+		sqlStr = fmt.Sprintf("UPDATE %s SET %s WHERE (tableoid, ctid) = (SELECT tableoid, ctid FROM %s WHERE %s LIMIT 1)",
 			tbl,
 			strings.Join(setParts, ", "),
 			tbl,
@@ -443,7 +482,7 @@ func buildDeleteSQL(schema *db.TableSchema, key map[string]any) (string, []any, 
 	tbl := qualifiedRelation(schema.Schema, schema.Name)
 	var sqlStr string
 	if needsCTID {
-		sqlStr = fmt.Sprintf("DELETE FROM %s WHERE ctid = (SELECT ctid FROM %s WHERE %s LIMIT 1)", tbl, tbl, whereSQL)
+		sqlStr = fmt.Sprintf("DELETE FROM %s WHERE (tableoid, ctid) = (SELECT tableoid, ctid FROM %s WHERE %s LIMIT 1)", tbl, tbl, whereSQL)
 	} else {
 		sqlStr = fmt.Sprintf("DELETE FROM %s WHERE %s", tbl, whereSQL)
 	}
@@ -558,10 +597,15 @@ func normalizePGValue(raw any, col db.ResultColumn) any {
 	case [16]byte:
 		return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", v[0:4], v[4:6], v[6:8], v[8:10], v[10:16])
 	case time.Time:
-		if strings.EqualFold(col.Type, "date") {
+		lowerType := strings.ToLower(col.Type)
+		switch {
+		case lowerType == "date":
 			return v.Format("2006-01-02")
+		case strings.Contains(lowerType, "timestamptz") || strings.Contains(lowerType, "with time zone"):
+			return v.Format("2006-01-02 15:04:05.999999Z07:00")
+		default:
+			return v.Format("2006-01-02 15:04:05.999999")
 		}
-		return v.Format("2006-01-02 15:04:05")
 	case pgtype.Numeric:
 		if !v.Valid {
 			return nil

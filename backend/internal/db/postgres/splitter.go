@@ -201,7 +201,7 @@ func isIdentPart(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
 }
 
-func isCommentOnly(stmt string) bool {
+func stripLeadingComments(stmt string) string {
 	i := 0
 	n := len(stmt)
 	for i < n {
@@ -232,12 +232,16 @@ func isCommentOnly(stmt string) bool {
 			}
 			continue
 		}
-		return false
+		break
 	}
-	return true
+	return strings.TrimSpace(stmt[i:])
 }
 
-var reCopyFromStdin = regexp.MustCompile(`(?is)^COPY\s+.+\s+FROM\s+stdin\s*$`)
+func isCommentOnly(stmt string) bool {
+	return stripLeadingComments(stmt) == ""
+}
+
+var reCopyFromStdin = regexp.MustCompile(`(?is)^COPY\s+.+\s+FROM\s+stdin(?:\s+.*)?$`)
 
 // copyStdinReader streams lines from br until a line matching `\.` (end-of-data marker) or EOF.
 type copyStdinReader struct {
@@ -307,9 +311,9 @@ func readPGImportStream(
 	dollarTag := ""
 
 	flush := func() error {
-		stmt := strings.TrimSpace(buf.String())
+		stmt := stripLeadingComments(buf.String())
 		buf.Reset()
-		if stmt == "" || isCommentOnly(stmt) {
+		if stmt == "" {
 			return nil
 		}
 		if reCopyFromStdin.MatchString(stmt) && onCopy != nil {
@@ -326,10 +330,11 @@ func readPGImportStream(
 	for {
 		line, err := br.ReadString('\n')
 		if len(line) > 0 {
-			if !inSingle && !inDouble && blockCommentDepth == 0 && !inLineComment && dollarTag == "" && buf.Len() == 0 {
+			if !inSingle && !inDouble && blockCommentDepth == 0 && !inLineComment && dollarTag == "" && (buf.Len() == 0 || isCommentOnly(buf.String())) {
 				trimmed := strings.TrimSpace(line)
 				// Skip psql meta-commands (e.g. \restrict, \unrestrict, \connect) if present in pg_dump files.
 				if strings.HasPrefix(trimmed, `\`) {
+					buf.Reset()
 					if err != nil {
 						break
 					}

@@ -8,6 +8,8 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"woodb/internal/db"
 )
@@ -47,15 +49,7 @@ func (c *Conn) ExecuteQuery(ctx context.Context, req db.ExecuteQueryRequest, onC
 	if err != nil {
 		return nil, fmt.Errorf("postgres: acquire connection: %w", err)
 	}
-	defer func() {
-		if req.ReadOnly {
-			_, _ = conn.Exec(context.Background(), "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE")
-		}
-		if strings.TrimSpace(req.Schema) != "" {
-			_, _ = conn.Exec(context.Background(), "RESET search_path")
-		}
-		conn.Release()
-	}()
+	defer resetPooledConn(conn)
 
 	var pid int32
 	if err := conn.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err == nil && pid > 0 && onConnID != nil {
@@ -76,10 +70,14 @@ func (c *Conn) ExecuteQuery(ctx context.Context, req db.ExecuteQueryRequest, onC
 		}
 	}
 
+	var runner queryExecRunner = conn
 	if req.ReadOnly {
-		if _, err := conn.Exec(ctx, "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"); err != nil {
-			return nil, fmt.Errorf("postgres: enable session read-only: %w", err)
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, fmt.Errorf("postgres: begin read-only transaction: %w", err)
 		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		runner = tx
 	}
 
 	batchStart := time.Now()
@@ -93,7 +91,7 @@ func (c *Conn) ExecuteQuery(ctx context.Context, req db.ExecuteQueryRequest, onC
 		}
 
 		if expectsRows(stmt) {
-			cols, data, truncated, execErr := execSelectStatement(ctx, conn, stmt, maxRows)
+			cols, data, truncated, rowsAffected, execErr := execSelectStatement(ctx, runner, stmt, maxRows)
 			res.DurationMs = time.Since(stmtStart).Milliseconds()
 			if execErr != nil {
 				res.Error = execErr.Error()
@@ -103,8 +101,11 @@ func (c *Conn) ExecuteQuery(ctx context.Context, req db.ExecuteQueryRequest, onC
 			res.Columns = cols
 			res.Rows = data
 			res.Truncated = truncated
+			if len(cols) == 0 {
+				res.RowsAffected = rowsAffected
+			}
 		} else {
-			tag, execErr := conn.Exec(ctx, stmt)
+			tag, execErr := runner.Exec(ctx, stmt)
 			res.DurationMs = time.Since(stmtStart).Milliseconds()
 			if execErr != nil {
 				res.Error = execErr.Error()
@@ -139,10 +140,32 @@ type queryRunner interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-func execSelectStatement(ctx context.Context, q queryRunner, stmt string, maxRows int) ([]db.ResultColumn, [][]any, bool, error) {
+type queryExecRunner interface {
+	queryRunner
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func resetPooledConn(conn *pgxpool.Conn) {
+	if conn == nil {
+		return
+	}
+	bg := context.Background()
+	if conn.Conn().PgConn().TxStatus() != 'I' {
+		_, _ = conn.Exec(bg, "ROLLBACK")
+	}
+	if _, err := conn.Exec(bg, "DISCARD ALL"); err == nil {
+		// DISCARD ALL deallocates server-side prepared statements; clear pgx's client cache too.
+		_ = conn.Conn().DeallocateAll(bg)
+	} else {
+		_, _ = conn.Exec(bg, "RESET ALL")
+	}
+	conn.Release()
+}
+
+func execSelectStatement(ctx context.Context, q queryRunner, stmt string, maxRows int) ([]db.ResultColumn, [][]any, bool, int64, error) {
 	rows, err := q.Query(ctx, stmt)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, 0, err
 	}
 	defer rows.Close()
 
@@ -157,14 +180,15 @@ func execSelectStatement(ctx context.Context, q queryRunner, stmt string, maxRow
 		}
 		rowVals, scanErr := scanRowValues(rows, cols)
 		if scanErr != nil {
-			return nil, nil, false, scanErr
+			return nil, nil, false, 0, scanErr
 		}
 		data = append(data, rowVals)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, 0, err
 	}
-	return cols, data, truncated, nil
+	rows.Close()
+	return cols, data, truncated, rows.CommandTag().RowsAffected(), nil
 }
 
 func expectsRows(stmt string) bool {

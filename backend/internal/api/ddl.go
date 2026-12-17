@@ -209,7 +209,9 @@ func handleListProgrammables() http.HandlerFunc {
 func handleShowCreateProgrammable() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
-		ctx := db.WithSchema(r.Context(), strings.TrimSpace(r.URL.Query().Get("schema")))
+		q := r.URL.Query()
+		ctx := db.WithSchema(r.Context(), strings.TrimSpace(q.Get("schema")))
+		ctx = db.WithTable(ctx, strings.TrimSpace(q.Get("table")))
 		ddl, err := sess.Conn.ShowCreateProgrammable(
 			ctx,
 			r.PathValue("db"),
@@ -227,12 +229,15 @@ func handleShowCreateProgrammable() http.HandlerFunc {
 func handleDropProgrammable() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := sessionFromContext(r.Context())
-		preview := strings.EqualFold(r.URL.Query().Get("preview"), "true")
-		schemaName := strings.TrimSpace(r.URL.Query().Get("schema"))
+		q := r.URL.Query()
+		preview := strings.EqualFold(q.Get("preview"), "true")
+		schemaName := strings.TrimSpace(q.Get("schema"))
+		tableName := strings.TrimSpace(q.Get("table"))
 		if r.Body != nil {
 			var body struct {
 				Preview bool   `json:"preview"`
 				Schema  string `json:"schema"`
+				Table   string `json:"table"`
 			}
 			if err := decodeJSON(w, r, &body); err != nil && err != io.EOF {
 				writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
@@ -244,11 +249,15 @@ func handleDropProgrammable() http.HandlerFunc {
 			if strings.TrimSpace(body.Schema) != "" {
 				schemaName = strings.TrimSpace(body.Schema)
 			}
+			if strings.TrimSpace(body.Table) != "" {
+				tableName = strings.TrimSpace(body.Table)
+			}
 		}
 		if !preview && !requireWritable(w, sess) {
 			return
 		}
 		ctx := db.WithSchema(r.Context(), schemaName)
+		ctx = db.WithTable(ctx, tableName)
 		res, err := sess.Conn.DropProgrammable(
 			ctx,
 			r.PathValue("db"),

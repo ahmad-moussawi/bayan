@@ -2652,6 +2652,33 @@ export class TableBrowserComponent {
     }
   }
 
+  private isExpressionDefault(val: string | null | undefined): boolean {
+    const trimmed = (val ?? '').trim();
+    if (!trimmed) {
+      return false;
+    }
+    const upper = trimmed.toUpperCase();
+    if (
+      upper === 'CURRENT_TIMESTAMP' ||
+      upper.startsWith('CURRENT_TIMESTAMP(') ||
+      upper === 'NOW()' ||
+      upper === 'CURRENT_DATE' ||
+      upper === 'CURRENT_TIME' ||
+      upper === 'GEN_RANDOM_UUID()' ||
+      upper === 'UUID_GENERATE_V4()' ||
+      upper === 'NULL' ||
+      upper === 'TRUE' ||
+      upper === 'FALSE' ||
+      upper.startsWith('NEXTVAL(')
+    ) {
+      return true;
+    }
+    if (this.isPostgres() && (trimmed.includes('::') || upper.endsWith('()'))) {
+      return true;
+    }
+    return false;
+  }
+
   // Structure DDL handlers
   openColumnModal(col?: ColumnInfo): void {
     this.alterPreviewSQL.set(null);
@@ -2662,7 +2689,7 @@ export class TableBrowserComponent {
         type: col.type,
         nullable: col.nullable,
         defaultValue: col.default ?? '',
-        defaultExpr: (col.default ?? '').toUpperCase().startsWith('CURRENT_TIMESTAMP'),
+        defaultExpr: this.isExpressionDefault(col.default),
         autoIncrement: !!col.autoIncrement,
         comment: col.comment ?? '',
       };

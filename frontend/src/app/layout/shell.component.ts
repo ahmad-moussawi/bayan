@@ -596,6 +596,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                             [tabId]="tab.id"
                             [database]="tab.database"
                             [schemaName]="tab.schema ?? ''"
+                            [tableName]="tab.table ?? ''"
                             [kind]="tab.programmableKind"
                             [name]="tab.programmableName"
                           />

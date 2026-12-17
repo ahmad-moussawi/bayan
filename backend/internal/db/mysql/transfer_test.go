@@ -471,6 +471,38 @@ func TestExportSQLParallelMultiTableAndCancel(t *testing.T) {
 	if !errors.Is(cancelErr, context.Canceled) {
 		t.Fatalf("cancelled Export error = %v, want context.Canceled", cancelErr)
 	}
+
+	// Many tables with immediate cancellation must return promptly (dispatcher closes remaining streams).
+	manyTables := []string{"t01", "t02", "t03", "t04", "t05", "t06", "t07", "t08", "t09", "t10", "t11", "t12"}
+	manyDB := sql.OpenDB(&exportStubConnector{
+		tables:      manyTables,
+		rowsPerTbl:  10,
+		delayPerRow: 20 * time.Millisecond,
+	})
+	defer manyDB.Close()
+	manyConn := &Conn{db: manyDB}
+
+	fastCtx, fastCancel := context.WithCancel(context.Background())
+	time.AfterFunc(5*time.Millisecond, fastCancel)
+	doneCh := make(chan error, 1)
+	go func() {
+		var tmp bytes.Buffer
+		doneCh <- manyConn.Export(fastCtx, db.ExportRequest{
+			Database:         "appdb",
+			Tables:           manyTables,
+			Format:           "sql",
+			IncludeStructure: true,
+			IncludeData:      true,
+		}, &tmp)
+	}()
+	select {
+	case err := <-doneCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("fast cancel error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Export deadlocked instead of finishing promptly after dispatcher cancellation")
+	}
 }
 
 func BenchmarkWriteRawSQLLiteral(b *testing.B) {

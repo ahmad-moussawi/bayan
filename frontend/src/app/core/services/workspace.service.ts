@@ -303,9 +303,13 @@ export class WorkspaceService {
     database: string,
     kind: ProgrammableKind,
     name: string,
-    schema?: string
+    schema?: string,
+    table?: string
   ): void {
-    const id = schema ? `prog:${database}.${schema}.${kind}.${name}` : `prog:${database}.${kind}.${name}`;
+    const tablePart = table ? `${table}.` : '';
+    const id = schema
+      ? `prog:${database}.${schema}.${kind}.${tablePart}${name}`
+      : `prog:${database}.${kind}.${tablePart}${name}`;
     const existing = this.tabs().find((t) => t.id === id);
     if (!existing) {
       this.tabs.update((list) => [
@@ -317,6 +321,7 @@ export class WorkspaceService {
           closable: true,
           database,
           schema,
+          table,
           programmableKind: kind,
           programmableName: name,
         },

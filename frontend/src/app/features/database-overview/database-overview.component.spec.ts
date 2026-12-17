@@ -421,4 +421,70 @@ describe('DatabaseOverviewComponent', () => {
       preview: true,
     });
   });
+
+  it('isolates identically named tables across PostgreSQL schemas when selecting', async () => {
+    const schemaStore = TestBed.inject(SchemaStoreService);
+    const workspace = TestBed.inject(WorkspaceService);
+    const openTransferSpy = vi.spyOn(workspace, 'openTransferTab').mockImplementation(() => {});
+
+    schemaStore.databases.set([{ name: 'pgdb' }]);
+    schemaStore.objectsByDb.set({
+      pgdb: {
+        database: 'pgdb',
+        schemas: [{ name: 'public' }, { name: 'analytics' }],
+        objects: [
+          { name: 'events', schema: 'public', type: 'table', rows: 10 },
+          { name: 'events', schema: 'analytics', type: 'table', rows: 20 },
+        ],
+        columns: {},
+      },
+    });
+    sessionSig.set(
+      makeSession({
+        engine: 'postgres',
+        capabilities: {
+          engine: 'postgres',
+          hierarchy: 'db-schema-table',
+          identifierQuote: '"',
+          supportsUsers: true,
+          supportsProcessList: true,
+          supportsRoutines: true,
+          supportsExplain: true,
+          supportsSchemas: true,
+        },
+      })
+    );
+
+    const fixture = TestBed.createComponent(DatabaseOverviewComponent);
+    fixture.componentRef.setInput('database', 'pgdb');
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    const objects = comp.filteredSortedObjects();
+    const publicEvents = objects.find((o) => o.schema === 'public' && o.name === 'events')!;
+    const analyticsEvents = objects.find((o) => o.schema === 'analytics' && o.name === 'events')!;
+
+    comp.onRowCheckboxClick(new MouseEvent('click'), analyticsEvents);
+    expect(comp.isSelected(analyticsEvents)).toBe(true);
+    expect(comp.isSelected(publicEvents)).toBe(false);
+    expect(comp.selectedTables()).toEqual(['analytics.events']);
+
+    comp.exportSelected();
+    expect(openTransferSpy).toHaveBeenCalledWith(
+      'pgdb',
+      'analytics.events',
+      ['analytics.events'],
+      'analytics'
+    );
+
+    comp.onRowCheckboxClick(new MouseEvent('click'), publicEvents);
+    expect(comp.selectedTables()).toEqual(['analytics.events', 'public.events']);
+    comp.exportSelected();
+    expect(openTransferSpy).toHaveBeenLastCalledWith(
+      'pgdb',
+      'analytics.events',
+      ['analytics.events', 'public.events'],
+      undefined
+    );
+  });
 });

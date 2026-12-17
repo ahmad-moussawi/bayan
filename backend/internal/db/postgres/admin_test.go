@@ -56,4 +56,28 @@ func TestBuildUserAndPrivilegeSQL(t *testing.T) {
 	if err != nil || numSysSQL != `ALTER SYSTEM SET "max_connections" = 200` {
 		t.Fatalf("buildAlterSystemSQL numeric = %q, err=%v", numSysSQL, err)
 	}
+
+	dottedSysSQL, err := buildAlterSystemSQL("pg_stat_statements.max", "5000")
+	if err != nil || dottedSysSQL != `ALTER SYSTEM SET "pg_stat_statements"."max" = 5000` {
+		t.Fatalf("buildAlterSystemSQL dotted = %q, err=%v", dottedSysSQL, err)
+	}
+
+	for _, nonNumeric := range []string{"NaN", "Inf", "1_000"} {
+		s, err := buildAlterSystemSQL("custom.setting", nonNumeric)
+		want := `ALTER SYSTEM SET "custom"."setting" = '` + nonNumeric + `'`
+		if err != nil || s != want {
+			t.Fatalf("buildAlterSystemSQL(%q) = (%q, %v), want %q", nonNumeric, s, err, want)
+		}
+	}
+
+	for _, badReq := range []db.PrivilegeChangeRequest{
+		{Action: "grant", User: "analyst", Database: "appdb", Schema: "public", Table: "orders", Privileges: []string{"USAGE"}},
+		{Action: "grant", User: "analyst", Database: "appdb", Privileges: []string{"SELECT"}},
+		{Action: "grant", User: "analyst", Database: "appdb", Schema: "public", Privileges: []string{"USAGE", "SELECT"}},
+		{Action: "grant", User: "analyst", Database: "appdb", Schema: "public", Privileges: []string{"CONNECT"}},
+	} {
+		if _, _, err := buildPrivilegeSQL(badReq); err == nil {
+			t.Errorf("expected invalid privilege/target combo %+v to fail", badReq)
+		}
+	}
 }

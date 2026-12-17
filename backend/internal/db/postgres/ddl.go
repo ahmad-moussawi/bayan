@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode"
@@ -12,6 +13,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"woodb/internal/db"
+)
+
+var (
+	rePGColumnType = regexp.MustCompile(`(?i)^(?:"[A-Za-z_][A-Za-z0-9_$]*"|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:"[A-Za-z_][A-Za-z0-9_$]*"|[A-Za-z_][A-Za-z0-9_$]*))?(?:\s+(?:varying|precision|with\s+time\s+zone|without\s+time\s+zone|year(?:\s+to\s+month)?|month|day(?:\s+to\s+(?:hour|minute|second))?|hour(?:\s+to\s+(?:minute|second))?|minute(?:\s+to\s+second)?|second))*(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?(?:\s+(?:with\s+time\s+zone|without\s+time\s+zone))?(?:\s*\[\s*\d*\s*\])*$`)
+	reNextvalExpr  = regexp.MustCompile(`(?i)^nextval\('(?:"[^"]+"|[a-z_][a-z0-9_$]*)(?:\.(?:"[^"]+"|[a-z_][a-z0-9_$]*))?'(?:::regclass)?\)$`)
 )
 
 var allowedFKActions = map[string]bool{
@@ -65,11 +71,7 @@ func validateColumnType(colType string) (string, error) {
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: column type is required", db.ErrInvalidInput)
 	}
-	if strings.ContainsRune(trimmed, 0) ||
-		strings.Contains(trimmed, ";") ||
-		strings.Contains(trimmed, "--") ||
-		strings.Contains(trimmed, "/*") ||
-		strings.Contains(trimmed, "*/") {
+	if !rePGColumnType.MatchString(trimmed) {
 		return "", fmt.Errorf("%w: invalid column type %q", db.ErrInvalidInput, trimmed)
 	}
 	return trimmed, nil
@@ -103,10 +105,8 @@ func formatDefaultExpr(col db.ColumnSpec) (string, error) {
 		return val, nil
 	case strings.HasPrefix(upper, "CURRENT_TIMESTAMP(") && strings.HasSuffix(upper, ")") && len(upper) <= 22:
 		return val, nil
-	case strings.HasPrefix(upper, "NEXTV") && strings.Contains(val, "(") && strings.HasSuffix(val, ")"):
-		if !strings.ContainsAny(val, ";\r\n") && !strings.Contains(val, "--") && !strings.Contains(val, "/*") {
-			return val, nil
-		}
+	case reNextvalExpr.MatchString(val):
+		return val, nil
 	}
 	return "", fmt.Errorf("%w: unsupported default expression %q", db.ErrInvalidInput, *col.Default)
 }
@@ -519,15 +519,16 @@ func buildBatchTableOperationStatements(req db.BatchTableOperationRequest, defau
 	seen := make(map[string]struct{}, len(req.Tables))
 	qualified := make([]string, 0, len(req.Tables))
 	for _, raw := range req.Tables {
-		tblName, err := validateIdentifier(raw)
+		sch, tblName, err := parseTableRef(raw, schemaName)
 		if err != nil {
 			return nil, "", false, err
 		}
-		if _, exists := seen[tblName]; exists {
+		key := sch + "." + tblName
+		if _, exists := seen[key]; exists {
 			continue
 		}
-		seen[tblName] = struct{}{}
-		qualified = append(qualified, qualifiedRelation(schemaName, tblName))
+		seen[key] = struct{}{}
+		qualified = append(qualified, qualifiedRelation(sch, tblName))
 	}
 	if len(qualified) == 0 {
 		return nil, "", false, fmt.Errorf("%w: at least one table is required", db.ErrInvalidInput)
@@ -884,7 +885,7 @@ func (c *Conn) AlterTable(ctx context.Context, req db.AlterTableRequest) (*db.DD
 			if err != nil {
 				return nil, err
 			}
-			if existing.Default == nil || *existing.Default != defExpr {
+			if existing.Default == nil || (*existing.Default != strings.TrimSpace(*req.Column.Default) && *existing.Default != defExpr) {
 				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", tbl, QuoteIdentifier(activeCol), defExpr))
 			}
 		}
@@ -1058,11 +1059,14 @@ func (c *Conn) execMaintenanceStatements(ctx context.Context, database string, s
 	defer func() { _ = conn.Close(context.Background()) }()
 
 	for _, stmt := range stmts {
+		mu.Lock()
+		before := len(rows)
+		mu.Unlock()
 		if _, err := conn.Exec(ctx, stmt); err != nil {
 			return nil, fmt.Errorf("postgres: %s: %w", stmt, err)
 		}
 		mu.Lock()
-		hasRow := len(rows) > 0
+		hasRow := len(rows) > before
 		mu.Unlock()
 		if !hasRow {
 			mu.Lock()

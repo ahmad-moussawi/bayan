@@ -639,6 +639,7 @@ export class TransferTabComponent {
   createSchema = true;
   createDatabase = false;
   disableForeignKeys = true;
+  private engineDefaulted: string | null = null;
   lockTables = false;
   insertMode: 'insert' | 'insert_ignore' | 'replace' | 'on_conflict_nothing' | 'copy' = 'insert';
   completeInserts = true;
@@ -707,6 +708,13 @@ export class TransferTabComponent {
       this.stopExportTimer();
     });
     effect(() => {
+      const eng = this.auth.session()?.engine;
+      if (eng && this.engineDefaulted !== eng) {
+        this.engineDefaulted = eng;
+        this.disableForeignKeys = eng !== 'postgres';
+      }
+    });
+    effect(() => {
       const db = this.initialDatabase() || this.schemaStore.activeDatabase() || '';
       const sch = this.initialSchema();
       const tbl = this.initialTable();
@@ -718,18 +726,23 @@ export class TransferTabComponent {
         if (db && !this.importDb()) {
           this.onImportDbChange(db);
         }
+        const stripSchema = (name: string) =>
+          sch && this.supportsSchemas() && name.startsWith(`${sch}.`)
+            ? name.slice(sch.length + 1)
+            : name;
         if (sch) {
           this.exportSchema.set(sch);
           this.importSchema.set(sch);
         }
         if (tbl) {
-          this.singleExportTable = tbl;
-          this.importTable = tbl;
+          const normalized = stripSchema(tbl);
+          this.singleExportTable = normalized;
+          this.importTable = normalized;
         }
         if (tbls && tbls.length > 0) {
           this.mode.set('export');
           this.exportFormat.set('sql');
-          this.selectedSqlTables.set(new Set(tbls));
+          this.selectedSqlTables.set(new Set(tbls.map(stripSchema)));
         }
       });
     });
@@ -768,7 +781,11 @@ export class TransferTabComponent {
         }
         return true;
       })
-      .map((o) => o.name);
+      .map((o) =>
+        this.supportsSchemas() && !schemaFilter
+          ? `${o.schema || 'public'}.${o.name}`
+          : o.name
+      );
   }
 
   onExportDbChange(db: string): void {

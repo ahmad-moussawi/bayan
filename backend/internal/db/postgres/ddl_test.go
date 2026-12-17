@@ -106,3 +106,65 @@ func TestBuildCreateTableStatementsAndMaintenance(t *testing.T) {
 		t.Fatalf("buildDatabaseOperationSQL = %q, err=%v", dbMaint, err)
 	}
 }
+
+func TestValidateColumnTypeNextvalAndMultiSchemaBatch(t *testing.T) {
+	validTypes := []string{
+		"integer",
+		"character varying(255)",
+		"numeric(10, 2)",
+		"timestamp(6) with time zone",
+		"double precision",
+		"text[]",
+		`"public"."custom_enum"`,
+	}
+	for _, tp := range validTypes {
+		if _, err := validateColumnType(tp); err != nil {
+			t.Errorf("validateColumnType(%q) unexpected err: %v", tp, err)
+		}
+	}
+	invalidTypes := []string{
+		"",
+		"text CHECK (1=1)",
+		"int; DROP TABLE users",
+		"varchar(10) -- comment",
+		"int DEFAULT 1",
+	}
+	for _, tp := range invalidTypes {
+		if _, err := validateColumnType(tp); err == nil {
+			t.Errorf("validateColumnType(%q) expected error", tp)
+		}
+	}
+
+	nextvalExpr := "nextval('public.orders_id_seq'::regclass)"
+	got, err := formatDefaultExpr(db.ColumnSpec{
+		Name:        "id",
+		Type:        "bigint",
+		Default:     &nextvalExpr,
+		DefaultExpr: true,
+	})
+	if err != nil || got != nextvalExpr {
+		t.Fatalf("formatDefaultExpr nextval = (%q, %v)", got, err)
+	}
+
+	badNextval := "nextv('a') OR 1=1)"
+	if _, err := formatDefaultExpr(db.ColumnSpec{
+		Name:        "id",
+		Type:        "bigint",
+		Default:     &badNextval,
+		DefaultExpr: true,
+	}); err == nil {
+		t.Fatal("expected malformed nextval default expression to be rejected")
+	}
+
+	stmts, _, _, err := buildBatchTableOperationStatements(db.BatchTableOperationRequest{
+		Action: "truncate",
+		Tables: []string{"analytics.events", "public.events", "analytics.events"},
+	}, "public")
+	if err != nil {
+		t.Fatalf("buildBatchTableOperationStatements err: %v", err)
+	}
+	wantStmt := `TRUNCATE TABLE "analytics"."events", "public"."events"`
+	if len(stmts) != 1 || stmts[0] != wantStmt {
+		t.Fatalf("stmts = %#v, want [%q]", stmts, wantStmt)
+	}
+}

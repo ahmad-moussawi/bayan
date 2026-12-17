@@ -59,7 +59,7 @@ func (c *Conn) ExplainQuery(ctx context.Context, database, sqlText string) (*db.
 		}
 	}
 
-	cols, rows, _, err := execSelectStatement(ctx, conn, "EXPLAIN (FORMAT TEXT) "+stmt, 400)
+	cols, rows, _, _, err := execSelectStatement(ctx, conn, "EXPLAIN (FORMAT TEXT) "+stmt, 400)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: explain query: %w", err)
 	}
@@ -130,19 +130,27 @@ func (c *Conn) GlobalSearch(ctx context.Context, query string, databases []strin
 		WHERE NOT datistemplate AND datname ILIKE $1 ESCAPE '!'
 		ORDER BY datname
 		LIMIT $2`
-	if rows, qErr := p.Query(ctx, dbQ, likePattern, limit); qErr == nil {
-		for rows.Next() && len(results) < limit {
-			var name string
-			if rows.Scan(&name) == nil {
-				results = append(results, db.SearchResult{
-					Kind:     "database",
-					Database: name,
-					Name:     name,
-				})
-			}
-		}
-		rows.Close()
+	rows, qErr := p.Query(ctx, dbQ, likePattern, limit)
+	if qErr != nil {
+		return nil, fmt.Errorf("postgres: search databases: %w", qErr)
 	}
+	for rows.Next() && len(results) < limit {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("postgres: scan searched database: %w", err)
+		}
+		results = append(results, db.SearchResult{
+			Kind:     "database",
+			Database: name,
+			Name:     name,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("postgres: search databases: %w", err)
+	}
+	rows.Close()
 
 	openedDBs := normalizeSearchDatabases(databases)
 	for _, dbName := range openedDBs {
@@ -151,7 +159,7 @@ func (c *Conn) GlobalSearch(ctx context.Context, query string, databases []strin
 		}
 		dbPool, pErr := c.poolForDB(ctx, dbName)
 		if pErr != nil {
-			continue
+			return nil, fmt.Errorf("postgres: open search pool %s: %w", dbName, pErr)
 		}
 
 		// 2. Tables, Views, Materialized Views
@@ -165,29 +173,37 @@ func (c *Conn) GlobalSearch(ctx context.Context, query string, databases []strin
 			  AND c.relname ILIKE $1 ESCAPE '!'
 			ORDER BY n.nspname, c.relname
 			LIMIT $2`
-		if rows, qErr := dbPool.Query(ctx, relQ, likePattern, limit-len(results)); qErr == nil {
-			for rows.Next() && len(results) < limit {
-				var schName, relName, relKind string
-				if rows.Scan(&schName, &relName, &relKind) == nil {
-					kind := "table"
-					switch relKind {
-					case "v":
-						kind = "view"
-					case "m":
-						kind = "materialized_view"
-					}
-					results = append(results, db.SearchResult{
-						Kind:     kind,
-						Database: dbName,
-						Schema:   schName,
-						Table:    relName,
-						Name:     relName,
-						Detail:   schName,
-					})
-				}
-			}
-			rows.Close()
+		relRows, qErr := dbPool.Query(ctx, relQ, likePattern, limit-len(results))
+		if qErr != nil {
+			return nil, fmt.Errorf("postgres: search relations in %s: %w", dbName, qErr)
 		}
+		for relRows.Next() && len(results) < limit {
+			var schName, relName, relKind string
+			if err := relRows.Scan(&schName, &relName, &relKind); err != nil {
+				relRows.Close()
+				return nil, fmt.Errorf("postgres: scan searched relation in %s: %w", dbName, err)
+			}
+			kind := "table"
+			switch relKind {
+			case "v":
+				kind = "view"
+			case "m":
+				kind = "materialized_view"
+			}
+			results = append(results, db.SearchResult{
+				Kind:     kind,
+				Database: dbName,
+				Schema:   schName,
+				Table:    relName,
+				Name:     relName,
+				Detail:   schName,
+			})
+		}
+		if err := relRows.Err(); err != nil {
+			relRows.Close()
+			return nil, fmt.Errorf("postgres: search relations in %s: %w", dbName, err)
+		}
+		relRows.Close()
 
 		if len(results) >= limit {
 			break
@@ -204,25 +220,33 @@ func (c *Conn) GlobalSearch(ctx context.Context, query string, databases []strin
 			  AND pr.proname ILIKE $1 ESCAPE '!'
 			ORDER BY n.nspname, pr.proname
 			LIMIT $2`
-		if rows, qErr := dbPool.Query(ctx, procQ, likePattern, limit-len(results)); qErr == nil {
-			for rows.Next() && len(results) < limit {
-				var schName, rName, args, proKind string
-				if rows.Scan(&schName, &rName, &args, &proKind) == nil {
-					rType := "function"
-					if proKind == "p" {
-						rType = "procedure"
-					}
-					results = append(results, db.SearchResult{
-						Kind:     "routine",
-						Database: dbName,
-						Schema:   schName,
-						Name:     formatRoutineSignatureName(rName, args),
-						Detail:   schName + " · " + rType,
-					})
-				}
-			}
-			rows.Close()
+		procRows, qErr := dbPool.Query(ctx, procQ, likePattern, limit-len(results))
+		if qErr != nil {
+			return nil, fmt.Errorf("postgres: search routines in %s: %w", dbName, qErr)
 		}
+		for procRows.Next() && len(results) < limit {
+			var schName, rName, args, proKind string
+			if err := procRows.Scan(&schName, &rName, &args, &proKind); err != nil {
+				procRows.Close()
+				return nil, fmt.Errorf("postgres: scan searched routine in %s: %w", dbName, err)
+			}
+			rType := "function"
+			if proKind == "p" {
+				rType = "procedure"
+			}
+			results = append(results, db.SearchResult{
+				Kind:     "routine",
+				Database: dbName,
+				Schema:   schName,
+				Name:     formatRoutineSignatureName(rName, args),
+				Detail:   schName + " · " + rType,
+			})
+		}
+		if err := procRows.Err(); err != nil {
+			procRows.Close()
+			return nil, fmt.Errorf("postgres: search routines in %s: %w", dbName, err)
+		}
+		procRows.Close()
 	}
 
 	return results, nil

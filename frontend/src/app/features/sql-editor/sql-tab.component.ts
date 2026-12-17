@@ -15,6 +15,7 @@ import {
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -538,6 +539,9 @@ export class SqlTabComponent {
       const inputSchema = this.schemaName();
       if (inputSchema !== undefined) {
         this.selectedSchema.set(inputSchema);
+        if (inputSchema !== '') {
+          this.autoSelectedSchemaForDb = untracked(() => this.selectedDb()) || null;
+        }
       }
     });
 
@@ -545,8 +549,13 @@ export class SqlTabComponent {
       if (!this.supportsSchemas()) {
         return;
       }
+      const db = this.selectedDb();
       const list = this.schemas();
-      if (list.length > 0 && !this.selectedSchema()) {
+      if (!db || list.length === 0 || this.autoSelectedSchemaForDb === db) {
+        return;
+      }
+      this.autoSelectedSchemaForDb = db;
+      if (!untracked(() => this.selectedSchema())) {
         const preferred = list.find((s) => s.name === 'public')?.name ?? list[0].name;
         this.selectedSchema.set(preferred);
       }
@@ -656,6 +665,7 @@ export class SqlTabComponent {
   }
 
   onDbChange(db: string): void {
+    this.autoSelectedSchemaForDb = null;
     this.selectedDb.set(db);
     this.selectedSchema.set('');
     this.databaseChange.emit(db);
@@ -666,9 +676,12 @@ export class SqlTabComponent {
   }
 
   onSchemaChange(schema: string): void {
+    this.autoSelectedSchemaForDb = this.selectedDb() || null;
     this.selectedSchema.set(schema);
     this.schemaChange.emit(schema);
   }
+
+  private autoSelectedSchemaForDb: string | null = null;
 
   async run(sqlText: string): Promise<void> {
     if (!sqlText.trim() || this.running()) {

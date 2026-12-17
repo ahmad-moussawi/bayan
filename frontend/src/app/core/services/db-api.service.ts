@@ -190,13 +190,20 @@ export class DbApiService {
     database: string,
     kind: string,
     name: string,
-    schema?: string
+    schema?: string,
+    table?: string
   ): Promise<string> {
-    const params = schema ? new HttpParams().set('schema', schema) : undefined;
+    let params = new HttpParams();
+    if (schema) {
+      params = params.set('schema', schema);
+    }
+    if (table) {
+      params = params.set('table', table);
+    }
     const res = await firstValueFrom(
       this.http.get<{ ddl: string }>(
         `/api/v1/databases/${enc(database)}/programmables/${enc(kind)}/${enc(name)}/ddl`,
-        { params }
+        { params: params.keys().length > 0 ? params : undefined }
       )
     );
     return res.ddl;
@@ -220,7 +227,8 @@ export class DbApiService {
     kind: string,
     name: string,
     preview = false,
-    schema?: string
+    schema?: string,
+    table?: string
   ): Promise<DDLResult> {
     let params = new HttpParams();
     if (preview) {
@@ -228,6 +236,9 @@ export class DbApiService {
     }
     if (schema) {
       params = params.set('schema', schema);
+    }
+    if (table) {
+      params = params.set('table', table);
     }
     return firstValueFrom(
       this.http.delete<DDLResult>(
@@ -414,8 +425,11 @@ export class DbApiService {
     return res.users ?? [];
   }
 
-  async showUserGrants(user: string, host: string): Promise<string[]> {
-    const params = new HttpParams().set('user', user).set('host', host);
+  async showUserGrants(user: string, host: string, database?: string): Promise<string[]> {
+    let params = new HttpParams().set('user', user).set('host', host);
+    if (database) {
+      params = params.set('database', database);
+    }
     const res = await firstValueFrom(
       this.http.get<{ grants: string[] }>('/api/v1/admin/users/grants', {
         params,

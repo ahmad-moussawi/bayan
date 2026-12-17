@@ -5,6 +5,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -249,5 +250,122 @@ func TestLivePostgresWorkflow(t *testing.T) {
 	}
 	if st, err := conn.ServerStatus(ctx); err != nil || st.UptimeSec < 0 {
 		t.Fatalf("ServerStatus: %+v, err=%v", st, err)
+	}
+
+	// Rich types round-trip: serial PK, text[], jsonb scalar string, generated column, commented COPY & meta-command import.
+	mustExecPG := func(schema, sqlText string) *db.ExecuteQueryResponse {
+		t.Helper()
+		resp, execErr := conn.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+			Database: testDB,
+			Schema:   schema,
+			SQL:      sqlText,
+		}, nil)
+		if execErr != nil {
+			t.Fatalf("ExecuteQuery(%s): %v", sqlText, execErr)
+		}
+		for _, r := range resp.Results {
+			if r.Error != "" {
+				t.Fatalf("ExecuteQuery statement error in %q: %s", r.Statement, r.Error)
+			}
+		}
+		return resp
+	}
+
+	// ReadOnly must reject session-level bypass even when calling a writing function inside SELECT.
+	mustExecPG("public", `CREATE OR REPLACE FUNCTION public.write_order_fn(cust text) RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO "analytics"."orders"(customer) VALUES (cust); RETURN 1; END; $$;`)
+	roRes, roErr := conn.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: testDB,
+		Schema:   "analytics",
+		SQL:      `SELECT set_config('transaction_read_only', 'off', true); SELECT public.write_order_fn('bypass');`,
+		ReadOnly: true,
+	}, nil)
+	hasROFailure := roErr != nil
+	if roRes != nil {
+		for _, r := range roRes.Results {
+			if r.Error != "" {
+				hasROFailure = true
+			}
+		}
+	}
+	if !hasROFailure {
+		t.Fatalf("expected ReadOnly transaction to reject set_config + write function, got %+v", roRes)
+	}
+
+	// ExecuteQuery with CTE + RowsAffected.
+	cteRes := mustExecPG("analytics", `WITH ins AS (INSERT INTO "analytics"."orders"(customer) VALUES ('cte1'), ('cte2') RETURNING id) SELECT count(*) AS cnt FROM ins`)
+	if len(cteRes.Results) != 1 || len(cteRes.Results[0].Rows) != 1 {
+		t.Fatalf("CTE RETURNING query failed: res=%+v", cteRes)
+	}
+
+	mustExecPG("public", `CREATE TABLE public.rich_items (
+			id serial PRIMARY KEY,
+			tags text[] NOT NULL,
+			meta jsonb NOT NULL,
+			double_id integer GENERATED ALWAYS AS (id * 2) STORED
+		);
+		INSERT INTO public.rich_items(tags, meta) VALUES (ARRAY['alpha','beta'], '"hello"'::jsonb);`)
+
+	var richDump bytes.Buffer
+	dropRich := true
+	if err := conn.Export(ctx, db.ExportRequest{
+		Database:         testDB,
+		Schema:           "public",
+		Tables:           []string{"rich_items"},
+		Format:           "sql",
+		IncludeStructure: true,
+		IncludeData:      true,
+		DropTable:        &dropRich,
+		InsertMode:       "insert",
+	}, &richDump); err != nil {
+		t.Fatalf("Export rich_items: %v", err)
+	}
+	if !strings.Contains(richDump.String(), "CREATE SEQUENCE IF NOT EXISTS") {
+		t.Fatalf("expected owned serial sequence DDL in dump:\n%s", richDump.String())
+	}
+	if err := conn.ImportSQL(ctx, testDB, bytes.NewReader(richDump.Bytes()), int64(richDump.Len()), true, nil); err != nil {
+		t.Fatalf("ImportSQL rich_items round-trip: %v", err)
+	}
+
+	commentedCopyDump := strings.Join([]string{
+		`-- leading comment before COPY`,
+		`\restrict testtoken`,
+		`COPY public.rich_items (id, tags, meta) FROM stdin;`,
+		"9\t{gamma,delta}\t\"world\"",
+		`\.`,
+		`\unrestrict testtoken`,
+	}, "\n") + "\n"
+	if err := conn.ImportSQL(ctx, testDB, strings.NewReader(commentedCopyDump), int64(len(commentedCopyDump)), true, nil); err != nil {
+		t.Fatalf("ImportSQL commented COPY + meta-command: %v", err)
+	}
+
+	// Partitioned PK-less table row update via (tableoid, ctid).
+	mustExecPG("public", `CREATE TABLE public.part_logs (tenant int, msg text) PARTITION BY RANGE (tenant);
+		CREATE TABLE public.part_logs_1 PARTITION OF public.part_logs FOR VALUES FROM (0) TO (100);
+		INSERT INTO public.part_logs(tenant, msg) VALUES (1, 'before');`)
+	if affected, err := conn.UpdateRow(db.WithSchema(ctx, "public"), testDB, "part_logs", map[string]any{"tenant": int32(1), "msg": "before"}, map[string]any{"msg": "after"}); err != nil || affected != 1 {
+		t.Fatalf("UpdateRow on partitioned PK-less table: affected=%d err=%v", affected, err)
+	}
+
+	// Ambiguous trigger name across two tables in public requires db.WithTable.
+	mustExecPG("public", `CREATE TABLE public.trig_a (id int);
+		CREATE TABLE public.trig_b (id int);
+		CREATE OR REPLACE FUNCTION public.noop_trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+		CREATE TRIGGER shared_trg BEFORE INSERT ON public.trig_a FOR EACH ROW EXECUTE FUNCTION public.noop_trg();
+		CREATE TRIGGER shared_trg BEFORE INSERT ON public.trig_b FOR EACH ROW EXECUTE FUNCTION public.noop_trg();`)
+	pubCtx := db.WithSchema(ctx, "public")
+	if _, err := conn.ShowCreateProgrammable(pubCtx, testDB, "trigger", "shared_trg"); !errors.Is(err, db.ErrInvalidInput) {
+		t.Fatalf("expected ambiguous trigger error without table filter, got %v", err)
+	}
+	ddlB, err := conn.ShowCreateProgrammable(db.WithTable(pubCtx, "trig_b"), testDB, "trigger", "shared_trg")
+	if err != nil || !strings.Contains(ddlB, "trig_b") {
+		t.Fatalf("ShowCreateProgrammable with WithTable = (%q, %v)", ddlB, err)
+	}
+	if _, err := conn.DropProgrammable(db.WithTable(pubCtx, "trig_a"), testDB, "trigger", "shared_trg", false); err != nil {
+		t.Fatalf("DropProgrammable with WithTable: %v", err)
+	}
+
+	// ShowUserGrants scoped to target database via WithDatabase.
+	if grants, err := conn.ShowUserGrants(db.WithDatabase(ctx, testDB), pgIntegrationConfig(t).Username, ""); err != nil || len(grants) == 0 {
+		t.Fatalf("ShowUserGrants(WithDatabase): grants=%v err=%v", grants, err)
 	}
 }

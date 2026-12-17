@@ -348,6 +348,7 @@ type Conn struct {
 	caps             db.Capabilities
 
 	mu      sync.RWMutex
+	closed  bool
 	maxOpen int
 	maxIdle int
 	pools   map[string]*pgxpool.Pool
@@ -365,10 +366,14 @@ func (c *Conn) poolForDB(ctx context.Context, database string) (*pgxpool.Pool, e
 	dbName := c.resolveDBName(database)
 
 	c.mu.RLock()
+	closed := c.closed
 	p, ok := c.pools[dbName]
 	maxOpen := c.maxOpen
 	maxIdle := c.maxIdle
 	c.mu.RUnlock()
+	if closed {
+		return nil, errors.New("postgres: connection closed")
+	}
 	if ok && p != nil {
 		return p, nil
 	}
@@ -395,6 +400,11 @@ func (c *Conn) poolForDB(ctx context.Context, database string) (*pgxpool.Pool, e
 	}
 
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		created.Close()
+		return nil, errors.New("postgres: connection closed")
+	}
 	if existing, exists := c.pools[dbName]; exists && existing != nil {
 		c.mu.Unlock()
 		created.Close()
@@ -468,6 +478,7 @@ func (c *Conn) Ping(ctx context.Context) error {
 
 func (c *Conn) Close() error {
 	c.mu.Lock()
+	c.closed = true
 	pools := make([]*pgxpool.Pool, 0, len(c.pools))
 	for k, p := range c.pools {
 		if p != nil {

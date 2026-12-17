@@ -30,7 +30,7 @@ import { SqlEditorComponent } from '../sql-editor/sql-editor.component';
             {{ kind() }}
           </span>
           <span class="font-mono font-semibold">
-            {{ database() }}.{{ schemaName() ? schemaName() + '.' : '' }}{{ name() }}
+            {{ database() }}.{{ schemaName() ? schemaName() + '.' : '' }}{{ name() }}@if (kind() === 'trigger' && tableName()) { <span class="font-normal text-[var(--text-muted)]">on {{ tableName() }}</span> }
           </span>
         </div>
 
@@ -120,7 +120,7 @@ import { SqlEditorComponent } from '../sql-editor/sql-editor.component';
       >
         <div class="space-y-4 text-xs">
           <h1 id="drop-prog-title" class="text-sm font-semibold">
-            Drop {{ kind() }} <span class="font-mono">{{ name() }}</span>?
+            Drop {{ kind() }} <span class="font-mono">{{ name() }}</span>@if (kind() === 'trigger' && tableName()) { <span class="font-normal text-[var(--text-muted)]">on {{ tableName() }}</span> }?
           </h1>
           @if (dropPreviewSQL(); as sql) {
             <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono">{{ sql }}</pre>
@@ -159,6 +159,7 @@ export class ProgrammableViewerComponent {
   readonly tabId = input.required<string>();
   readonly database = input.required<string>();
   readonly schemaName = input<string>('');
+  readonly tableName = input<string>('');
   readonly kind = input.required<ProgrammableKind>();
   readonly name = input.required<string>();
 
@@ -185,6 +186,7 @@ export class ProgrammableViewerComponent {
     effect(() => {
       this.database();
       this.schemaName();
+      this.tableName();
       this.kind();
       this.name();
       void this.load();
@@ -198,11 +200,13 @@ export class ProgrammableViewerComponent {
     this.copied.set(false);
     try {
       const sch = this.schemaName() || undefined;
+      const tbl = this.tableName() || undefined;
       const text = await this.api.showCreateProgrammable(
         this.database(),
         this.kind(),
         this.name(),
-        sch
+        sch,
+        tbl
       );
       this.ddl.set(text);
     } catch (err: unknown) {
@@ -246,7 +250,8 @@ export class ProgrammableViewerComponent {
         this.kind(),
         this.name(),
         true,
-        this.schemaName() || undefined
+        this.schemaName() || undefined,
+        this.tableName() || undefined
       );
       this.dropPreviewSQL.set(res.sql);
     } catch {
@@ -271,7 +276,8 @@ export class ProgrammableViewerComponent {
         this.kind(),
         this.name(),
         false,
-        this.schemaName() || undefined
+        this.schemaName() || undefined,
+        this.tableName() || undefined
       );
       this.closeDropDialog();
       await this.schemaStore.refreshDatabase(this.database());

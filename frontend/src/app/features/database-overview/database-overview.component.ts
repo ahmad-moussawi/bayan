@@ -35,7 +35,7 @@ import {
 } from '@lucide/angular';
 import { ObjectSummary } from '../../core/models/database.model';
 import { MaintenanceAction } from '../../core/models/session.model';
-import { AuthService } from '../../core/services/auth.service';
+import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
@@ -1211,10 +1211,14 @@ export class DatabaseOverviewComponent {
     });
   });
 
+  private selectionKey(obj: ObjectSummary): string {
+    return this.supportsSchemas() && obj.schema ? `${obj.schema}.${obj.name}` : obj.name;
+  }
+
   readonly visibleTableNames = computed(() =>
     this.filteredSortedObjects()
       .filter((o) => o.type === 'table')
-      .map((o) => o.name)
+      .map((o) => this.selectionKey(o))
   );
 
   readonly allVisibleTablesSelected = computed(() => {
@@ -1241,7 +1245,7 @@ export class DatabaseOverviewComponent {
     let rows = 0;
     let size = 0;
     for (const obj of this.allObjects()) {
-      if (obj.type === 'table' && sel.has(obj.name)) {
+      if (obj.type === 'table' && sel.has(this.selectionKey(obj))) {
         rows += obj.rows ?? 0;
         size += effectiveTotalSize(obj);
       }
@@ -1305,7 +1309,7 @@ export class DatabaseOverviewComponent {
           return;
         }
         const valid = new Set(
-          entry.objects.filter((o) => o.type === 'table').map((o) => o.name)
+          entry.objects.filter((o) => o.type === 'table').map((o) => this.selectionKey(o))
         );
         const current = this.selectedTables();
         const pruned = current.filter((name) => valid.has(name));
@@ -1401,7 +1405,7 @@ export class DatabaseOverviewComponent {
   }
 
   isSelected(obj: ObjectSummary): boolean {
-    return obj.type === 'table' && this.selectedTables().includes(obj.name);
+    return obj.type === 'table' && this.selectedTables().includes(this.selectionKey(obj));
   }
 
   toggleSelectAll(): void {
@@ -1411,17 +1415,17 @@ export class DatabaseOverviewComponent {
     }
     const visibleSet = new Set(visible);
     if (this.allVisibleTablesSelected()) {
-      this.selectedTables.update((curr) => curr.filter((name) => !visibleSet.has(name)));
+      this.selectedTables.update((curr) => curr.filter((key) => !visibleSet.has(key)));
     } else {
       for (const obj of this.filteredSortedObjects()) {
         if (obj.type === 'table' && obj.schema) {
-          this.selectedSchemasMap.set(obj.name, obj.schema);
+          this.selectedSchemasMap.set(this.selectionKey(obj), obj.schema);
         }
       }
       this.selectedTables.update((curr) => {
         const merged = new Set(curr);
-        for (const name of visible) {
-          merged.add(name);
+        for (const key of visible) {
+          merged.add(key);
         }
         return [...merged];
       });
@@ -1432,35 +1436,36 @@ export class DatabaseOverviewComponent {
     if (obj.type !== 'table') {
       return;
     }
+    const key = this.selectionKey(obj);
     if (obj.schema) {
-      this.selectedSchemasMap.set(obj.name, obj.schema);
+      this.selectedSchemasMap.set(key, obj.schema);
     }
     const visible = this.visibleTableNames();
     if (event.shiftKey && this.lastAnchorTable && visible.includes(this.lastAnchorTable)) {
       const startIdx = visible.indexOf(this.lastAnchorTable);
-      const endIdx = visible.indexOf(obj.name);
+      const endIdx = visible.indexOf(key);
       if (startIdx !== -1 && endIdx !== -1) {
         const lo = Math.min(startIdx, endIdx);
         const hi = Math.max(startIdx, endIdx);
         const range = visible.slice(lo, hi + 1);
         this.selectedTables.update((curr) => {
           const merged = new Set(curr);
-          for (const name of range) {
-            merged.add(name);
+          for (const k of range) {
+            merged.add(k);
           }
           return [...merged];
         });
-        this.lastAnchorTable = obj.name;
+        this.lastAnchorTable = key;
         return;
       }
     }
 
     this.selectedTables.update((curr) =>
-      curr.includes(obj.name)
-        ? curr.filter((name) => name !== obj.name)
-        : [...curr, obj.name]
+      curr.includes(key)
+        ? curr.filter((k) => k !== key)
+        : [...curr, key]
     );
-    this.lastAnchorTable = obj.name;
+    this.lastAnchorTable = key;
   }
 
   clearSelection(): void {
@@ -1494,11 +1499,7 @@ export class DatabaseOverviewComponent {
       });
       this.dbMaintPreviewSql.set(res.sql);
     } catch (err: unknown) {
-      this.dbMaintError.set(
-        (err as { error?: { error?: string }; message?: string })?.error?.error ??
-          (err as { message?: string })?.message ??
-          'Failed to build SQL preview'
-      );
+      this.dbMaintError.set(extractApiError(err, 'Failed to build SQL preview'));
     }
   }
 
@@ -1525,11 +1526,7 @@ export class DatabaseOverviewComponent {
       }
       await this.schemaStore.refreshDatabase(this.database());
     } catch (err: unknown) {
-      this.dbMaintError.set(
-        (err as { error?: { error?: string }; message?: string })?.error?.error ??
-          (err as { message?: string })?.message ??
-          'Maintenance operation failed'
-      );
+      this.dbMaintError.set(extractApiError(err, 'Maintenance operation failed'));
     } finally {
       this.dbMaintBusy.set(false);
     }
@@ -1555,13 +1552,24 @@ export class DatabaseOverviewComponent {
     if (this.schemaFilter()) {
       return this.schemaFilter();
     }
+    const schemas = new Set<string>();
     for (const t of tables) {
+      const dot = t.indexOf('.');
+      if (dot > 0) {
+        schemas.add(t.slice(0, dot));
+        continue;
+      }
       const s = this.selectedSchemasMap.get(t);
-      if (s) return s;
+      if (s) {
+        schemas.add(s);
+        continue;
+      }
       const found = this.visiblePoolObjects().find((o) => o.type === 'table' && o.name === t);
-      if (found?.schema) return found.schema;
+      if (found?.schema) {
+        schemas.add(found.schema);
+      }
     }
-    return undefined;
+    return schemas.size === 1 ? [...schemas][0] : undefined;
   }
 
   exportSelected(): void {

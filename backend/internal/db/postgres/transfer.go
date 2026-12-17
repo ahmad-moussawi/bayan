@@ -453,6 +453,9 @@ func (c *Conn) resolveExportTargets(ctx context.Context, q queryRunner, req db.E
 			found = true
 		}
 		rows.Close()
+		if rErr := rows.Err(); rErr != nil {
+			return nil, 0, rErr
+		}
 		if !found {
 			return nil, 0, fmt.Errorf("%w: table %s.%s not found", db.ErrInvalidInput, sch, tbl)
 		}
@@ -537,27 +540,103 @@ func (c *Conn) Export(ctx context.Context, req db.ExportRequest, w io.Writer) er
 	}
 }
 
-func fetchExportColumns(ctx context.Context, q queryRunner, relOID uint32) ([]tableExportColumn, bool, error) {
-	const qCols = `SELECT a.attname, a.attidentity::text
+func isPlainSQLNumberLiteral(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[i] == '-' || s[i] == '+' {
+		i++
+		if i >= len(s) {
+			return false
+		}
+	}
+	hasDigit := false
+	hasDot := false
+	hasExp := false
+	for i < len(s) {
+		ch := s[i]
+		switch {
+		case ch >= '0' && ch <= '9':
+			hasDigit = true
+		case ch == '.' && !hasDot && !hasExp:
+			hasDot = true
+		case (ch == 'e' || ch == 'E') && hasDigit && !hasExp:
+			hasExp = true
+			if i+1 < len(s) && (s[i+1] == '+' || s[i+1] == '-') {
+				i++
+			}
+			if i+1 >= len(s) {
+				return false
+			}
+		default:
+			return false
+		}
+		i++
+	}
+	return hasDigit
+}
+
+func writePGRawSQLValue(bw *bufio.Writer, raw []byte, oid uint32) error {
+	if raw == nil {
+		_, err := bw.WriteString("NULL")
+		return err
+	}
+	switch oid {
+	case pgtype.BoolOID:
+		s := string(raw)
+		if s == "t" || strings.EqualFold(s, "true") {
+			_, err := bw.WriteString("true")
+			return err
+		}
+		if s == "f" || strings.EqualFold(s, "false") {
+			_, err := bw.WriteString("false")
+			return err
+		}
+		return writePGQuotedText(bw, s)
+	case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.Float4OID, pgtype.Float8OID, pgtype.NumericOID, pgtype.OIDOID:
+		s := string(raw)
+		if isPlainSQLNumberLiteral(s) {
+			_, err := bw.WriteString(s)
+			return err
+		}
+		return writePGQuotedText(bw, s)
+	case pgtype.ByteaOID:
+		if err := writePGQuotedText(bw, string(raw)); err != nil {
+			return err
+		}
+		_, err := bw.WriteString("::bytea")
+		return err
+	default:
+		return writePGQuotedText(bw, string(raw))
+	}
+}
+
+func fetchExportColumns(ctx context.Context, q queryRunner, relOID uint32) ([]tableExportColumn, bool, bool, error) {
+	const qCols = `SELECT a.attname, a.attidentity::text, a.attgenerated::text
 		FROM pg_attribute a
 		WHERE a.attrelid = $1
 		  AND a.attnum > 0
 		  AND NOT a.attisdropped
-		  AND a.attgenerated = ''
 		ORDER BY a.attnum`
 	rows, err := q.Query(ctx, qCols, relOID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	defer rows.Close()
 
 	var cols []tableExportColumn
 	hasAlwaysIdentity := false
+	hasGenerated := false
 	for rows.Next() {
 		var col tableExportColumn
-		var ident string
-		if err := rows.Scan(&col.Name, &ident); err != nil {
-			return nil, false, err
+		var ident, generated string
+		if err := rows.Scan(&col.Name, &ident, &generated); err != nil {
+			return nil, false, false, err
+		}
+		if generated != "" {
+			hasGenerated = true
+			continue
 		}
 		if ident == "a" {
 			col.IsIdentityA = true
@@ -565,7 +644,65 @@ func fetchExportColumns(ctx context.Context, q queryRunner, relOID uint32) ([]ta
 		}
 		cols = append(cols, col)
 	}
-	return cols, hasAlwaysIdentity, rows.Err()
+	return cols, hasAlwaysIdentity, hasGenerated, rows.Err()
+}
+
+type ownedSequenceSpec struct {
+	PreStmt  string
+	PostStmt string
+}
+
+func fetchTableOwnedSequences(ctx context.Context, q queryRunner, relOID uint32) ([]ownedSequenceSpec, error) {
+	const seqQ = `SELECT ns.nspname,
+		       seq.relname,
+		       nt.nspname,
+		       tbl.relname,
+		       a.attname,
+		       pg_catalog.format_type(s.seqtypid, NULL),
+		       s.seqincrement,
+		       s.seqmin,
+		       s.seqmax,
+		       s.seqstart,
+		       s.seqcache,
+		       s.seqcycle
+		FROM pg_depend d
+		JOIN pg_class seq ON seq.oid = d.objid AND seq.relkind = 'S'
+		JOIN pg_namespace ns ON ns.oid = seq.relnamespace
+		JOIN pg_sequence s ON s.seqrelid = seq.oid
+		JOIN pg_class tbl ON tbl.oid = d.refobjid
+		JOIN pg_namespace nt ON nt.oid = tbl.relnamespace
+		JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+		WHERE d.refobjid = $1
+		  AND d.deptype = 'a'
+		  AND a.attidentity = ''
+		ORDER BY ns.nspname, seq.relname`
+
+	rows, err := q.Query(ctx, seqQ, relOID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ownedSequenceSpec
+	for rows.Next() {
+		var seqSch, seqName, tblSch, tblName, colName, dataType string
+		var inc, minVal, maxVal, startVal, cacheVal int64
+		var cycle bool
+		if err := rows.Scan(&seqSch, &seqName, &tblSch, &tblName, &colName, &dataType, &inc, &minVal, &maxVal, &startVal, &cacheVal, &cycle); err != nil {
+			return nil, err
+		}
+		qualSeq := qualifiedRelation(seqSch, seqName)
+		cycleClause := "NO CYCLE"
+		if cycle {
+			cycleClause = "CYCLE"
+		}
+		pre := fmt.Sprintf("CREATE SEQUENCE IF NOT EXISTS %s AS %s INCREMENT BY %d MINVALUE %d MAXVALUE %d START WITH %d CACHE %d %s;",
+			qualSeq, dataType, inc, minVal, maxVal, startVal, cacheVal, cycleClause)
+		post := fmt.Sprintf("ALTER SEQUENCE %s OWNED BY %s.%s;",
+			qualSeq, qualifiedRelation(tblSch, tblName), QuoteIdentifier(colName))
+		out = append(out, ownedSequenceSpec{PreStmt: pre, PostStmt: post})
+	}
+	return out, rows.Err()
 }
 
 func emitReferencedEnums(ctx context.Context, q queryRunner, targets []exportTableTarget, bw *bufio.Writer, nl string) error {
@@ -685,34 +822,37 @@ type copyOutWriter struct {
 	rep         *exportReporter
 	stripHeader bool
 	sawHeader   bool
+	csvMode     bool
+	inQuote     bool
 	lineBuf     []byte
 }
 
 func (w *copyOutWriter) Write(p []byte) (int, error) {
 	total := len(p)
-	w.lineBuf = append(w.lineBuf, p...)
-	for {
-		idx := bytes.IndexByte(w.lineBuf, '\n')
-		if idx == -1 {
-			break
+	for _, b := range p {
+		w.lineBuf = append(w.lineBuf, b)
+		if w.csvMode && b == '"' {
+			w.inQuote = !w.inQuote
 		}
-		line := w.lineBuf[:idx]
-		w.lineBuf = w.lineBuf[idx+1:]
-		if w.stripHeader && !w.sawHeader {
-			w.sawHeader = true
-			continue
-		}
-		if len(line) > 0 && line[len(line)-1] == '\r' {
-			line = line[:len(line)-1]
-		}
-		if _, err := w.bw.Write(line); err != nil {
-			return 0, err
-		}
-		if _, err := w.bw.WriteString(w.nl); err != nil {
-			return 0, err
-		}
-		if w.rep != nil {
-			w.rep.rowWritten()
+		if b == '\n' && (!w.csvMode || !w.inQuote) {
+			line := w.lineBuf[:len(w.lineBuf)-1]
+			w.lineBuf = w.lineBuf[:0]
+			if w.stripHeader && !w.sawHeader {
+				w.sawHeader = true
+				continue
+			}
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			if _, err := w.bw.Write(line); err != nil {
+				return 0, err
+			}
+			if _, err := w.bw.WriteString(w.nl); err != nil {
+				return 0, err
+			}
+			if w.rep != nil {
+				w.rep.rowWritten()
+			}
 		}
 	}
 	return total, nil
@@ -858,12 +998,26 @@ func (c *Conn) exportSQL(
 					return err
 				}
 			}
+			ownedSeqs, seqErr := fetchTableOwnedSequences(ctx, q, t.OID)
+			if seqErr != nil {
+				return seqErr
+			}
+			for _, seqSpec := range ownedSeqs {
+				if err := writeBWLine(bw, seqSpec.PreStmt, nl); err != nil {
+					return err
+				}
+			}
 			preData, postData, err := synthesizeTableDDLParts(ctx, q, t.OID, t.Schema, t.Name, t.PartKey, t.Comment, req.CreateIfNotExists, true)
 			if err != nil {
 				return err
 			}
 			for _, stmt := range preData {
 				if err := writeBWLine(bw, stmt, nl); err != nil {
+					return err
+				}
+			}
+			for _, seqSpec := range ownedSeqs {
+				if err := writeBWLine(bw, seqSpec.PostStmt, nl); err != nil {
 					return err
 				}
 			}
@@ -925,7 +1079,7 @@ func (c *Conn) exportSQL(
 }
 
 func streamPGCopyData(ctx context.Context, q queryRunner, conn *pgxpool.Conn, t exportTableTarget, nl string, bw *bufio.Writer, rep *exportReporter) error {
-	cols, _, err := fetchExportColumns(ctx, q, t.OID)
+	cols, _, _, err := fetchExportColumns(ctx, q, t.OID)
 	if err != nil {
 		return err
 	}
@@ -942,7 +1096,7 @@ func streamPGCopyData(ctx context.Context, q queryRunner, conn *pgxpool.Conn, t 
 	if err := writeBWLine(bw, fmt.Sprintf("%sCOPY %s (%s) FROM stdin;", nl, qualTbl, colList), nl); err != nil {
 		return err
 	}
-	cw := &copyOutWriter{bw: bw, nl: nl, rep: rep}
+	cw := &copyOutWriter{bw: bw, nl: nl, rep: rep, csvMode: true}
 	copySQL := fmt.Sprintf("COPY (SELECT %s FROM %s) TO STDOUT", colList, qualTbl)
 	if _, err := conn.Conn().PgConn().CopyTo(ctx, cw, copySQL); err != nil {
 		return fmt.Errorf("postgres: copy export %s: %w", qualTbl, err)
@@ -964,7 +1118,7 @@ func streamPGTableInserts(
 	bw *bufio.Writer,
 	rep *exportReporter,
 ) error {
-	exportCols, hasAlwaysIdentity, err := fetchExportColumns(ctx, q, t.OID)
+	exportCols, hasAlwaysIdentity, hasGenerated, err := fetchExportColumns(ctx, q, t.OID)
 	if err != nil {
 		return err
 	}
@@ -978,14 +1132,14 @@ func streamPGTableInserts(
 	}
 	selectSQL := fmt.Sprintf("SELECT %s FROM %s", strings.Join(quotedCols, ", "), qualifiedRelation(t.Schema, t.Name))
 
-	rows, err := q.Query(ctx, selectSQL)
+	rows, err := q.Query(ctx, selectSQL, pgx.QueryResultFormats{pgx.TextFormatCode})
 	if err != nil {
 		return fmt.Errorf("postgres: export select %s.%s: %w", t.Schema, t.Name, err)
 	}
 	defer rows.Close()
 
-	cols := buildResultColumns(rows.FieldDescriptions(), rows.TypeMap())
-	if len(cols) == 0 {
+	fds := rows.FieldDescriptions()
+	if len(fds) == 0 {
 		return nil
 	}
 
@@ -995,7 +1149,7 @@ func streamPGTableInserts(
 		overriding = " OVERRIDING SYSTEM VALUE"
 	}
 	var insertPrefix string
-	if completeInserts {
+	if completeInserts || hasGenerated {
 		insertPrefix = fmt.Sprintf("INSERT INTO %s (%s)%s VALUES%s", qualTbl, strings.Join(quotedCols, ", "), overriding, nl)
 	} else {
 		insertPrefix = fmt.Sprintf("INSERT INTO %s%s VALUES%s", qualTbl, overriding, nl)
@@ -1005,7 +1159,6 @@ func streamPGTableInserts(
 		insertSuffix = " ON CONFLICT DO NOTHING;"
 	}
 
-	hexScratch := make([]byte, 4096)
 	inBatch := 0
 	var rowCount int64
 
@@ -1017,10 +1170,7 @@ func streamPGTableInserts(
 		}
 		rowCount++
 
-		vals, err := rows.Values()
-		if err != nil {
-			return err
-		}
+		rawVals := rows.RawValues()
 
 		if inBatch == 0 {
 			if _, err := bw.WriteString(nl); err != nil {
@@ -1041,17 +1191,17 @@ func streamPGTableInserts(
 		if _, err := bw.WriteString("  ("); err != nil {
 			return err
 		}
-		for i := range cols {
+		for i, fd := range fds {
 			if i > 0 {
 				if _, err := bw.WriteString(", "); err != nil {
 					return err
 				}
 			}
-			var v any
-			if i < len(vals) {
-				v = vals[i]
+			var raw []byte
+			if i < len(rawVals) {
+				raw = rawVals[i]
 			}
-			if err := writePGSQLValue(bw, v, cols[i], hexScratch); err != nil {
+			if err := writePGRawSQLValue(bw, raw, fd.DataTypeOID); err != nil {
 				return err
 			}
 		}
@@ -1105,7 +1255,7 @@ func (c *Conn) exportCSV(ctx context.Context, p *pgxpool.Pool, t exportTableTarg
 		nl = "\r\n"
 	}
 
-	cw := &copyOutWriter{bw: bw, nl: nl, rep: rep}
+	cw := &copyOutWriter{bw: bw, nl: nl, rep: rep, csvMode: true}
 	qualTbl := qualifiedRelation(t.Schema, t.Name)
 	copySQL := fmt.Sprintf("COPY %s TO STDOUT WITH (FORMAT csv, HEADER true)", qualTbl)
 	if _, err := conn.Conn().PgConn().CopyTo(ctx, cw, copySQL); err != nil {
@@ -1224,12 +1374,7 @@ func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, tota
 	if err != nil {
 		return fmt.Errorf("postgres: acquire connection for import: %w", err)
 	}
-	defer func() {
-		if db.SchemaFromContext(ctx) != "" {
-			_, _ = conn.Exec(context.Background(), "RESET search_path")
-		}
-		conn.Release()
-	}()
+	defer resetPooledConn(conn)
 
 	if schemaName := strings.TrimSpace(db.SchemaFromContext(ctx)); schemaName != "" {
 		validSch, err := validateIdentifier(schemaName)
@@ -1355,7 +1500,11 @@ func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, tota
 
 func (c *Conn) ImportCSV(ctx context.Context, database, table string, r io.Reader, totalBytes int64, hasHeader bool, onProgress func(db.ImportProgress)) error {
 	schemaName := resolveSchema(ctx, "")
-	schema, err := c.GetTableSchema(db.WithSchema(ctx, schemaName), database, table)
+	sch, tbl, err := parseTableRef(table, schemaName)
+	if err != nil {
+		return err
+	}
+	schema, err := c.GetTableSchema(db.WithSchema(ctx, sch), database, tbl)
 	if err != nil {
 		return err
 	}

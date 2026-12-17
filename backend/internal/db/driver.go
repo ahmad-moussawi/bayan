@@ -618,7 +618,11 @@ type ForceDropDatabaseManager interface {
 	DropDatabaseWithOptions(ctx context.Context, database string, force, preview bool) (*DDLResult, error)
 }
 
-type schemaCtxKey struct{}
+type (
+	schemaCtxKey   struct{}
+	tableCtxKey    struct{}
+	databaseCtxKey struct{}
+)
 
 // WithSchema attaches a target schema name to ctx for schema-aware drivers.
 func WithSchema(ctx context.Context, schema string) context.Context {
@@ -634,6 +638,40 @@ func SchemaFromContext(ctx context.Context) string {
 		return ""
 	}
 	v, _ := ctx.Value(schemaCtxKey{}).(string)
+	return v
+}
+
+// WithTable attaches a target table name to ctx for table-scoped operations.
+func WithTable(ctx context.Context, table string) context.Context {
+	if table == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, tableCtxKey{}, table)
+}
+
+// TableFromContext retrieves any table name attached to ctx via WithTable.
+func TableFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(tableCtxKey{}).(string)
+	return v
+}
+
+// WithDatabase attaches a target database name to ctx for database-scoped operations.
+func WithDatabase(ctx context.Context, database string) context.Context {
+	if database == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, databaseCtxKey{}, database)
+}
+
+// DatabaseFromContext retrieves any database name attached to ctx via WithDatabase.
+func DatabaseFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(databaseCtxKey{}).(string)
 	return v
 }
 
