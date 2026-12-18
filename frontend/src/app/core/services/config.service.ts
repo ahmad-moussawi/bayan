@@ -25,7 +25,7 @@ export class ConfigService {
       },
       error: (err: unknown) => {
         const message =
-          err instanceof Error ? err.message : 'Unable to reach WooDB backend API';
+          err instanceof Error ? err.message : 'Unable to reach Bayan backend API';
         this.error.set(message);
         this.loading.set(false);
       },

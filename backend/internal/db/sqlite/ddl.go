@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 var (
@@ -882,7 +882,7 @@ func (c *Conn) buildTwelveStepRebuildPlan(ctx context.Context, dbName string, sc
 		_ = droppedColName
 	}
 
-	tmpName := "__woodb_rebuild_" + tblName
+	tmpName := "__bayan_rebuild_" + tblName
 	colSpecs := make([]db.ColumnSpec, len(cols))
 	var dstCols, srcCols []string
 	for i, c := range cols {

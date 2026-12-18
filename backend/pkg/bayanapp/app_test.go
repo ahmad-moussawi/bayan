@@ -1,4 +1,4 @@
-package woodbapp
+package bayanapp
 
 import (
 	"bytes"
@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"woodb/internal/api"
-	"woodb/internal/config"
-	"woodb/internal/db"
-	"woodb/internal/secrets"
-	"woodb/internal/session"
+	"bayan/internal/api"
+	"bayan/internal/config"
+	"bayan/internal/db"
+	"bayan/internal/secrets"
+	"bayan/internal/session"
 )
 
 type noopDriver struct {
@@ -221,7 +221,7 @@ func TestDesktopSessionBridgeAndNativeTransfer(t *testing.T) {
 		bytes.NewBufferString(`{"database":"app","format":"sql"}`))
 	expReq.Host = "wails.localhost"
 	expReq.Header.Set("Origin", "wails://wails.localhost")
-	expReq.Header.Set("X-WooDB-CSRF", loginPayload.CSRFToken)
+	expReq.Header.Set("X-Bayan-CSRF", loginPayload.CSRFToken)
 	expRec := httptest.NewRecorder()
 	handler.ServeHTTP(expRec, expReq)
 	if expRec.Code != http.StatusOK || !strings.Contains(expRec.Body.String(), saveTarget) {
@@ -238,7 +238,7 @@ func TestDesktopSessionBridgeAndNativeTransfer(t *testing.T) {
 	streamExpReq.Host = "wails.localhost"
 	streamExpReq.Header.Set("Origin", "wails://wails.localhost")
 	streamExpReq.Header.Set("Accept", "text/event-stream")
-	streamExpReq.Header.Set("X-WooDB-CSRF", loginPayload.CSRFToken)
+	streamExpReq.Header.Set("X-Bayan-CSRF", loginPayload.CSRFToken)
 	streamExpRec := httptest.NewRecorder()
 	handler.ServeHTTP(streamExpRec, streamExpReq)
 	if streamExpRec.Code != http.StatusOK || !strings.Contains(streamExpRec.Body.String(), "event: complete") || !strings.Contains(streamExpRec.Body.String(), saveTarget) {
@@ -249,7 +249,7 @@ func TestDesktopSessionBridgeAndNativeTransfer(t *testing.T) {
 	pickReq := httptest.NewRequest(http.MethodPost, "/api/v1/desktop/pick-import-file", bytes.NewBufferString(`{}`))
 	pickReq.Host = "wails.localhost"
 	pickReq.Header.Set("Origin", "wails://wails.localhost")
-	pickReq.Header.Set("X-WooDB-CSRF", loginPayload.CSRFToken)
+	pickReq.Header.Set("X-Bayan-CSRF", loginPayload.CSRFToken)
 	pickRec := httptest.NewRecorder()
 	handler.ServeHTTP(pickRec, pickReq)
 	if pickRec.Code != http.StatusOK || !strings.Contains(pickRec.Body.String(), `"fileToken":"file-`) {
@@ -260,7 +260,7 @@ func TestDesktopSessionBridgeAndNativeTransfer(t *testing.T) {
 	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", bytes.NewBufferString(`{}`))
 	logoutReq.Host = "wails.localhost"
 	logoutReq.Header.Set("Origin", "wails://wails.localhost")
-	logoutReq.Header.Set("X-WooDB-CSRF", loginPayload.CSRFToken)
+	logoutReq.Header.Set("X-Bayan-CSRF", loginPayload.CSRFToken)
 	logoutRec := httptest.NewRecorder()
 	handler.ServeHTTP(logoutRec, logoutReq)
 	if logoutRec.Code != http.StatusOK {
@@ -270,7 +270,7 @@ func TestDesktopSessionBridgeAndNativeTransfer(t *testing.T) {
 	unauthReq := httptest.NewRequest(http.MethodPost, "/api/v1/desktop/export",
 		bytes.NewBufferString(`{"database":"app","format":"sql"}`))
 	unauthReq.Host = "wails.localhost"
-	unauthReq.Header.Set("X-WooDB-CSRF", loginPayload.CSRFToken)
+	unauthReq.Header.Set("X-Bayan-CSRF", loginPayload.CSRFToken)
 	unauthRec := httptest.NewRecorder()
 	handler.ServeHTTP(unauthRec, unauthReq)
 	if unauthRec.Code != http.StatusUnauthorized {

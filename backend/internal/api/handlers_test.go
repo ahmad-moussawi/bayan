@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"woodb/internal/config"
-	"woodb/internal/db"
-	"woodb/internal/secrets"
-	"woodb/internal/session"
+	"bayan/internal/config"
+	"bayan/internal/db"
+	"bayan/internal/secrets"
+	"bayan/internal/session"
 )
 
 type fakeDriver struct {
@@ -52,7 +52,7 @@ func (f *fakeConn) Capabilities() db.Capabilities {
 	return db.Capabilities{Engine: "mysql", Hierarchy: "db-table", SupportsExplain: true}
 }
 func (f *fakeConn) ListDatabases(context.Context) ([]db.DatabaseInfo, error) {
-	return []db.DatabaseInfo{{Name: "woodb_dev", Charset: "utf8mb4"}}, nil
+	return []db.DatabaseInfo{{Name: "bayan_dev", Charset: "utf8mb4"}}, nil
 }
 func (f *fakeConn) ListCharsets(context.Context) ([]db.CharsetInfo, error) {
 	return []db.CharsetInfo{{Charset: "utf8mb4", DefaultCollation: "utf8mb4_0900_ai_ci", Collations: []string{"utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci"}}}, nil
@@ -254,7 +254,7 @@ func (f *fakeConn) ExplainQuery(_ context.Context, _, sqlText string) (*db.Expla
 func (f *fakeConn) GlobalSearch(_ context.Context, query string, databases []string, _ int) ([]db.SearchResult, error) {
 	f.lastSearchDBs = append([]string(nil), databases...)
 	return []db.SearchResult{
-		{Kind: "table", Database: "woodb_dev", Table: "users", Name: "users", Detail: "InnoDB"},
+		{Kind: "table", Database: "bayan_dev", Table: "users", Name: "users", Detail: "InnoDB"},
 	}, nil
 }
 func (f *fakeConn) ListUsers(context.Context) ([]db.UserAccount, error) {
@@ -367,7 +367,7 @@ func TestPhase1EndToEndHandlers(t *testing.T) {
 
 	// 4. Schema & rows endpoints
 	{
-		objReq := httptest.NewRequest(http.MethodGet, "/api/v1/databases/woodb_dev/objects", nil)
+		objReq := httptest.NewRequest(http.MethodGet, "/api/v1/databases/bayan_dev/objects", nil)
 		objReq.AddCookie(sessionCookie)
 		objRec := httptest.NewRecorder()
 		h.ServeHTTP(objRec, objReq)
@@ -387,7 +387,7 @@ func TestPhase1EndToEndHandlers(t *testing.T) {
 			t.Fatalf("unexpected object size metadata: %+v", objResp.Objects)
 		}
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/databases/woodb_dev/tables/users/rows?page=1&pageSize=25&rawWhere=id+%3E+5+or+id+%3C+100", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/databases/bayan_dev/tables/users/rows?page=1&pageSize=25&rawWhere=id+%3E+5+or+id+%3C+100", nil)
 		req.AddCookie(sessionCookie)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -401,7 +401,7 @@ func TestPhase1EndToEndHandlers(t *testing.T) {
 
 	// 5. Mutating request without CSRF is rejected (403)
 	{
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/databases/woodb_dev/tables/users/rows", bytes.NewBufferString(`{"values":{"email":"x@y.com"}}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/databases/bayan_dev/tables/users/rows", bytes.NewBufferString(`{"values":{"email":"x@y.com"}}`))
 		req.AddCookie(sessionCookie)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -412,7 +412,7 @@ func TestPhase1EndToEndHandlers(t *testing.T) {
 
 	// 6. Mutating request with CSRF succeeds
 	{
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/databases/woodb_dev/tables/users/rows", bytes.NewBufferString(`{"values":{"email":"x@y.com"}}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/databases/bayan_dev/tables/users/rows", bytes.NewBufferString(`{"values":{"email":"x@y.com"}}`))
 		req.AddCookie(sessionCookie)
 		req.Header.Set(csrfHeaderName, csrf)
 		rec := httptest.NewRecorder()
@@ -424,7 +424,7 @@ func TestPhase1EndToEndHandlers(t *testing.T) {
 
 	// 7. Query execution + cancellation
 	{
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/query/execute", bytes.NewBufferString(`{"queryId":"q-test","database":"woodb_dev","sql":"SELECT 1"}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/query/execute", bytes.NewBufferString(`{"queryId":"q-test","database":"bayan_dev","sql":"SELECT 1"}`))
 		req.AddCookie(sessionCookie)
 		req.Header.Set(csrfHeaderName, csrf)
 		rec := httptest.NewRecorder()
@@ -480,7 +480,7 @@ func TestReadOnlySessionBlocksMutations(t *testing.T) {
 	_ = json.Unmarshal(loginRec.Body.Bytes(), &resp)
 	cookie := loginRec.Result().Cookies()[0]
 
-	insReq := httptest.NewRequest(http.MethodPost, "/api/v1/databases/woodb_dev/tables/users/rows", bytes.NewBufferString(`{"values":{"email":"a@b.com"}}`))
+	insReq := httptest.NewRequest(http.MethodPost, "/api/v1/databases/bayan_dev/tables/users/rows", bytes.NewBufferString(`{"values":{"email":"a@b.com"}}`))
 	insReq.Host = "127.0.0.1:8080"
 	insReq.AddCookie(cookie)
 	insReq.Header.Set(csrfHeaderName, resp.CSRFToken)
@@ -604,7 +604,7 @@ func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
 
 	// 1. Export SQL & gzip
 	{
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/transfer/export?database=woodb_dev&format=sql&gzip=true", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/transfer/export?database=bayan_dev&format=sql&gzip=true", nil)
 		req.Host = "127.0.0.1:8080"
 		req.AddCookie(cookie)
 		rec := httptest.NewRecorder()
@@ -621,7 +621,7 @@ func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
 		}
 		raw, _ := io.ReadAll(gr)
 		_ = gr.Close()
-		if !strings.Contains(string(raw), "SQL export for woodb_dev") {
+		if !strings.Contains(string(raw), "SQL export for bayan_dev") {
 			t.Errorf("unexpected decompressed export: %q", string(raw))
 		}
 	}
@@ -630,7 +630,7 @@ func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
 	{
 		var body bytes.Buffer
 		mw := multipart.NewWriter(&body)
-		_ = mw.WriteField("database", "woodb_dev")
+		_ = mw.WriteField("database", "bayan_dev")
 		_ = mw.WriteField("format", "sql")
 		fw, _ := mw.CreateFormFile("file", "dump.sql")
 		_, _ = fw.Write([]byte("SELECT 1; SELECT 2;"))
@@ -656,7 +656,7 @@ func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
 
 	// 3. EXPLAIN query
 	{
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/query/explain", bytes.NewBufferString(`{"database":"woodb_dev","sql":"SELECT * FROM users"}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/query/explain", bytes.NewBufferString(`{"database":"bayan_dev","sql":"SELECT * FROM users"}`))
 		req.Host = "127.0.0.1:8080"
 		req.Header.Set(csrfHeaderName, authResp.CSRFToken)
 		req.AddCookie(cookie)
@@ -672,7 +672,7 @@ func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
 
 	// 4. Global search
 	{
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=users&db=woodb_dev&db=analytics", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=users&db=bayan_dev&db=analytics", nil)
 		req.Host = "127.0.0.1:8080"
 		req.AddCookie(cookie)
 		rec := httptest.NewRecorder()
@@ -686,8 +686,8 @@ func TestPhase3TransferExplainSearchHandlers(t *testing.T) {
 		if strings.Contains(rec.Body.String(), `"column"`) {
 			t.Errorf("did not expect column search results: %s", rec.Body.String())
 		}
-		if len(fc.lastSearchDBs) != 2 || fc.lastSearchDBs[0] != "woodb_dev" || fc.lastSearchDBs[1] != "analytics" {
-			t.Errorf("expected search db filters [woodb_dev analytics], got %#v", fc.lastSearchDBs)
+		if len(fc.lastSearchDBs) != 2 || fc.lastSearchDBs[0] != "bayan_dev" || fc.lastSearchDBs[1] != "analytics" {
+			t.Errorf("expected search db filters [bayan_dev analytics], got %#v", fc.lastSearchDBs)
 		}
 	}
 }
@@ -1053,7 +1053,7 @@ func TestSingleSessionSwitchAndSecurityGuards(t *testing.T) {
 		t.Fatalf("previous session A cookie status = %d, want 401", oldRec.Code)
 	}
 
-	// 3. X-WooDB-Session-ID mismatch rejects stale requests with 409 Conflict, matching succeeds.
+	// 3. X-Bayan-Session-ID mismatch rejects stale requests with 409 Conflict, matching succeeds.
 	mismatchReq := httptest.NewRequest(http.MethodGet, "/api/v1/databases", nil)
 	mismatchReq.Host = "127.0.0.1:8080"
 	mismatchReq.AddCookie(sessCookieB)
@@ -1144,7 +1144,7 @@ func TestImportPauseAndResumeEndpoints(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, body)
 		req.Host = "127.0.0.1:8080"
 		req.AddCookie(sessCookie)
-		req.Header.Set("X-WooDB-CSRF", authResp.CSRFToken)
+		req.Header.Set("X-Bayan-CSRF", authResp.CSRFToken)
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
 		}
@@ -1161,7 +1161,7 @@ func TestImportPauseAndResumeEndpoints(t *testing.T) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	_ = mw.WriteField("importId", "imp-test-1")
-	_ = mw.WriteField("database", "woodb_dev")
+	_ = mw.WriteField("database", "bayan_dev")
 	_ = mw.WriteField("format", "sql")
 	fw, _ := mw.CreateFormFile("file", "dump.sql")
 	_, _ = fw.Write([]byte("SELECT 1;"))
@@ -1233,11 +1233,11 @@ func TestBatchTableOperationsAndAdvancedExportParams(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	batchReq := httptest.NewRequest(http.MethodPost, "/api/v1/databases/woodb_dev/tables/batch-operations",
+	batchReq := httptest.NewRequest(http.MethodPost, "/api/v1/databases/bayan_dev/tables/batch-operations",
 		bytes.NewBufferString(`{"tables":["orders","users"],"action":"truncate","ignoreForeignKeys":true,"preview":false}`))
 	batchReq.Host = "127.0.0.1:8080"
 	batchReq.AddCookie(sessCookie)
-	batchReq.Header.Set("X-WooDB-CSRF", authResp.CSRFToken)
+	batchReq.Header.Set("X-Bayan-CSRF", authResp.CSRFToken)
 	batchReq.Header.Set("Content-Type", "application/json")
 	batchRec := httptest.NewRecorder()
 	h.ServeHTTP(batchRec, batchReq)
@@ -1249,7 +1249,7 @@ func TestBatchTableOperationsAndAdvancedExportParams(t *testing.T) {
 	}
 
 	expReq := httptest.NewRequest(http.MethodGet,
-		"/api/v1/transfer/export?database=woodb_dev&format=sql&dropTable=false&createIfNotExists=true&createDatabase=true&disableForeignKeys=false&lockTables=true&insertMode=insert_ignore&completeInserts=false&singleTransaction=true&includeAutoInc=false",
+		"/api/v1/transfer/export?database=bayan_dev&format=sql&dropTable=false&createIfNotExists=true&createDatabase=true&disableForeignKeys=false&lockTables=true&insertMode=insert_ignore&completeInserts=false&singleTransaction=true&includeAutoInc=false",
 		nil)
 	expReq.Host = "127.0.0.1:8080"
 	expReq.AddCookie(sessCookie)
@@ -1270,7 +1270,7 @@ func TestBatchTableOperationsAndAdvancedExportParams(t *testing.T) {
 	}
 
 	// Browser export with exportId populates retained progress SSE stream and supports cancel endpoint.
-	expProgReq := httptest.NewRequest(http.MethodGet, "/api/v1/transfer/export?database=woodb_dev&format=sql&exportId=exp-test-1", nil)
+	expProgReq := httptest.NewRequest(http.MethodGet, "/api/v1/transfer/export?database=bayan_dev&format=sql&exportId=exp-test-1", nil)
 	expProgReq.Host = "127.0.0.1:8080"
 	expProgReq.AddCookie(sessCookie)
 	expProgRec := httptest.NewRecorder()
@@ -1295,7 +1295,7 @@ func TestBatchTableOperationsAndAdvancedExportParams(t *testing.T) {
 	cancelExpReq := httptest.NewRequest(http.MethodPost, "/api/v1/transfer/export/exp-test-1/cancel", nil)
 	cancelExpReq.Host = "127.0.0.1:8080"
 	cancelExpReq.AddCookie(sessCookie)
-	cancelExpReq.Header.Set("X-WooDB-CSRF", authResp.CSRFToken)
+	cancelExpReq.Header.Set("X-Bayan-CSRF", authResp.CSRFToken)
 	cancelExpRec := httptest.NewRecorder()
 	h.ServeHTTP(cancelExpRec, cancelExpReq)
 	if cancelExpRec.Code != http.StatusOK || !strings.Contains(cancelExpRec.Body.String(), `"cancelled":true`) {

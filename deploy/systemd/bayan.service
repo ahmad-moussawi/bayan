@@ -1,13 +1,13 @@
 [Unit]
-Description=WooDB Web Database Administration Server
+Description=Bayan Web Database Administration Server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=woodb
-Group=woodb
-ExecStart=/usr/local/bin/woodb --mode=server --config=/etc/woodb/woodb.yaml
+User=bayan
+Group=bayan
+ExecStart=/usr/local/bin/bayan --mode=server --config=/etc/bayan/bayan.yaml
 Restart=on-failure
 RestartSec=5s
 
@@ -16,7 +16,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadOnlyPaths=/etc/woodb
+ReadOnlyPaths=/etc/bayan
 CapabilityBoundingSet=
 AmbientCapabilities=
 LockPersonality=true

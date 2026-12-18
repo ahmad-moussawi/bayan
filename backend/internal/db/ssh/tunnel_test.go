@@ -344,7 +344,7 @@ func TestSSHTunnelEndToEndAndDeadlineSafety(t *testing.T) {
 		t.Fatalf("SetWriteDeadline failed: %v", err)
 	}
 
-	const msg = "woodb-tunnel-ping"
+	const msg = "bayan-tunnel-ping"
 	if _, err := io.WriteString(fwdConn, msg); err != nil {
 		t.Fatalf("write through tunnel failed: %v", err)
 	}

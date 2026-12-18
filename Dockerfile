@@ -13,16 +13,16 @@ COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
 RUN rm -rf internal/web/dist/* && mkdir -p internal/web/dist
-COPY --from=frontend-builder /src/frontend/dist/woodb/browser/ ./internal/web/dist/
+COPY --from=frontend-builder /src/frontend/dist/bayan/browser/ ./internal/web/dist/
 ARG VERSION=0.1.0-dev
 ARG COMMIT=none
 ARG BUILD_DATE=unknown
 RUN CGO_ENABLED=0 go build -trimpath \
-    -ldflags="-s -w -X woodb/internal/version.Version=${VERSION} -X woodb/internal/version.Commit=${COMMIT} -X woodb/internal/version.BuildDate=${BUILD_DATE}" \
-    -o /out/woodb ./cmd/woodb
+    -ldflags="-s -w -X bayan/internal/version.Version=${VERSION} -X bayan/internal/version.Commit=${COMMIT} -X bayan/internal/version.BuildDate=${BUILD_DATE}" \
+    -o /out/bayan ./cmd/bayan
 
 # Stage 3: Minimal distroless runtime image
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=backend-builder /out/woodb /woodb
+COPY --from=backend-builder /out/bayan /bayan
 EXPOSE 8080
-ENTRYPOINT ["/woodb", "--mode=server", "--addr=0.0.0.0:8080"]
+ENTRYPOINT ["/bayan", "--mode=server", "--addr=0.0.0.0:8080"]

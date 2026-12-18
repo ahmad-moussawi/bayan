@@ -21,7 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 const (
@@ -729,7 +729,7 @@ func (c *Conn) exportSQL(ctx context.Context, dbName string, tables []string, re
 		defer func() { rep.buffered = nil }()
 	}
 
-	if err := writeBWLine(bw, fmt.Sprintf("-- WooDB SQL Export (%s)", time.Now().UTC().Format(time.RFC3339)), nl); err != nil {
+	if err := writeBWLine(bw, fmt.Sprintf("-- Bayan SQL Export (%s)", time.Now().UTC().Format(time.RFC3339)), nl); err != nil {
 		return err
 	}
 	if err := writeBWLine(bw, fmt.Sprintf("-- Database: %s%s", QuoteIdentifier(dbName), nl), nl); err != nil {

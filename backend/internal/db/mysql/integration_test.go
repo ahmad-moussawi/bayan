@@ -13,33 +13,33 @@ import (
 	"testing"
 	"time"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func integrationConfig(t *testing.T) db.ConnectionConfig {
 	t.Helper()
 
-	host := strings.TrimSpace(os.Getenv("WOODB_INTEGRATION_HOST"))
+	host := strings.TrimSpace(os.Getenv("BAYAN_INTEGRATION_HOST"))
 	if host == "" {
 		host = "127.0.0.1"
 	}
 	port := 3306
-	if rawPort := strings.TrimSpace(os.Getenv("WOODB_INTEGRATION_PORT")); rawPort != "" {
+	if rawPort := strings.TrimSpace(os.Getenv("BAYAN_INTEGRATION_PORT")); rawPort != "" {
 		parsed, err := strconv.Atoi(rawPort)
 		if err != nil {
-			t.Fatalf("invalid WOODB_INTEGRATION_PORT %q: %v", rawPort, err)
+			t.Fatalf("invalid BAYAN_INTEGRATION_PORT %q: %v", rawPort, err)
 		}
 		port = parsed
 	}
-	user := strings.TrimSpace(os.Getenv("WOODB_INTEGRATION_USER"))
+	user := strings.TrimSpace(os.Getenv("BAYAN_INTEGRATION_USER"))
 	if user == "" {
 		user = "root"
 	}
-	pass, hasPass := os.LookupEnv("WOODB_INTEGRATION_PASS")
+	pass, hasPass := os.LookupEnv("BAYAN_INTEGRATION_PASS")
 	if !hasPass {
-		pass = "woodb"
+		pass = "bayan"
 	}
-	engine := strings.ToLower(strings.TrimSpace(os.Getenv("WOODB_INTEGRATION_ENGINE")))
+	engine := strings.ToLower(strings.TrimSpace(os.Getenv("BAYAN_INTEGRATION_ENGINE")))
 	if engine == "" {
 		engine = db.EngineMySQL
 	}
@@ -84,7 +84,7 @@ func TestLiveMySQLAndMariaDBWorkflow(t *testing.T) {
 		t.Fatalf("unexpected capabilities: %+v", caps)
 	}
 
-	testDB := fmt.Sprintf("woodb_it_%d", time.Now().UnixNano())
+	testDB := fmt.Sprintf("bayan_it_%d", time.Now().UnixNano())
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanupCancel()

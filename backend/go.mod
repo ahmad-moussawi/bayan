@@ -1,4 +1,4 @@
-module woodb
+module bayan
 
 go 1.26.0
 

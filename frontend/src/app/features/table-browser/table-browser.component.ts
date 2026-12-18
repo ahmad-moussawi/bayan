@@ -82,7 +82,7 @@ interface InsertFieldState {
   value: string;
 }
 
-const NULL_SENTINEL = '__WOODB_NULL__';
+const NULL_SENTINEL = '__BAYAN_NULL__';
 
 const MULTILINE_POSITIONS: ConnectedPosition[] = [
   { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 4 },
@@ -989,12 +989,12 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                 name="colFormType"
                 type="text"
                 required
-                [attr.list]="isSqlite() ? 'woodb-sqlite-col-types' : null"
+                [attr.list]="isSqlite() ? 'bayan-sqlite-col-types' : null"
                 [placeholder]="isSqlite() ? 'TEXT' : 'VARCHAR(255)'"
                 class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
               />
               @if (isSqlite()) {
-                <datalist id="woodb-sqlite-col-types">
+                <datalist id="bayan-sqlite-col-types">
                   <option value="INTEGER"></option>
                   <option value="TEXT"></option>
                   <option value="REAL"></option>

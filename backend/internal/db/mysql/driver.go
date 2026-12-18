@@ -15,8 +15,8 @@ import (
 
 	mysqldrv "github.com/go-sql-driver/mysql"
 
-	"woodb/internal/db"
-	sshtunnel "woodb/internal/db/ssh"
+	"bayan/internal/db"
+	sshtunnel "bayan/internal/db/ssh"
 )
 
 const defaultPort = 3306

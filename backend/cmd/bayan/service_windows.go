@@ -8,12 +8,12 @@ import (
 
 	"golang.org/x/sys/windows/svc"
 
-	"woodb/internal/config"
+	"bayan/internal/config"
 )
 
-const windowsServiceName = "WooDB"
+const windowsServiceName = "Bayan"
 
-type woodbService struct {
+type bayanService struct {
 	cfg    *config.Config
 	logger *slog.Logger
 }
@@ -26,10 +26,10 @@ func maybeRunAsService(cfg *config.Config, logger *slog.Logger) (bool, error) {
 	if !isService {
 		return false, nil
 	}
-	return true, svc.Run(windowsServiceName, &woodbService{cfg: cfg, logger: logger})
+	return true, svc.Run(windowsServiceName, &bayanService{cfg: cfg, logger: logger})
 }
 
-func (s *woodbService) Execute(_ []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
+func (s *bayanService) Execute(_ []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
 	const acceptedCmds = svc.AcceptStop | svc.AcceptShutdown
 	changes <- svc.Status{State: svc.StartPending}
 

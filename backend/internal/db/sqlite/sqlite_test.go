@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func openTestSQLite(t *testing.T, dbPath string, createIfMissing, readOnly bool) *Conn {

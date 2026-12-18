@@ -10,10 +10,10 @@ import (
 func TestLoadDefaults(t *testing.T) {
 	tmp := t.TempDir()
 	t.Chdir(tmp)
-	t.Setenv("WOODB_CONFIG", "")
-	t.Setenv("WOODB_MODE", "")
-	t.Setenv("WOODB_ADDR", "")
-	t.Setenv("WOODB_READ_ONLY", "")
+	t.Setenv("BAYAN_CONFIG", "")
+	t.Setenv("BAYAN_MODE", "")
+	t.Setenv("BAYAN_ADDR", "")
+	t.Setenv("BAYAN_READ_ONLY", "")
 
 	cfg, err := Load("", Overrides{})
 	if err != nil {
@@ -32,7 +32,7 @@ func TestLoadDefaults(t *testing.T) {
 
 func TestLoadYAMLAndPrecedence(t *testing.T) {
 	tmp := t.TempDir()
-	cfgFile := filepath.Join(tmp, "woodb.yaml")
+	cfgFile := filepath.Join(tmp, "bayan.yaml")
 	content := `
 mode: server
 addr: 0.0.0.0:9090
@@ -50,8 +50,8 @@ servers:
 		t.Fatal(err)
 	}
 
-	t.Setenv("WOODB_ADDR", "127.0.0.1:9191")
-	t.Setenv("WOODB_READ_ONLY", "true")
+	t.Setenv("BAYAN_ADDR", "127.0.0.1:9191")
+	t.Setenv("BAYAN_READ_ONLY", "true")
 
 	flagAddr := "127.0.0.1:9292"
 	cfg, err := Load(cfgFile, Overrides{Addr: &flagAddr})
@@ -93,13 +93,13 @@ func TestLoadValidationErrors(t *testing.T) {
 
 func TestDefaultConfigDir(t *testing.T) {
 	dir := DefaultConfigDir()
-	if !strings.HasSuffix(dir, "woodb") {
-		t.Errorf("DefaultConfigDir() = %q, expected suffix 'woodb'", dir)
+	if !strings.HasSuffix(dir, "bayan") {
+		t.Errorf("DefaultConfigDir() = %q, expected suffix 'bayan'", dir)
 	}
 
 	localCfg := DefaultConfig()
 	localCfg.Mode = ModeLocal
-	if got := localCfg.EffectiveConnectionsFile(); !strings.HasSuffix(got, filepath.Join("woodb", "connections.yaml")) {
+	if got := localCfg.EffectiveConnectionsFile(); !strings.HasSuffix(got, filepath.Join("bayan", "connections.yaml")) {
 		t.Errorf("local EffectiveConnectionsFile() = %q", got)
 	}
 
@@ -109,8 +109,8 @@ func TestDefaultConfigDir(t *testing.T) {
 		t.Errorf("server EffectiveConnectionsFile() = %q, want empty", got)
 	}
 
-	serverCfg.ConnectionsFile = "/tmp/woodb-custom.yaml"
-	if got := serverCfg.EffectiveConnectionsFile(); got != "/tmp/woodb-custom.yaml" {
+	serverCfg.ConnectionsFile = "/tmp/bayan-custom.yaml"
+	if got := serverCfg.EffectiveConnectionsFile(); got != "/tmp/bayan-custom.yaml" {
 		t.Errorf("explicit EffectiveConnectionsFile() = %q", got)
 	}
 }
@@ -124,8 +124,8 @@ func TestNativeHTTPSConfig(t *testing.T) {
 		t.Fatal("expected error when only tls_cert is provided")
 	}
 
-	t.Setenv("WOODB_TLS_CERT", "/env/cert.pem")
-	t.Setenv("WOODB_TLS_KEY", "/env/key.pem")
+	t.Setenv("BAYAN_TLS_CERT", "/env/cert.pem")
+	t.Setenv("BAYAN_TLS_KEY", "/env/key.pem")
 	flagCert := "/flag/cert.pem"
 	cfg, err := Load("", Overrides{TLSCert: &flagCert})
 	if err != nil {

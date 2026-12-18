@@ -3,7 +3,7 @@ package mysql
 import (
 	"testing"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func TestBuildUserAndPrivilegeSQL(t *testing.T) {
@@ -41,14 +41,14 @@ func TestBuildUserAndPrivilegeSQL(t *testing.T) {
 		User:            "app_user",
 		Host:            "%",
 		Privileges:      []string{"SELECT", "INSERT", "UPDATE"},
-		Database:        "woodb_dev",
+		Database:        "bayan_dev",
 		Table:           "*",
 		WithGrantOption: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if grantGot != "GRANT SELECT, INSERT, UPDATE ON `woodb_dev`.* TO 'app_user'@'%' WITH GRANT OPTION" {
+	if grantGot != "GRANT SELECT, INSERT, UPDATE ON `bayan_dev`.* TO 'app_user'@'%' WITH GRANT OPTION" {
 		t.Errorf("grantGot = %q", grantGot)
 	}
 
@@ -57,13 +57,13 @@ func TestBuildUserAndPrivilegeSQL(t *testing.T) {
 		User:       "app_user",
 		Host:       "%",
 		Privileges: []string{"DELETE"},
-		Database:   "woodb_dev",
+		Database:   "bayan_dev",
 		Table:      "orders",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if revokeGot != "REVOKE DELETE ON `woodb_dev`.`orders` FROM 'app_user'@'%'" {
+	if revokeGot != "REVOKE DELETE ON `bayan_dev`.`orders` FROM 'app_user'@'%'" {
 		t.Errorf("revokeGot = %q", revokeGot)
 	}
 

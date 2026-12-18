@@ -1,13 +1,13 @@
-# WooDB Native Windows Service Helper (run as Administrator)
-# woodb.exe natively integrates with the Windows Service Control Manager (SCM).
+# Bayan Native Windows Service Helper (run as Administrator)
+# bayan.exe natively integrates with the Windows Service Control Manager (SCM).
 param(
     [ValidateSet("Install", "Uninstall")]
     [string]$Action = "Install",
-    [string]$BinaryPath = "C:\Program Files\WooDB\woodb.exe",
-    [string]$ConfigPath = "C:\ProgramData\WooDB\woodb.yaml",
+    [string]$BinaryPath = "C:\Program Files\Bayan\bayan.exe",
+    [string]$ConfigPath = "C:\ProgramData\Bayan\bayan.yaml",
     [string]$TlsCert = "",
     [string]$TlsKey = "",
-    [string]$ServiceName = "WooDB"
+    [string]$ServiceName = "Bayan"
 )
 
 if ($Action -eq "Install") {
@@ -18,7 +18,7 @@ if ($Action -eq "Install") {
     if ($TlsCert -and $TlsKey) {
         $binArgs += " --tls-cert=`"$TlsCert`" --tls-key=`"$TlsKey`""
     }
-    sc.exe create $ServiceName binPath= $binArgs start= auto DisplayName= "WooDB Database Admin"
+    sc.exe create $ServiceName binPath= $binArgs start= auto DisplayName= "Bayan Database Admin"
     sc.exe start $ServiceName
 } else {
     sc.exe stop $ServiceName

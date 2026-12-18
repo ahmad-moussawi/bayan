@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 const (

@@ -17,7 +17,7 @@ import (
 	"time"
 
 	mysqldrv "github.com/go-sql-driver/mysql"
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func TestFormatSQLLiteral(t *testing.T) {
@@ -155,7 +155,7 @@ func TestBuildExportDSN(t *testing.T) {
 		Port:     3306,
 		Username: "root",
 		Password: "secret",
-		Database: "woodb_dev",
+		Database: "bayan_dev",
 	}
 
 	stdDSN, err := BuildDSN(cfg)

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 type pragmaSpec struct {

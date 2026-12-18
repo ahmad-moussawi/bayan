@@ -353,7 +353,7 @@ const PRIVILEGE_LIST = [
                       <input
                         [(ngModel)]="privDb"
                         name="privDb"
-                        list="woodb-priv-dbs"
+                        list="bayan-priv-dbs"
                         [placeholder]="isPostgres() ? 'postgres' : '*'"
                         class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 font-mono"
                       />
@@ -378,7 +378,7 @@ const PRIVILEGE_LIST = [
                       />
                     </label>
                   </div>
-                  <datalist id="woodb-priv-dbs">
+                  <datalist id="bayan-priv-dbs">
                     @if (!isPostgres()) {
                       <option value="*"></option>
                     }

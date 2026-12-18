@@ -14,7 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"woodb/internal/secrets"
+	"bayan/internal/secrets"
 )
 
 // ErrNotFound is returned when a saved connection ID does not exist.
@@ -360,7 +360,7 @@ func (s *Store) writeLocked(list []SavedConnection) error {
 		return fmt.Errorf("marshal connections: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".woodb-conns-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".bayan-conns-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp connections file: %w", err)
 	}

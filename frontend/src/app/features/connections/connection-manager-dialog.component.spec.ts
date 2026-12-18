@@ -373,7 +373,7 @@ describe('ConnectionManagerDialogComponent', () => {
           id: 'sqlite-preset',
           name: 'Preset SQLite',
           engine: 'sqlite',
-          database: '/var/lib/woodb/app.sqlite',
+          database: '/var/lib/bayan/app.sqlite',
           readOnly: true,
         },
       ],

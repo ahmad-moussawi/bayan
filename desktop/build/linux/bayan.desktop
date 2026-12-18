@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Bayan
+Comment=Modern MySQL, MariaDB, PostgreSQL & SQLite IDE
+Exec=Bayan
+Icon=bayan
+Terminal=false
+Type=Application
+Categories=Development;Database;
+StartupWMClass=Bayan

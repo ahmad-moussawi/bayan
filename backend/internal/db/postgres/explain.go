@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func validateExplainableStatement(sqlText string) (string, error) {

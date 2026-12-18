@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 var allowedPrivileges = map[string]bool{

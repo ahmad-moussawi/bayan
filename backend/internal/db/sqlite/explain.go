@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func (c *Conn) ExplainQuery(ctx context.Context, _ string, sqlText string) (*db.ExplainResult, error) {

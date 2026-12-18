@@ -84,9 +84,9 @@ interface ConnectionsListResponse {
   connections: SavedConnection[];
 }
 
-const STORAGE_KEY = 'woodb:connections:v1';
-const ACTIVE_CONNECTION_KEY = 'woodb:active-connection-id';
-const MIGRATED_KEY = 'woodb:connections-migrated-v1';
+const STORAGE_KEY = 'bayan:connections:v1';
+const ACTIVE_CONNECTION_KEY = 'bayan:active-connection-id';
+const MIGRATED_KEY = 'bayan:connections-migrated-v1';
 
 function createConnectionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

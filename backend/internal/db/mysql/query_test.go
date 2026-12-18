@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func TestIsReadOnlyStatement(t *testing.T) {

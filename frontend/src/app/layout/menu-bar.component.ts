@@ -362,7 +362,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
               value="help:about"
               class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
-              <span>About WooDB</span>
+              <span>About Bayan</span>
             </button>
           </div>
         </div>
@@ -387,7 +387,7 @@ import { WorkspaceService } from '../core/services/workspace.service';
           </span>
           <div>
             <h1 id="about-title" class="text-sm font-semibold">
-              {{ aboutMode() === 'shortcuts' ? 'Keyboard Shortcuts' : 'About WooDB' }}
+              {{ aboutMode() === 'shortcuts' ? 'Keyboard Shortcuts' : 'About Bayan' }}
             </h1>
             <p class="text-[var(--text-muted)]">
               Cross-platform phpMyAdmin alternative (Go + Angular)

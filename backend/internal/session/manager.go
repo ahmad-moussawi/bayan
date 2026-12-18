@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 const DefaultMaxTotalSessions = 256

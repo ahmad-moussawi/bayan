@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"woodb/internal/config"
-	"woodb/internal/db"
-	sshtunnel "woodb/internal/db/ssh"
-	"woodb/internal/secrets"
-	"woodb/internal/session"
+	"bayan/internal/config"
+	"bayan/internal/db"
+	sshtunnel "bayan/internal/db/ssh"
+	"bayan/internal/secrets"
+	"bayan/internal/session"
 )
 
 type sshLoginRequest struct {

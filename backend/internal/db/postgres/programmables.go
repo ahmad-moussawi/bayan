@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func formatRoutineSignatureName(name, identityArgs string) string {

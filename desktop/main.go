@@ -19,7 +19,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"woodb/pkg/woodbapp"
+	"bayan/pkg/bayanapp"
 )
 
 //go:embed build/appicon.png
@@ -43,7 +43,7 @@ func main() {
 		return runtimeCtx
 	}
 
-	desktopApp, err := woodbapp.NewDesktop(*configPath, woodbapp.DesktopHooks{
+	desktopApp, err := bayanapp.NewDesktop(*configPath, bayanapp.DesktopHooks{
 		SaveFile: func(defaultFilename string) (string, error) {
 			ctx := getCtx()
 			if ctx == nil {
@@ -82,7 +82,7 @@ func main() {
 		},
 	}, logger)
 	if err != nil {
-		logger.Error("failed to initialize WooDB desktop", "error", err)
+		logger.Error("failed to initialize Bayan desktop", "error", err)
 		os.Exit(1)
 	}
 
@@ -95,7 +95,7 @@ func main() {
 	}
 
 	err = wails.Run(&options.App{
-		Title:     "WooDB",
+		Title:     "Bayan",
 		Width:     1320,
 		Height:    840,
 		MinWidth:  960,
@@ -117,7 +117,7 @@ func main() {
 			TitleBar:                     mac.TitleBarDefault(),
 			DisableEscapeExitsFullscreen: true,
 			About: &mac.AboutInfo{
-				Title:   "WooDB",
+				Title:   "Bayan",
 				Message: fmt.Sprintf("Modern MySQL, MariaDB, PostgreSQL & SQLite IDE\nVersion %s", desktopApp.Version()),
 				Icon:    appIcon,
 			},
@@ -127,7 +127,7 @@ func main() {
 		},
 		Linux: &linux.Options{
 			Icon:        appIcon,
-			ProgramName: "WooDB",
+			ProgramName: "Bayan",
 		},
 	})
 	if err != nil {

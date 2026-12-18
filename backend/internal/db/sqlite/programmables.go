@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 var (

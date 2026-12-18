@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 const (

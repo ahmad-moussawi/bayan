@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const placeholderHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>WooDB</title></head><body><p>WooDB frontend not built. Run <code>make build-frontend</code>.</p></body></html>`
+const placeholderHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Bayan</title></head><body><p>Bayan frontend not built. Run <code>make build-frontend</code>.</p></body></html>`
 
 //go:embed all:dist
 var embeddedFS embed.FS

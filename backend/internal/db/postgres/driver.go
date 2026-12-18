@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"woodb/internal/db"
-	sshtunnel "woodb/internal/db/ssh"
+	"bayan/internal/db"
+	sshtunnel "bayan/internal/db/ssh"
 )
 
 const (
@@ -122,11 +122,11 @@ func BuildDSN(cfg db.ConnectionConfig, databaseOverride string) (string, error) 
 		parts = append(parts, "password="+formatDSNValue(cfg.Password))
 	}
 
-	parts = append(parts, "sslmode="+sslMode, "connect_timeout=10", "application_name=WooDB")
+	parts = append(parts, "sslmode="+sslMode, "connect_timeout=10", "application_name=Bayan")
 	return strings.Join(parts, " "), nil
 }
 
-// BuildPoolConfig creates a pgxpool.Config configured for optional SSH tunneling and WooDB TLS modes.
+// BuildPoolConfig creates a pgxpool.Config configured for optional SSH tunneling and Bayan TLS modes.
 func BuildPoolConfig(cfg db.ConnectionConfig, databaseOverride string, tunnel *sshtunnel.Tunnel) (*pgxpool.Config, error) {
 	if tunnel != nil && strings.TrimSpace(cfg.Host) == "" {
 		return nil, errors.New("postgres: host is required when using SSH tunnel")

@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"woodb/internal/db"
-	"woodb/internal/session"
+	"bayan/internal/db"
+	"bayan/internal/session"
 )
 
 type exportByteCounter struct {
@@ -581,7 +581,7 @@ func sanitizeFilename(name string) string {
 		}
 	}
 	if sb.Len() == 0 {
-		return "woodb_export"
+		return "bayan_export"
 	}
 	return sb.String()
 }

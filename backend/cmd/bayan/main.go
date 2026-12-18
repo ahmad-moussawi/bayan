@@ -16,13 +16,13 @@ import (
 	"syscall"
 	"time"
 
-	"woodb/internal/api"
-	"woodb/internal/config"
-	_ "woodb/internal/db/mysql"
-	_ "woodb/internal/db/postgres"
-	_ "woodb/internal/db/sqlite"
-	"woodb/internal/session"
-	"woodb/internal/version"
+	"bayan/internal/api"
+	"bayan/internal/config"
+	_ "bayan/internal/db/mysql"
+	_ "bayan/internal/db/postgres"
+	_ "bayan/internal/db/sqlite"
+	"bayan/internal/session"
+	"bayan/internal/version"
 )
 
 func main() {
@@ -50,7 +50,7 @@ func main() {
 	flag.Parse()
 
 	if versionFlag {
-		fmt.Printf("woodb %s (commit %s, built %s)\n", version.Version, version.Commit, version.BuildDate)
+		fmt.Printf("bayan %s (commit %s, built %s)\n", version.Version, version.Commit, version.BuildDate)
 		return
 	}
 
@@ -129,7 +129,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 
 	serveErrCh := make(chan error, 1)
 	go func() {
-		logger.Info("woodb listening",
+		logger.Info("bayan listening",
 			"addr", ln.Addr().String(),
 			"mode", cfg.Mode,
 			"readOnly", cfg.ReadOnly,

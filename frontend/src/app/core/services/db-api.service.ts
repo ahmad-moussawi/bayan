@@ -535,7 +535,7 @@ export class DbApiService {
   ): Promise<void> {
     const headers: Record<string, string> = {};
     if (sessionId) {
-      headers['X-WooDB-Session-ID'] = sessionId;
+      headers['X-Bayan-Session-ID'] = sessionId;
     }
     const response = await fetch(`/api/v1/transfer/export/${enc(exportId)}/progress`, {
       method: 'GET',
@@ -578,10 +578,10 @@ export class DbApiService {
       Accept: 'text/event-stream',
     };
     if (csrfToken) {
-      headers['X-WooDB-CSRF'] = csrfToken;
+      headers['X-Bayan-CSRF'] = csrfToken;
     }
     if (sessionId) {
-      headers['X-WooDB-Session-ID'] = sessionId;
+      headers['X-Bayan-Session-ID'] = sessionId;
     }
 
     const response = await fetch('/api/v1/desktop/export', {
@@ -642,10 +642,10 @@ export class DbApiService {
       'Content-Type': 'application/json',
     };
     if (csrfToken) {
-      headers['X-WooDB-CSRF'] = csrfToken;
+      headers['X-Bayan-CSRF'] = csrfToken;
     }
     if (sessionId) {
-      headers['X-WooDB-Session-ID'] = sessionId;
+      headers['X-Bayan-Session-ID'] = sessionId;
     }
 
     const response = await fetch('/api/v1/desktop/import', {
@@ -667,10 +667,10 @@ export class DbApiService {
   ): Promise<void> {
     const headers: Record<string, string> = {};
     if (csrfToken) {
-      headers['X-WooDB-CSRF'] = csrfToken;
+      headers['X-Bayan-CSRF'] = csrfToken;
     }
     if (sessionId) {
-      headers['X-WooDB-Session-ID'] = sessionId;
+      headers['X-Bayan-Session-ID'] = sessionId;
     }
 
     const response = await fetch('/api/v1/transfer/import', {

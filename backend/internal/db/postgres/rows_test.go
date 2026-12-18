@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func TestBuildWhereAndRowSQL(t *testing.T) {

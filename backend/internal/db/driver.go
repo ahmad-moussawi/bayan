@@ -8,7 +8,7 @@ import (
 	"sort"
 	"sync"
 
-	sshtunnel "woodb/internal/db/ssh"
+	sshtunnel "bayan/internal/db/ssh"
 )
 
 const (

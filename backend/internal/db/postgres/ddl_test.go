@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func TestBuildDatabaseAndSchemaDDL(t *testing.T) {

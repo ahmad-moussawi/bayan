@@ -23,7 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 const (
@@ -933,7 +933,7 @@ func (c *Conn) exportSQL(
 	rep.buffered = bw.Buffered
 	defer func() { rep.buffered = nil }()
 
-	if err := writeBWLine(bw, fmt.Sprintf("-- WooDB PostgreSQL Export (%s)", time.Now().UTC().Format(time.RFC3339)), nl); err != nil {
+	if err := writeBWLine(bw, fmt.Sprintf("-- Bayan PostgreSQL Export (%s)", time.Now().UTC().Format(time.RFC3339)), nl); err != nil {
 		return err
 	}
 	if err := writeBWLine(bw, fmt.Sprintf("-- Database: %s", QuoteIdentifier(dbName)), nl); err != nil {
@@ -1426,21 +1426,21 @@ func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, tota
 			kw := firstKeyword(stmt)
 			useSavepoint := !stopOnError && inExplicitTx && kw != "COMMIT" && kw != "END" && kw != "ROLLBACK" && kw != "ABORT"
 			if useSavepoint {
-				_, _ = conn.Exec(ctx, "SAVEPOINT woodb_import_sp")
+				_, _ = conn.Exec(ctx, "SAVEPOINT bayan_import_sp")
 			}
 
 			tag, execErr := conn.Exec(ctx, stmt)
 			processed++
 			if execErr != nil {
 				if useSavepoint {
-					_, _ = conn.Exec(ctx, "ROLLBACK TO SAVEPOINT woodb_import_sp")
+					_, _ = conn.Exec(ctx, "ROLLBACK TO SAVEPOINT bayan_import_sp")
 				}
 				if stopOnError {
 					return fmt.Errorf("statement #%d failed: %w", processed, execErr)
 				}
 			} else {
 				if useSavepoint {
-					_, _ = conn.Exec(ctx, "RELEASE SAVEPOINT woodb_import_sp")
+					_, _ = conn.Exec(ctx, "RELEASE SAVEPOINT bayan_import_sp")
 				}
 				switch kw {
 				case "BEGIN", "START":
@@ -1465,20 +1465,20 @@ func (c *Conn) ImportSQL(ctx context.Context, database string, r io.Reader, tota
 			}
 			useSavepoint := !stopOnError && inExplicitTx
 			if useSavepoint {
-				_, _ = conn.Exec(ctx, "SAVEPOINT woodb_import_sp")
+				_, _ = conn.Exec(ctx, "SAVEPOINT bayan_import_sp")
 			}
 			tag, copyErr := conn.Conn().PgConn().CopyFrom(ctx, data, copySQL)
 			processed++
 			if copyErr != nil {
 				if useSavepoint {
-					_, _ = conn.Exec(ctx, "ROLLBACK TO SAVEPOINT woodb_import_sp")
+					_, _ = conn.Exec(ctx, "ROLLBACK TO SAVEPOINT bayan_import_sp")
 				}
 				if stopOnError {
 					return fmt.Errorf("COPY statement #%d failed: %w", processed, copyErr)
 				}
 			} else {
 				if useSavepoint {
-					_, _ = conn.Exec(ctx, "RELEASE SAVEPOINT woodb_import_sp")
+					_, _ = conn.Exec(ctx, "RELEASE SAVEPOINT bayan_import_sp")
 				}
 				if aff := tag.RowsAffected(); aff > 0 {
 					rowsAffected += aff

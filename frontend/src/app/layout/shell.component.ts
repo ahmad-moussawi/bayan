@@ -112,19 +112,34 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
     <div class="flex h-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       <!-- Unified Top Bar -->
       <header
-        aria-label="WooDB top bar"
+        aria-label="Bayan top bar"
         class="relative z-30 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 shadow-[var(--shadow-xs)]"
       >
         <!-- Left: Brand + Inline Menu Bar + Clickable Connection Switcher -->
         <div class="flex min-w-0 items-center gap-1.5">
           <div
-            [title]="'WooDB' + (configService.config()?.version ? ' v' + configService.config()!.version : '')"
+            [title]="'Bayan' + (configService.config()?.version ? ' v' + configService.config()!.version : '')"
             class="flex shrink-0 items-center gap-1.5"
           >
-            <span class="inline-flex h-6 w-6 items-center justify-center rounded bg-[var(--accent)] text-[11px] font-bold text-white dark:text-slate-950">
-              W
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded bg-[var(--accent)] text-white dark:text-slate-950">
+              <svg
+                class="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <ellipse cx="11.5" cy="5.2" rx="5.5" ry="2.2" />
+                <path d="M6 5.2v13.6" />
+                <path d="M17 5.2v3.3c0 1.6-1.2 2.8-2.8 3.2" />
+                <path d="M6 11.2c2.5 1.1 5.8 1.2 8.5.5" />
+                <path d="M14.2 11.7c2.4.5 3.8 2 3.8 3.9 0 2.3-2.5 3.9-6.5 3.9-2.2 0-4.2-.3-5.5-.7" />
+              </svg>
             </span>
-            <span class="hidden text-xs font-semibold tracking-tight 2xl:inline">WooDB</span>
+            <span class="hidden text-xs font-semibold tracking-tight 2xl:inline">Bayan</span>
           </div>
 
           <app-menu-bar

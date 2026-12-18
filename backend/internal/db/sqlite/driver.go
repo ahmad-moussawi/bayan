@@ -14,7 +14,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 const defaultDatabaseName = "main"
@@ -126,7 +126,7 @@ func buildSQLiteDSN(resolvedPath string, readOnly, createIfMissing bool) string 
 		id := memDBCounter.Add(1)
 		q.Set("mode", "memory")
 		q.Set("cache", "shared")
-		return fmt.Sprintf("file:woodb_mem_%d?%s", id, q.Encode())
+		return fmt.Sprintf("file:bayan_mem_%d?%s", id, q.Encode())
 	}
 
 	switch {
@@ -234,7 +234,7 @@ func (c *Conn) Capabilities() db.Capabilities {
 			IfExists:          true,
 			RestartIdentity:   true,
 			SupportsTruncate:  true,
-			TruncateNote:      "SQLite has no TRUNCATE TABLE statement. WooDB emulates it with DELETE FROM (and deletes from sqlite_sequence when Restart Identity is checked).",
+			TruncateNote:      "SQLite has no TRUNCATE TABLE statement. Bayan emulates it with DELETE FROM (and deletes from sqlite_sequence when Restart Identity is checked).",
 		},
 		ExportOptions: db.ExportOptionCapabilities{
 			DropTable:          true,

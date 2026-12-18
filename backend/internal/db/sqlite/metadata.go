@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 var (

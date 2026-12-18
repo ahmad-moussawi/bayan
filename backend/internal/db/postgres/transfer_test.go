@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func TestPostgresSQLValueAndInsertModes(t *testing.T) {

@@ -1,8 +1,8 @@
 import { Injectable, signal } from '@angular/core';
 import { QueryHistoryEntry, SavedSnippet } from '../models/database.model';
 
-const HISTORY_KEY = 'woodb_query_history';
-const SNIPPETS_KEY = 'woodb_saved_snippets';
+const HISTORY_KEY = 'bayan_query_history';
+const SNIPPETS_KEY = 'bayan_saved_snippets';
 const MAX_HISTORY = 100;
 
 @Injectable({ providedIn: 'root' })

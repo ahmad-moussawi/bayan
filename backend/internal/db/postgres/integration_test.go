@@ -14,35 +14,35 @@ import (
 	"testing"
 	"time"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func pgIntegrationConfig(t *testing.T) db.ConnectionConfig {
 	t.Helper()
 
-	host := strings.TrimSpace(os.Getenv("WOODB_INTEGRATION_PG_HOST"))
+	host := strings.TrimSpace(os.Getenv("BAYAN_INTEGRATION_PG_HOST"))
 	if host == "" {
 		host = "127.0.0.1"
 	}
 	port := 5432
-	if rawPort := strings.TrimSpace(os.Getenv("WOODB_INTEGRATION_PG_PORT")); rawPort != "" {
+	if rawPort := strings.TrimSpace(os.Getenv("BAYAN_INTEGRATION_PG_PORT")); rawPort != "" {
 		parsed, err := strconv.Atoi(rawPort)
 		if err != nil {
-			t.Fatalf("invalid WOODB_INTEGRATION_PG_PORT %q: %v", rawPort, err)
+			t.Fatalf("invalid BAYAN_INTEGRATION_PG_PORT %q: %v", rawPort, err)
 		}
 		port = parsed
 	}
-	user := strings.TrimSpace(os.Getenv("WOODB_INTEGRATION_PG_USER"))
+	user := strings.TrimSpace(os.Getenv("BAYAN_INTEGRATION_PG_USER"))
 	if user == "" {
 		user = "postgres"
 	}
-	pass, hasPass := os.LookupEnv("WOODB_INTEGRATION_PG_PASS")
+	pass, hasPass := os.LookupEnv("BAYAN_INTEGRATION_PG_PASS")
 	if !hasPass {
-		pass = "woodb"
+		pass = "bayan"
 	}
-	dbName := strings.TrimSpace(os.Getenv("WOODB_INTEGRATION_PG_DB"))
+	dbName := strings.TrimSpace(os.Getenv("BAYAN_INTEGRATION_PG_DB"))
 	if dbName == "" {
-		dbName = "woodb_dev"
+		dbName = "bayan_dev"
 	}
 
 	return db.ConnectionConfig{
@@ -77,7 +77,7 @@ func TestLivePostgresWorkflow(t *testing.T) {
 		t.Fatalf("ServerVersion = %q, err=%v", ver, err)
 	}
 
-	testDB := fmt.Sprintf("woodb_pg_it_%d", time.Now().UnixNano()%1_000_000)
+	testDB := fmt.Sprintf("bayan_pg_it_%d", time.Now().UnixNano()%1_000_000)
 	if _, err := conn.CreateDatabase(ctx, db.CreateDatabaseRequest{Name: testDB}); err != nil {
 		t.Fatalf("CreateDatabase: %v", err)
 	}

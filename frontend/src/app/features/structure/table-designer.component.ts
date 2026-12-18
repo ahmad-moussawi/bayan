@@ -229,7 +229,7 @@ const SQLITE_COMMON_TYPES = [
                       <input
                         [(ngModel)]="col.type"
                         [name]="'col_type_' + i"
-                        list="woodb-common-types"
+                        list="bayan-common-types"
                         type="text"
                         class="w-40 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 font-mono"
                       />
@@ -286,7 +286,7 @@ const SQLITE_COMMON_TYPES = [
               </tbody>
             </table>
           </div>
-          <datalist id="woodb-common-types">
+          <datalist id="bayan-common-types">
             @for (t of commonTypes(); track t) {
               <option [value]="t"></option>
             }
@@ -383,7 +383,7 @@ const SQLITE_COMMON_TYPES = [
                   <input
                     [(ngModel)]="fk.referencedTable"
                     [name]="'fk_reftbl_' + i"
-                    list="woodb-ref-tables"
+                    list="bayan-ref-tables"
                     placeholder="ref_table"
                     class="col-span-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 font-mono"
                   />
@@ -425,7 +425,7 @@ const SQLITE_COMMON_TYPES = [
                 </div>
               }
             </div>
-            <datalist id="woodb-ref-tables">
+            <datalist id="bayan-ref-tables">
               @for (tbl of existingTables(); track tbl) {
                 <option [value]="tbl"></option>
               }

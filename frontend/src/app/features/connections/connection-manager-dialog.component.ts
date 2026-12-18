@@ -582,7 +582,7 @@ import {
                           autocorrect="off"
                           autocapitalize="none"
                           spellcheck="false"
-                          [placeholder]="form.engine === 'postgres' ? 'postgres' : 'woodb_dev'"
+                          [placeholder]="form.engine === 'postgres' ? 'postgres' : 'bayan_dev'"
                           class="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 font-mono text-xs"
                         />
                       </label>

@@ -18,19 +18,19 @@ export interface WorkspaceTab {
   programmableName?: string;
 }
 
-const DEFAULT_MYSQL_SQL = `-- WooDB SQL Editor
+const DEFAULT_MYSQL_SQL = `-- Bayan SQL Editor
 -- Press Cmd/Ctrl+Enter or click Run Query to execute
 
 SELECT VERSION() AS server_version, DATABASE() AS current_db;
 `;
 
-const DEFAULT_POSTGRES_SQL = `-- WooDB SQL Editor
+const DEFAULT_POSTGRES_SQL = `-- Bayan SQL Editor
 -- Press Cmd/Ctrl+Enter or click Run Query to execute
 
 SELECT version() AS server_version, current_database() AS current_db;
 `;
 
-const DEFAULT_SQLITE_SQL = `-- WooDB SQL Editor
+const DEFAULT_SQLITE_SQL = `-- Bayan SQL Editor
 -- Press Cmd/Ctrl+Enter or click Run Query to execute
 
 SELECT sqlite_version() AS server_version;
@@ -39,12 +39,12 @@ SELECT sqlite_version() AS server_version;
 const DEFAULT_SQL_RESULT_HEIGHT = 260;
 const MIN_SQL_RESULT_HEIGHT = 120;
 const MAX_SQL_RESULT_HEIGHT = 640;
-const SQL_RESULT_HEIGHT_KEY = 'woodb:sql-result-height';
+const SQL_RESULT_HEIGHT_KEY = 'bayan:sql-result-height';
 
 const DEFAULT_RIGHT_PANEL_WIDTH = 320;
 const MIN_RIGHT_PANEL_WIDTH = 240;
 const MAX_RIGHT_PANEL_WIDTH = 720;
-const RIGHT_PANEL_WIDTH_KEY = 'woodb:right-panel-width';
+const RIGHT_PANEL_WIDTH_KEY = 'bayan:right-panel-width';
 
 function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(value)));

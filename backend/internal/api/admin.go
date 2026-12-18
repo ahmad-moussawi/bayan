@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func handleServerStatus() http.HandlerFunc {

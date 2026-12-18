@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 const (
@@ -256,7 +256,7 @@ func (c *Conn) exportSQL(
 		return err
 	}
 
-	if err := writeLine(fmt.Sprintf("-- WooDB SQLite Export (%s)", time.Now().UTC().Format(time.RFC3339))); err != nil {
+	if err := writeLine(fmt.Sprintf("-- Bayan SQLite Export (%s)", time.Now().UTC().Format(time.RFC3339))); err != nil {
 		return err
 	}
 	if disableFK {

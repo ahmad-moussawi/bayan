@@ -1,4 +1,4 @@
-# WooDB Configuration Example
+# Bayan Configuration Example
 # Mode: "local" (binds 127.0.0.1 by default) or "server" (binds 0.0.0.0 by default)
 mode: local
 addr: 127.0.0.1:8080
@@ -10,11 +10,11 @@ read_only: false
 open_browser: false
 
 # Optional native HTTPS server certificate and private key paths
-# tls_cert: /etc/woodb/server.crt
-# tls_key: /etc/woodb/server.key
+# tls_cert: /etc/bayan/server.crt
+# tls_key: /etc/bayan/server.key
 
 # Optional YAML file path for saved connections (defaults to user config dir in local mode)
-# connections_file: ~/.config/woodb/connections.yaml
+# connections_file: ~/.config/bayan/connections.yaml
 
 # Optional host allowlist for server mode (prevents SSRF when users enter custom hosts).
 # Leave empty to allow any reachable host.
@@ -25,7 +25,7 @@ allowed_hosts: []
 # SQLite security policy for server mode (server mode allows pre-configured SQLite presets only):
 # Every preset path must reside within allowed_sqlite_dirs and match allowed_sqlite_patterns.
 allowed_sqlite_dirs: []
-  # - /var/lib/woodb/sqlite
+  # - /var/lib/bayan/sqlite
 allowed_sqlite_patterns:
   - "*.sqlite"
   - "*.sqlite3"
@@ -43,7 +43,7 @@ servers:
     engine: mysql
     host: 127.0.0.1
     port: 3306
-    database: woodb_dev
+    database: bayan_dev
     tls: preferred
     read_only: false
 
@@ -52,7 +52,7 @@ servers:
     engine: mariadb
     host: 127.0.0.1
     port: 3307
-    database: woodb_dev
+    database: bayan_dev
     tls: preferred
     read_only: false
 
@@ -61,14 +61,14 @@ servers:
     engine: postgres
     host: 127.0.0.1
     port: 5432
-    database: woodb_dev
+    database: bayan_dev
     tls: preferred
     read_only: false
 
   # - id: local-sqlite
   #   name: Sample SQLite DB
   #   engine: sqlite
-  #   database: /var/lib/woodb/sqlite/sample.sqlite
+  #   database: /var/lib/bayan/sqlite/sample.sqlite
   #   create_if_missing: false
   #   read_only: false
 

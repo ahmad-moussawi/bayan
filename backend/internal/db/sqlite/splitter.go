@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 const maxImportStatementBytes = 64 * 1024 * 1024 // 64 MiB per statement guard

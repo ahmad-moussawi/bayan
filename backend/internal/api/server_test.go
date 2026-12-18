@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"woodb/internal/config"
-	_ "woodb/internal/db/mysql"
-	_ "woodb/internal/db/sqlite"
-	"woodb/internal/session"
+	"bayan/internal/config"
+	_ "bayan/internal/db/mysql"
+	_ "bayan/internal/db/sqlite"
+	"bayan/internal/session"
 )
 
 func testLogger() *slog.Logger {

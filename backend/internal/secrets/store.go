@@ -8,7 +8,7 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-const ServiceName = "woodb"
+const ServiceName = "bayan"
 
 var (
 	ErrNotFound    = errors.New("secret not found")

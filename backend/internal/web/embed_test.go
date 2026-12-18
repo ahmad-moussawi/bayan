@@ -27,7 +27,7 @@ func TestSPAHandler(t *testing.T) {
 	})
 
 	t.Run("client route falls back to index.html", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/databases/woodb/tables/users", nil)
+		req := httptest.NewRequest(http.MethodGet, "/databases/bayan/tables/users", nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 

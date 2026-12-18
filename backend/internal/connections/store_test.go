@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"woodb/internal/secrets"
+	"bayan/internal/secrets"
 )
 
 func TestStoreCRUDAndKeychainSecrets(t *testing.T) {

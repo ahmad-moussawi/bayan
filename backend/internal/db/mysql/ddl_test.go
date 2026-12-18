@@ -4,21 +4,21 @@ import (
 	"strings"
 	"testing"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func strPtr(s string) *string { return &s }
 
 func TestBuildCreateAndDropDatabaseSQL(t *testing.T) {
 	got, err := buildCreateDatabaseSQL(db.CreateDatabaseRequest{
-		Name:      "woodb_app",
+		Name:      "bayan_app",
 		Charset:   "utf8mb4",
 		Collation: "utf8mb4_unicode_ci",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "CREATE DATABASE `woodb_app` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+	want := "CREATE DATABASE `bayan_app` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -27,11 +27,11 @@ func TestBuildCreateAndDropDatabaseSQL(t *testing.T) {
 		t.Fatal("expected error for unsafe charset")
 	}
 
-	dropGot, err := buildDropDatabaseSQL("woodb_app")
+	dropGot, err := buildDropDatabaseSQL("bayan_app")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dropGot != "DROP DATABASE `woodb_app`" {
+	if dropGot != "DROP DATABASE `bayan_app`" {
 		t.Errorf("dropGot = %q", dropGot)
 	}
 }

@@ -14,7 +14,7 @@ export interface PersistedConnectionDatabases {
   activeDatabase: string;
 }
 
-const CONNECTION_DBS_STORAGE_KEY = 'woodb:connection-dbs:v1';
+const CONNECTION_DBS_STORAGE_KEY = 'bayan:connection-dbs:v1';
 
 function getStorageArea(scope: 'local' | 'session'): Storage | undefined {
   try {

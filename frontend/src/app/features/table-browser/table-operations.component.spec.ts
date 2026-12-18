@@ -35,7 +35,7 @@ describe('TableOperationsComponent (SQLite)', () => {
         restartIdentity: true,
         supportsTruncate: true,
         truncateNote:
-          'SQLite has no TRUNCATE TABLE statement. WooDB emulates it with DELETE FROM.',
+          'SQLite has no TRUNCATE TABLE statement. Bayan emulates it with DELETE FROM.',
       },
     },
   });

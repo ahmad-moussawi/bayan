@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 const (

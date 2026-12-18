@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func handleListCharsets() http.HandlerFunc {

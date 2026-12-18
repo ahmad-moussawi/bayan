@@ -11,19 +11,19 @@ import (
 	"strings"
 	"time"
 
-	"woodb/internal/config"
-	"woodb/internal/session"
+	"bayan/internal/config"
+	"bayan/internal/session"
 )
 
 const (
-	sessionCookieName   = "woodb_session"
-	sessionIDHeaderName = "X-WooDB-Session-ID"
-	csrfHeaderName      = "X-WooDB-CSRF"
+	sessionCookieName   = "bayan_session"
+	sessionIDHeaderName = "X-Bayan-Session-ID"
+	csrfHeaderName      = "X-Bayan-CSRF"
 )
 
 type contextKey string
 
-const sessionContextKey contextKey = "woodb_session"
+const sessionContextKey contextKey = "bayan_session"
 
 type statusRecorder struct {
 	http.ResponseWriter

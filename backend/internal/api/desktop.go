@@ -14,8 +14,8 @@ import (
 	"strings"
 	"sync"
 
-	"woodb/internal/db"
-	"woodb/internal/session"
+	"bayan/internal/db"
+	"bayan/internal/session"
 )
 
 const maxPickedFiles = 64

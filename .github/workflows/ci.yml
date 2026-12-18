@@ -25,10 +25,10 @@ jobs:
       - name: Cross-compile static binaries
         working-directory: backend
         run: |
-          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build ./cmd/woodb
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o woodb.exe ./cmd/woodb
-          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build ./cmd/woodb
-          rm -f woodb woodb.exe
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build ./cmd/bayan
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bayan.exe ./cmd/bayan
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build ./cmd/bayan
+          rm -f bayan bayan.exe
 
   frontend:
     runs-on: ubuntu-latest
@@ -62,12 +62,12 @@ jobs:
       db:
         image: ${{ matrix.image }}
         env:
-          MYSQL_ROOT_PASSWORD: woodb
-          MYSQL_DATABASE: woodb_dev
+          MYSQL_ROOT_PASSWORD: bayan
+          MYSQL_DATABASE: bayan_dev
         ports:
           - 3306:3306
         options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -pwoodb"
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pbayan"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=12
@@ -81,11 +81,11 @@ jobs:
       - name: Run integration tests against ${{ matrix.engine }}
         working-directory: backend
         env:
-          WOODB_INTEGRATION_ENGINE: ${{ matrix.engine }}
-          WOODB_INTEGRATION_HOST: 127.0.0.1
-          WOODB_INTEGRATION_PORT: "3306"
-          WOODB_INTEGRATION_USER: root
-          WOODB_INTEGRATION_PASS: woodb
+          BAYAN_INTEGRATION_ENGINE: ${{ matrix.engine }}
+          BAYAN_INTEGRATION_HOST: 127.0.0.1
+          BAYAN_INTEGRATION_PORT: "3306"
+          BAYAN_INTEGRATION_USER: root
+          BAYAN_INTEGRATION_PASS: bayan
         run: go test -tags=integration -race -count=1 -v ./internal/db/mysql/...
 
   postgres-integration:
@@ -95,12 +95,12 @@ jobs:
         image: postgres:17
         env:
           POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: woodb
-          POSTGRES_DB: woodb_dev
+          POSTGRES_PASSWORD: bayan
+          POSTGRES_DB: bayan_dev
         ports:
           - 5432:5432
         options: >-
-          --health-cmd="pg_isready -U postgres -d woodb_dev"
+          --health-cmd="pg_isready -U postgres -d bayan_dev"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=12
@@ -114,11 +114,11 @@ jobs:
       - name: Run integration tests against PostgreSQL
         working-directory: backend
         env:
-          WOODB_INTEGRATION_PG_HOST: 127.0.0.1
-          WOODB_INTEGRATION_PG_PORT: "5432"
-          WOODB_INTEGRATION_PG_USER: postgres
-          WOODB_INTEGRATION_PG_PASS: woodb
-          WOODB_INTEGRATION_PG_DB: woodb_dev
+          BAYAN_INTEGRATION_PG_HOST: 127.0.0.1
+          BAYAN_INTEGRATION_PG_PORT: "5432"
+          BAYAN_INTEGRATION_PG_USER: postgres
+          BAYAN_INTEGRATION_PG_PASS: bayan
+          BAYAN_INTEGRATION_PG_DB: bayan_dev
         run: go test -tags=integration -race -count=1 -v ./internal/db/postgres/...
 
   desktop:
@@ -146,7 +146,7 @@ jobs:
           npm --prefix frontend ci
           npm --prefix frontend run build
           find backend/internal/web/dist -mindepth 1 ! -name '.gitkeep' -delete
-          cp -R frontend/dist/woodb/browser/. backend/internal/web/dist/
+          cp -R frontend/dist/bayan/browser/. backend/internal/web/dist/
 
       - name: Build and sync frontend assets (Windows)
         if: runner.os == 'Windows'
@@ -155,7 +155,7 @@ jobs:
           npm --prefix frontend ci
           npm --prefix frontend run build
           Get-ChildItem backend/internal/web/dist -Force | Where-Object { $_.Name -ne '.gitkeep' } | Remove-Item -Recurse -Force
-          Copy-Item -Path frontend/dist/woodb/browser/* -Destination backend/internal/web/dist/ -Recurse -Force
+          Copy-Item -Path frontend/dist/bayan/browser/* -Destination backend/internal/web/dist/ -Recurse -Force
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'

@@ -12,7 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	sshtunnel "woodb/internal/db/ssh"
+	sshtunnel "bayan/internal/db/ssh"
 )
 
 const (
@@ -54,7 +54,7 @@ type ServerPreset struct {
 	SSH             *SSHPreset `yaml:"ssh,omitempty" json:"ssh,omitempty"`
 }
 
-// Config holds runtime configuration for WooDB.
+// Config holds runtime configuration for Bayan.
 type Config struct {
 	Mode                  string         `yaml:"mode"`
 	Addr                  string         `yaml:"addr"`
@@ -96,13 +96,13 @@ func DefaultConfig() Config {
 	}
 }
 
-// DefaultConfigDir returns the OS-appropriate user configuration directory for WooDB.
+// DefaultConfigDir returns the OS-appropriate user configuration directory for Bayan.
 func DefaultConfigDir() string {
 	base, err := os.UserConfigDir()
 	if err != nil || base == "" {
-		return filepath.Join(".", ".woodb")
+		return filepath.Join(".", ".bayan")
 	}
-	return filepath.Join(base, "woodb")
+	return filepath.Join(base, "bayan")
 }
 
 // EffectiveConnectionsFile returns the YAML connections store path, or "" when browser storage is used.
@@ -353,14 +353,14 @@ func resolveConfigPath(flagPath string) (path string, explicit bool, err error) 
 	if p := strings.TrimSpace(flagPath); p != "" {
 		return p, true, nil
 	}
-	if envPath := strings.TrimSpace(os.Getenv("WOODB_CONFIG")); envPath != "" {
+	if envPath := strings.TrimSpace(os.Getenv("BAYAN_CONFIG")); envPath != "" {
 		return envPath, true, nil
 	}
 
 	candidates := []string{
-		"woodb.yaml",
-		"woodb.yml",
-		filepath.Join(DefaultConfigDir(), "woodb.yaml"),
+		"bayan.yaml",
+		"bayan.yml",
+		filepath.Join(DefaultConfigDir(), "bayan.yaml"),
 	}
 	for _, candidate := range candidates {
 		info, statErr := os.Stat(candidate)
@@ -389,42 +389,42 @@ func loadYAML(path string, cfg *Config, explicit bool) error {
 }
 
 func applyEnv(cfg *Config) error {
-	if v := strings.TrimSpace(os.Getenv("WOODB_MODE")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("BAYAN_MODE")); v != "" {
 		cfg.Mode = v
 	}
-	if v := strings.TrimSpace(os.Getenv("WOODB_ADDR")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("BAYAN_ADDR")); v != "" {
 		cfg.Addr = v
 	}
-	if v := strings.TrimSpace(os.Getenv("WOODB_READ_ONLY")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("BAYAN_READ_ONLY")); v != "" {
 		parsed, err := strconv.ParseBool(v)
 		if err != nil {
-			return fmt.Errorf("invalid WOODB_READ_ONLY %q: %w", v, err)
+			return fmt.Errorf("invalid BAYAN_READ_ONLY %q: %w", v, err)
 		}
 		cfg.ReadOnly = parsed
 	}
-	if v := strings.TrimSpace(os.Getenv("WOODB_OPEN_BROWSER")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("BAYAN_OPEN_BROWSER")); v != "" {
 		parsed, err := strconv.ParseBool(v)
 		if err != nil {
-			return fmt.Errorf("invalid WOODB_OPEN_BROWSER %q: %w", v, err)
+			return fmt.Errorf("invalid BAYAN_OPEN_BROWSER %q: %w", v, err)
 		}
 		cfg.OpenBrowser = parsed
 	}
-	if v := strings.TrimSpace(os.Getenv("WOODB_CONNECTIONS_FILE")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("BAYAN_CONNECTIONS_FILE")); v != "" {
 		cfg.ConnectionsFile = v
 	}
-	if v := strings.TrimSpace(os.Getenv("WOODB_TLS_CERT")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("BAYAN_TLS_CERT")); v != "" {
 		cfg.TLSCert = v
 	}
-	if v := strings.TrimSpace(os.Getenv("WOODB_TLS_KEY")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("BAYAN_TLS_KEY")); v != "" {
 		cfg.TLSKey = v
 	}
-	if v, ok := os.LookupEnv("WOODB_ALLOWED_HOSTS"); ok {
+	if v, ok := os.LookupEnv("BAYAN_ALLOWED_HOSTS"); ok {
 		cfg.AllowedHosts = splitCommaList(v)
 	}
-	if v, ok := os.LookupEnv("WOODB_ALLOWED_SQLITE_DIRS"); ok {
+	if v, ok := os.LookupEnv("BAYAN_ALLOWED_SQLITE_DIRS"); ok {
 		cfg.AllowedSQLiteDirs = splitCommaList(v)
 	}
-	if v, ok := os.LookupEnv("WOODB_ALLOWED_SQLITE_PATTERNS"); ok {
+	if v, ok := os.LookupEnv("BAYAN_ALLOWED_SQLITE_PATTERNS"); ok {
 		cfg.AllowedSQLitePatterns = splitCommaList(v)
 	}
 	return nil

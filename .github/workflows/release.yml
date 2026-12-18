@@ -98,7 +98,7 @@ jobs:
           npm --prefix frontend ci
           npm --prefix frontend run build
           find backend/internal/web/dist -mindepth 1 ! -name '.gitkeep' -delete
-          cp -R frontend/dist/woodb/browser/. backend/internal/web/dist/
+          cp -R frontend/dist/bayan/browser/. backend/internal/web/dist/
 
       - name: Build and sync frontend assets (Windows)
         if: runner.os == 'Windows'
@@ -107,7 +107,7 @@ jobs:
           npm --prefix frontend ci
           npm --prefix frontend run build
           Get-ChildItem backend/internal/web/dist -Force | Where-Object { $_.Name -ne '.gitkeep' } | Remove-Item -Recurse -Force
-          Copy-Item -Path frontend/dist/woodb/browser/* -Destination backend/internal/web/dist/ -Recurse -Force
+          Copy-Item -Path frontend/dist/bayan/browser/* -Destination backend/internal/web/dist/ -Recurse -Force
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
@@ -130,28 +130,28 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: desktop
         run: |
-          wails build -s -skipbindings -tags webkit2_41 -ldflags="-s -w -X woodb/internal/version.Version=${{ github.ref_name }}"
+          wails build -s -skipbindings -tags webkit2_41 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
           mkdir -p dist-pkg
-          cp build/bin/WooDB dist-pkg/woodb-desktop
-          cp build/linux/woodb.desktop dist-pkg/woodb.desktop
-          cp build/appicon.png dist-pkg/woodb.png
-          tar -czf "../woodb-desktop_${{ github.ref_name }}_linux_amd64.tar.gz" -C dist-pkg .
+          cp build/bin/Bayan dist-pkg/bayan-desktop
+          cp build/linux/bayan.desktop dist-pkg/bayan.desktop
+          cp build/appicon.png dist-pkg/bayan.png
+          tar -czf "../bayan-desktop_${{ github.ref_name }}_linux_amd64.tar.gz" -C dist-pkg .
 
       - name: Package Windows desktop app & installer
         if: runner.os == 'Windows'
         working-directory: desktop
         shell: pwsh
         run: |
-          wails build -s -skipbindings -nsis -ldflags="-s -w -X woodb/internal/version.Version=${{ github.ref_name }}"
-          Copy-Item build/bin/WooDB.exe "../woodb-desktop_${{ github.ref_name }}_windows_amd64.exe"
-          Copy-Item build/bin/WooDB-amd64-installer.exe "../woodb-desktop_${{ github.ref_name }}_windows_amd64-setup.exe"
+          wails build -s -skipbindings -nsis -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
+          Copy-Item build/bin/Bayan.exe "../bayan-desktop_${{ github.ref_name }}_windows_amd64.exe"
+          Copy-Item build/bin/Bayan-amd64-installer.exe "../bayan-desktop_${{ github.ref_name }}_windows_amd64-setup.exe"
 
       - name: Package macOS universal app
         if: runner.os == 'macOS'
         working-directory: desktop
         run: |
-          wails build -s -skipbindings -platform darwin/universal -ldflags="-s -w -X woodb/internal/version.Version=${{ github.ref_name }}"
-          ditto -c -k --sequesterRsrc --keepParent build/bin/WooDB.app "../WooDB_${{ github.ref_name }}_darwin_universal.zip"
+          wails build -s -skipbindings -platform darwin/universal -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
+          ditto -c -k --sequesterRsrc --keepParent build/bin/Bayan.app "../Bayan_${{ github.ref_name }}_darwin_universal.zip"
 
       - name: Upload desktop artifacts to GitHub Release
         shell: bash
@@ -159,7 +159,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           shopt -s nullglob
-          files=(woodb-desktop_* WooDB_*)
+          files=(bayan-desktop_* Bayan_*)
           if [ ${#files[@]} -gt 0 ]; then
             gh release upload "${{ github.ref_name }}" "${files[@]}" --clobber
           fi

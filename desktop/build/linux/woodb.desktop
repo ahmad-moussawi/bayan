@@ -1,9 +1,0 @@
-[Desktop Entry]
-Name=WooDB
-Comment=Modern MySQL & MariaDB Database IDE
-Exec=WooDB
-Icon=woodb
-Terminal=false
-Type=Application
-Categories=Development;Database;
-StartupWMClass=WooDB

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func TestRegisteredEngines(t *testing.T) {
@@ -28,9 +28,9 @@ func TestBuildDSN(t *testing.T) {
 				Host:     "127.0.0.1",
 				Username: "root",
 				Password: "secret",
-				Database: "woodb_dev",
+				Database: "bayan_dev",
 			},
-			wantParts: []string{"root:secret@tcp(127.0.0.1:3306)/woodb_dev", "tls=preferred", "parseTime=true"},
+			wantParts: []string{"root:secret@tcp(127.0.0.1:3306)/bayan_dev", "tls=preferred", "parseTime=true"},
 		},
 		{
 			name: "tcp custom port and skip-verify",

@@ -6,10 +6,10 @@ import (
 	"os"
 	"strings"
 
-	"woodb/internal/config"
-	"woodb/internal/connections"
-	sshtunnel "woodb/internal/db/ssh"
-	"woodb/internal/secrets"
+	"bayan/internal/config"
+	"bayan/internal/connections"
+	sshtunnel "bayan/internal/db/ssh"
+	"bayan/internal/secrets"
 )
 
 func handleListConnections(store *connections.Store) http.HandlerFunc {

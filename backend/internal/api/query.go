@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"woodb/internal/db"
-	"woodb/internal/session"
+	"bayan/internal/db"
+	"bayan/internal/session"
 )
 
 type executeQueryHTTPRequest struct {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func sampleSchema(withPK bool) *db.TableSchema {

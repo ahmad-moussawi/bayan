@@ -3,7 +3,7 @@ package postgres
 import (
 	"testing"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func TestDriverBasicsAndCapabilities(t *testing.T) {

@@ -1,12 +1,12 @@
-module woodb-desktop
+module bayan-desktop
 
 go 1.26.0
 
-replace woodb => ../backend
+replace bayan => ../backend
 
 require (
 	github.com/wailsapp/wails/v2 v2.17.3
-	woodb v0.0.0
+	bayan v0.0.0
 )
 
 require (

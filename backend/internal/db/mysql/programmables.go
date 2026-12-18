@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 func buildDropProgrammableSQL(database, kind, name string) (string, error) {

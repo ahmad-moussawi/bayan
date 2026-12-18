@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"time"
 
-	"woodb/internal/config"
-	"woodb/internal/connections"
-	"woodb/internal/db"
-	"woodb/internal/secrets"
-	"woodb/internal/session"
-	"woodb/internal/version"
-	"woodb/internal/web"
+	"bayan/internal/config"
+	"bayan/internal/connections"
+	"bayan/internal/db"
+	"bayan/internal/secrets"
+	"bayan/internal/session"
+	"bayan/internal/version"
+	"bayan/internal/web"
 )
 
 type healthResponse struct {
@@ -37,7 +37,7 @@ type HandlerOptions struct {
 	Desktop *DesktopHooks
 }
 
-// NewHandler constructs the root HTTP handler for WooDB API + embedded SPA using the OS keychain in local mode.
+// NewHandler constructs the root HTTP handler for Bayan API + embedded SPA using the OS keychain in local mode.
 func NewHandler(cfg *config.Config, sessions *session.Manager, logger *slog.Logger) http.Handler {
 	return NewHandlerWithOptions(cfg, sessions, HandlerOptions{
 		Secrets: secrets.NewDefaultStore(cfg.Mode == config.ModeLocal),

@@ -169,7 +169,7 @@ const DEFAULT_SYSTEM_DATABASES = [
               </div>
               @if (configService?.config(); as cfg) {
                 <div class="flex justify-between gap-4">
-                  <dt class="text-[var(--text-muted)]">WooDB Version</dt>
+                  <dt class="text-[var(--text-muted)]">Bayan Version</dt>
                   <dd class="font-mono">{{ cfg.version }}</dd>
                 </div>
                 <div class="flex justify-between gap-4">

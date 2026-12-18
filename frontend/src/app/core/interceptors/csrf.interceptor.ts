@@ -23,13 +23,13 @@ export const csrfInterceptor: HttpInterceptorFn = (req, next) => {
 
   const sessionId = auth.session()?.id;
   if (sessionId && !PUBLIC_API_PREFIXES.some((prefix) => req.url.startsWith(prefix))) {
-    headers['X-WooDB-Session-ID'] = sessionId;
+    headers['X-Bayan-Session-ID'] = sessionId;
   }
 
   if (MUTATING_METHODS.has(req.method.toUpperCase())) {
     const csrf = auth.csrfToken();
     if (csrf) {
-      headers['X-WooDB-CSRF'] = csrf;
+      headers['X-Bayan-CSRF'] = csrf;
     }
   }
 

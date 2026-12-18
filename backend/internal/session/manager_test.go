@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"woodb/internal/db"
+	"bayan/internal/db"
 )
 
 type stubConn struct {

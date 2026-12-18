@@ -1,18 +1,18 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "WooDB",
-  "outputfilename": "WooDB",
+  "name": "Bayan",
+  "outputfilename": "Bayan",
   "frontend:dir": "../frontend",
   "frontend:dev:watcher": "npm start",
   "frontend:dev:serverUrl": "http://localhost:4200",
   "author": {
-    "name": "WooDB Contributors"
+    "name": "Bayan Contributors"
   },
   "info": {
-    "companyName": "WooDB",
-    "productName": "WooDB",
+    "companyName": "Bayan",
+    "productName": "Bayan",
     "productVersion": "0.1.0",
-    "copyright": "Copyright (c) WooDB Contributors",
+    "copyright": "Copyright (c) Bayan Contributors",
     "comments": "Modern database IDE and phpMyAdmin alternative"
   }
 }

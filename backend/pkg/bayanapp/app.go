@@ -1,4 +1,4 @@
-package woodbapp
+package bayanapp
 
 import (
 	"encoding/json"
@@ -11,34 +11,34 @@ import (
 	"sync"
 	"time"
 
-	"woodb/internal/api"
-	"woodb/internal/config"
-	_ "woodb/internal/db/mysql"
-	_ "woodb/internal/db/postgres"
-	_ "woodb/internal/db/sqlite"
-	"woodb/internal/secrets"
-	"woodb/internal/session"
-	"woodb/internal/version"
-	"woodb/internal/web"
+	"bayan/internal/api"
+	"bayan/internal/config"
+	_ "bayan/internal/db/mysql"
+	_ "bayan/internal/db/postgres"
+	_ "bayan/internal/db/sqlite"
+	"bayan/internal/secrets"
+	"bayan/internal/session"
+	"bayan/internal/version"
+	"bayan/internal/web"
 )
 
-const sessionCookieName = "woodb_session"
+const sessionCookieName = "bayan_session"
 
-// DesktopHooks provides native OS file dialogs to the embedded WooDB backend.
+// DesktopHooks provides native OS file dialogs to the embedded Bayan backend.
 type DesktopHooks struct {
 	SaveFile         func(defaultFilename string) (string, error)
 	OpenFile         func(title string) (string, error)
 	OpenDatabaseFile func(title string) (string, error)
 }
 
-// DesktopApp wraps the WooDB HTTP/SSE backend and embedded frontend for in-process desktop shells (e.g. Wails).
+// DesktopApp wraps the Bayan HTTP/SSE backend and embedded frontend for in-process desktop shells (e.g. Wails).
 type DesktopApp struct {
 	cfg      *config.Config
 	sessions *session.Manager
 	handler  http.Handler
 }
 
-// NewDesktop initializes WooDB in local mode with OS keychain storage and in-process desktop hooks.
+// NewDesktop initializes Bayan in local mode with OS keychain storage and in-process desktop hooks.
 func NewDesktop(configPath string, hooks DesktopHooks, logger *slog.Logger) (*DesktopApp, error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -81,7 +81,7 @@ func (a *DesktopApp) FrontendFS() fs.FS {
 	return web.DistFS()
 }
 
-// Version returns the embedded WooDB version string.
+// Version returns the embedded Bayan version string.
 func (a *DesktopApp) Version() string {
 	return version.Version
 }

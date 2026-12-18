@@ -49,7 +49,7 @@ describe('ConnectionStoreService', () => {
 
     expect(unremembered.password).toBeUndefined();
 
-    const persistedRaw = localStorage.getItem('woodb:connections:v1') ?? '';
+    const persistedRaw = localStorage.getItem('bayan:connections:v1') ?? '';
     expect(persistedRaw).not.toContain('secret-should-not-persist');
     expect(persistedRaw).toContain('Prod Replica');
     expect(persistedRaw).toContain('~/.ssh/id_ed25519');
@@ -155,7 +155,7 @@ describe('ConnectionStoreService', () => {
     expect(listReq.request.method).toBe('GET');
     listReq.flush({
       storage: 'file',
-      path: '/Users/dev/.config/woodb/connections.yaml',
+      path: '/Users/dev/.config/bayan/connections.yaml',
       connections: [
         {
           id: 'c1',
@@ -196,7 +196,7 @@ describe('ConnectionStoreService', () => {
     await Promise.resolve();
     expect(store.storageMode()).toBe('file');
     expect(store.keychainAvailable()).toBe(true);
-    expect(store.connectionsFilePath()).toBe('/Users/dev/.config/woodb/connections.yaml');
+    expect(store.connectionsFilePath()).toBe('/Users/dev/.config/bayan/connections.yaml');
     expect(store.connections().length).toBe(1);
     expect(store.connections()[0].hasSavedPassword).toBe(true);
     expect(store.connections()[0].ssh?.hasSavedSecret).toBe(true);
