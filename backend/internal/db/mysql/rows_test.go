@@ -340,3 +340,98 @@ func TestBuildSelectRowsRawWhere(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildWhereIncludeNullAndColumnValuesSQL(t *testing.T) {
+	schema := &db.TableSchema{
+		Database: "app",
+		Name:     "invoices",
+		Columns: []db.ColumnInfo{
+			{Name: "id", Type: "bigint", Key: "PRI"},
+			{Name: "account_id", Type: "bigint", Nullable: true},
+			{Name: "status", Type: "varchar(32)", Nullable: false},
+		},
+	}
+
+	// IncludeNull combined with values
+	w1, args1, err := buildWhereClause(schema, []db.RowFilter{
+		{Column: "account_id", Operator: "=", Values: []string{"1", "2"}, Combiner: "OR", IncludeNull: true},
+	}, "")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if w1 != " WHERE (`account_id` IN (?, ?) OR `account_id` IS NULL)" {
+		t.Fatalf("w1 = %q", w1)
+	}
+	if !reflect.DeepEqual(args1, []any{"1", "2"}) {
+		t.Fatalf("args1 = %#v", args1)
+	}
+
+	// IncludeNull alone
+	w2, args2, err := buildWhereClause(schema, []db.RowFilter{
+		{Column: "account_id", Operator: "=", IncludeNull: true},
+	}, "")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if w2 != " WHERE `account_id` IS NULL" || len(args2) != 0 {
+		t.Fatalf("w2 = %q args2 = %#v", w2, args2)
+	}
+
+	// IncludeNull with != and empty value must not emit invalid NOT IN ()
+	w3, args3, err := buildWhereClause(schema, []db.RowFilter{
+		{Column: "account_id", Operator: "!=", IncludeNull: true},
+	}, "")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if w3 != " WHERE (`account_id` != ? OR `account_id` IS NULL)" || !reflect.DeepEqual(args3, []any{""}) {
+		t.Fatalf("w3 = %q args3 = %#v", w3, args3)
+	}
+
+	// Distinct values without FK
+	nullSQL, nullArgs, valSQL, valArgs, err := buildColumnValuesSQL(
+		schema, "status",
+		[]db.RowFilter{{Column: "account_id", Operator: "=", Value: "42"}},
+		"", "pa%", 50, "", "", "",
+	)
+	if err != nil {
+		t.Fatalf("buildColumnValuesSQL no-FK err: %v", err)
+	}
+	if !strings.Contains(nullSQL, "`account_id` = ? AND `status` IS NULL") || !reflect.DeepEqual(nullArgs, []any{"42"}) {
+		t.Fatalf("nullSQL=%q nullArgs=%#v", nullSQL, nullArgs)
+	}
+	if !strings.Contains(valSQL, "LOWER(CAST(`status` AS CHAR)) LIKE LOWER(?) ESCAPE '!'") || !strings.Contains(valSQL, "LIMIT 51") {
+		t.Fatalf("valSQL=%q", valSQL)
+	}
+	if !reflect.DeepEqual(valArgs, []any{"42", "%pa!%%"}) {
+		t.Fatalf("valArgs=%#v", valArgs)
+	}
+
+	// Distinct values with FK LEFT JOIN
+	_, _, fkValSQL, fkValArgs, err := buildColumnValuesSQL(
+		schema, "account_id",
+		[]db.RowFilter{{Column: "status", Operator: "=", Value: "paid"}},
+		"id > 0", "acme", 20, "`app`.`accounts`", "id", "name",
+	)
+	if err != nil {
+		t.Fatalf("buildColumnValuesSQL FK err: %v", err)
+	}
+	if !strings.Contains(fkValSQL, "FROM (SELECT `account_id` AS _val, COUNT(*) AS _cnt FROM `app`.`invoices` WHERE `status` = ? AND (id > 0) AND `account_id` IS NOT NULL GROUP BY `account_id`) AS _g LEFT JOIN `app`.`accounts` AS _r ON _g._val = _r.`id`") {
+		t.Fatalf("fkValSQL = %q", fkValSQL)
+	}
+	if !strings.Contains(fkValSQL, "MIN(CAST(_r.`name` AS CHAR)) AS _lbl") || !strings.Contains(fkValSQL, "LIMIT 21") {
+		t.Fatalf("fkValSQL missing label/limit: %q", fkValSQL)
+	}
+	if !reflect.DeepEqual(fkValArgs, []any{"paid", "%acme%", "%acme%"}) {
+		t.Fatalf("fkValArgs = %#v", fkValArgs)
+	}
+
+	// Fast FK lookup SQL
+	lkSQL, lkArgs := buildFKLookupSQL("`app`.`accounts`", "id", "name", []string{"1", "2"})
+	if lkSQL != "SELECT _r.`id`, CAST(_r.`name` AS CHAR) FROM `app`.`accounts` AS _r WHERE _r.`id` IN (?, ?)" {
+		t.Fatalf("lkSQL = %q", lkSQL)
+	}
+	if !reflect.DeepEqual(lkArgs, []any{"1", "2"}) {
+		t.Fatalf("lkArgs = %#v", lkArgs)
+	}
+}

@@ -276,6 +276,38 @@ export interface RowFilter {
   value?: string;
   values?: string[];
   combiner?: 'OR' | 'AND';
+  includeNull?: boolean;
+}
+
+export interface ColumnValueOption {
+  value: string;
+  label?: string;
+  count: number;
+}
+
+export interface RelatedTableInfo {
+  table: string;
+  referencedColumn: string;
+  displayColumn: string;
+  columns: string[];
+}
+
+export interface ColumnValuesResult {
+  column: string;
+  values: ColumnValueOption[];
+  nullCount: number;
+  hasMore: boolean;
+  related?: RelatedTableInfo;
+}
+
+export interface ColumnValuesRequest {
+  schema?: string;
+  search?: string;
+  limit?: number;
+  filters?: RowFilter[];
+  rawWhere?: string;
+  displayColumn?: string;
+  lookupValues?: string[];
 }
 
 export interface RowPage {

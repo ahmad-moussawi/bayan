@@ -5,6 +5,8 @@ import {
   AlterTableRequest,
   BatchTableOperationRequest,
   CharsetInfo,
+  ColumnValuesRequest,
+  ColumnValuesResult,
   CreateDatabaseRequest,
   CreateSchemaRequest,
   CreateTableRequest,
@@ -285,6 +287,20 @@ export class DbApiService {
       this.http.get<RowPage>(
         `/api/v1/databases/${enc(database)}/tables/${enc(table)}/rows`,
         { params }
+      )
+    );
+  }
+
+  async queryColumnValues(
+    database: string,
+    table: string,
+    column: string,
+    req: ColumnValuesRequest = {}
+  ): Promise<ColumnValuesResult> {
+    return firstValueFrom(
+      this.http.post<ColumnValuesResult>(
+        `/api/v1/databases/${enc(database)}/tables/${enc(table)}/columns/${enc(column)}/values`,
+        req
       )
     );
   }

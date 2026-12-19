@@ -66,6 +66,9 @@ func (s *stubConn) DropProgrammable(context.Context, string, string, string, boo
 func (s *stubConn) QueryRows(context.Context, db.RowQueryRequest) (*db.RowPage, error) {
 	return nil, nil
 }
+func (s *stubConn) QueryColumnValues(context.Context, db.ColumnValuesRequest) (*db.ColumnValuesResult, error) {
+	return nil, nil
+}
 func (s *stubConn) InsertRow(context.Context, string, string, map[string]any) (int64, error) {
 	return 0, nil
 }

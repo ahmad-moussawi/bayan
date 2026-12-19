@@ -222,25 +222,46 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
               <button
                 type="button"
                 (click)="openChipValues(chipIdx)"
-                [title]="vals.join(' ' + comb + ' ')"
+                [title]="formatChipTooltip(filter)"
                 [attr.aria-expanded]="editingChipValIdx() === chipIdx"
                 class="flex min-w-0 items-center gap-1 px-2 py-0.5 font-mono text-[11px] hover:bg-[var(--bg-elevated)]"
               >
-                @if (vals.length === 0) {
+                @let totalChipTokens = vals.length + (filter.includeNull ? 1 : 0);
+                @if (totalChipTokens === 0) {
                   <span class="italic text-[var(--text-muted)]">(empty)</span>
-                } @else if (vals.length === 1) {
-                  <span class="max-w-36 truncate">{{ formatDisplayVal(vals[0]) }}</span>
-                } @else if (vals.length <= 3) {
+                } @else if (totalChipTokens === 1) {
+                  @if (filter.includeNull && vals.length === 0) {
+                    <span class="italic text-[var(--text-muted)]">(NULL)</span>
+                  } @else {
+                    @let hint = getFKHint(filter.column, vals[0]);
+                    <span class="max-w-36 truncate">{{ formatDisplayVal(vals[0]) }}</span>
+                    @if (hint) {
+                      <span class="max-w-28 truncate font-sans text-[10px] text-[var(--text-muted)]">{{ hint }}</span>
+                    }
+                  }
+                } @else if (totalChipTokens <= 3) {
                   @for (v of vals; track $index; let vi = $index) {
                     @if (vi > 0) {
                       <span class="font-sans text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                         {{ comb }}
                       </span>
                     }
+                    @let hint = getFKHint(filter.column, v);
                     <span class="max-w-24 truncate">{{ formatDisplayVal(v) }}</span>
+                    @if (hint) {
+                      <span class="max-w-20 truncate font-sans text-[10px] text-[var(--text-muted)]">{{ hint }}</span>
+                    }
+                  }
+                  @if (filter.includeNull) {
+                    @if (vals.length > 0) {
+                      <span class="font-sans text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                        OR
+                      </span>
+                    }
+                    <span class="italic text-[var(--text-muted)]">(NULL)</span>
                   }
                 } @else {
-                  <span>{{ vals.length }} values</span>
+                  <span>{{ totalChipTokens }} values</span>
                 }
               </button>
 
@@ -298,15 +319,32 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
                   </div>
                 </div>
 
-                @if (vals.length > 0) {
+                @if (vals.length > 0 || filter.includeNull) {
                   <div class="mb-2 flex max-h-24 flex-wrap gap-1 overflow-y-auto">
                     @for (v of vals; track $index; let vi = $index) {
-                      <span class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[11px]">
-                        <span class="max-w-44 truncate">{{ formatDisplayVal(v) }}</span>
+                      @let hint = getFKHint(filter.column, v);
+                      <span class="inline-flex max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[11px]">
+                        <span class="max-w-32 truncate">{{ formatDisplayVal(v) }}</span>
+                        @if (hint) {
+                          <span class="max-w-24 truncate font-sans text-[10px] text-[var(--text-muted)]">{{ hint }}</span>
+                        }
                         <button
                           type="button"
                           (click)="removeChipValue(chipIdx, vi)"
                           aria-label="Remove value"
+                          class="shrink-0 text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400"
+                        >
+                          <svg lucideX [size]="11"></svg>
+                        </button>
+                      </span>
+                    }
+                    @if (filter.includeNull) {
+                      <span class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] italic text-[var(--text-muted)]">
+                        <span>(NULL)</span>
+                        <button
+                          type="button"
+                          (click)="removeChipIncludeNull(chipIdx)"
+                          aria-label="Remove NULL filter"
                           class="text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400"
                         >
                           <svg lucideX [size]="11"></svg>
@@ -663,6 +701,7 @@ export class TableFilterBarComponent {
   readonly rawWhere = input<string>('');
   readonly pageColumns = input<ResultColumn[]>([]);
   readonly pageRows = input<unknown[][]>([]);
+  readonly fkHints = input<Record<string, Record<string, string>>>({});
   readonly triggerOrigin = input<CdkOverlayOrigin | undefined>(undefined);
 
   readonly filtersChange = output<RowFilter[]>();
@@ -736,11 +775,32 @@ export class TableFilterBarComponent {
     return !!this.getOperatorDef(op).unary;
   }
 
+  getFKHint(colName: string, val: string): string | null {
+    const colMap = this.fkHints()[colName];
+    if (!colMap) {
+      return null;
+    }
+    const hint = colMap[val];
+    return hint !== undefined && hint !== '' ? hint : null;
+  }
+
+  formatChipTooltip(filter: RowFilter): string {
+    const comb = this.getCombiner(filter);
+    const parts = this.getValues(filter).map((v) => {
+      const hint = this.getFKHint(filter.column, v);
+      return hint ? `${v} (${hint})` : v;
+    });
+    if (filter.includeNull) {
+      parts.push('(NULL)');
+    }
+    return parts.join(` ${comb} `);
+  }
+
   getValues(filter: RowFilter): string[] {
     if (filter.values && filter.values.length > 0) {
       return filter.values;
     }
-    if (filter.value !== undefined) {
+    if (filter.value !== undefined && !(filter.includeNull && filter.value === '')) {
       return [filter.value];
     }
     return [];
@@ -1072,13 +1132,17 @@ export class TableFilterBarComponent {
       return;
     }
 
-    this.updateFilterAt(chipIdx, {
+    const next: RowFilter = {
       ...curr,
       operator: def.op,
       value: vals[0],
       values: vals,
       combiner: curr.combiner ?? def.defaultCombiner,
-    });
+    };
+    if (def.op !== '=' && def.op !== '!=') {
+      delete next.includeNull;
+    }
+    this.updateFilterAt(chipIdx, next);
   }
 
   openChipValues(chipIdx: number): void {
@@ -1135,12 +1199,14 @@ export class TableFilterBarComponent {
     const op = this.pendingOperatorOverride ?? curr.operator;
     this.pendingOperatorOverride = null;
     this.chipInputText.set('');
+    const upperOp = op.trim().toUpperCase();
     this.updateFilterAt(chipIdx, {
       column: curr.column,
       operator: op,
       value: nextVals[0],
       values: nextVals,
       combiner: curr.combiner ?? this.getOperatorDef(op).defaultCombiner,
+      ...(curr.includeNull && (upperOp === '=' || upperOp === '!=') ? { includeNull: true } : {}),
     });
     queueMicrotask(() => this.chipValueInputRef()?.nativeElement.focus());
   }
@@ -1152,6 +1218,13 @@ export class TableFilterBarComponent {
     }
     const nextVals = this.getValues(curr).filter((_, i) => i !== valIdx);
     if (nextVals.length === 0) {
+      if (curr.includeNull) {
+        this.updateFilterAt(chipIdx, {
+          column: curr.column,
+          operator: 'IS NULL',
+        });
+        return;
+      }
       this.closeAllPopovers();
       this.removeFilter(chipIdx);
       return;
@@ -1164,6 +1237,27 @@ export class TableFilterBarComponent {
     });
   }
 
+  removeChipIncludeNull(chipIdx: number): void {
+    const curr = this.filters()[chipIdx];
+    if (!curr) {
+      return;
+    }
+    const vals = this.getValues(curr);
+    if (vals.length === 0) {
+      this.closeAllPopovers();
+      this.removeFilter(chipIdx);
+      return;
+    }
+    const next: RowFilter = {
+      ...curr,
+      value: vals[0],
+      values: vals,
+      combiner: this.getCombiner(curr),
+    };
+    delete next.includeNull;
+    this.updateFilterAt(chipIdx, next);
+  }
+
   toggleChipSuggestedValue(chipIdx: number, val: string): void {
     const curr = this.filters()[chipIdx];
     if (!curr) {
@@ -1173,18 +1267,27 @@ export class TableFilterBarComponent {
     const exists = vals.includes(val);
     const nextVals = exists ? vals.filter((v) => v !== val) : [...vals, val];
     if (nextVals.length === 0) {
+      if (curr.includeNull) {
+        this.updateFilterAt(chipIdx, {
+          column: curr.column,
+          operator: 'IS NULL',
+        });
+        return;
+      }
       this.closeAllPopovers();
       this.removeFilter(chipIdx);
       return;
     }
     const op = this.pendingOperatorOverride ?? curr.operator;
     this.pendingOperatorOverride = null;
+    const upperOp = op.trim().toUpperCase();
     this.updateFilterAt(chipIdx, {
       column: curr.column,
       operator: op,
       value: nextVals[0],
       values: nextVals,
       combiner: curr.combiner ?? this.getOperatorDef(op).defaultCombiner,
+      ...(curr.includeNull && (upperOp === '=' || upperOp === '!=') ? { includeNull: true } : {}),
     });
   }
 

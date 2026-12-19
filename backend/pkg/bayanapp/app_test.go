@@ -76,6 +76,9 @@ func (noopConn) DropProgrammable(context.Context, string, string, string, bool) 
 func (noopConn) QueryRows(context.Context, db.RowQueryRequest) (*db.RowPage, error) {
 	return nil, nil
 }
+func (noopConn) QueryColumnValues(context.Context, db.ColumnValuesRequest) (*db.ColumnValuesResult, error) {
+	return nil, nil
+}
 func (noopConn) InsertRow(context.Context, string, string, map[string]any) (int64, error) {
 	return 0, nil
 }

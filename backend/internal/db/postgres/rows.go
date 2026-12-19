@@ -251,6 +251,10 @@ func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter, rawWhere s
 		}
 
 		vals := f.Values
+		if f.IncludeNull && op == "=" && len(vals) == 0 && f.Value == "" {
+			parts = append(parts, quotedCol+" IS NULL")
+			continue
+		}
 		if len(vals) == 0 {
 			vals = []string{f.Value}
 		}
@@ -263,42 +267,43 @@ func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter, rawWhere s
 			return "", nil, fmt.Errorf("%w: unsupported combiner %q", db.ErrInvalidInput, f.Combiner)
 		}
 
-		if len(vals) == 1 {
+		var pred string
+		switch {
+		case len(vals) == 1:
 			args = append(args, nil)
 			predSQL, arg := buildSinglePredicate(quotedCol, op, vals[0], len(args))
 			args[len(args)-1] = arg
-			parts = append(parts, predSQL)
-			continue
-		}
-
-		if op == "=" && combiner == "OR" {
+			pred = predSQL
+		case op == "=" && combiner == "OR":
 			placeholders := make([]string, len(vals))
 			for i, v := range vals {
 				args = append(args, v)
 				placeholders[i] = "$" + strconv.Itoa(len(args))
 			}
-			parts = append(parts, quotedCol+" IN ("+strings.Join(placeholders, ", ")+")")
-			continue
-		}
-
-		if op == "!=" && combiner == "AND" {
+			pred = quotedCol + " IN (" + strings.Join(placeholders, ", ") + ")"
+		case op == "!=" && combiner == "AND":
 			placeholders := make([]string, len(vals))
 			for i, v := range vals {
 				args = append(args, v)
 				placeholders[i] = "$" + strconv.Itoa(len(args))
 			}
-			parts = append(parts, quotedCol+" NOT IN ("+strings.Join(placeholders, ", ")+")")
-			continue
+			pred = quotedCol + " NOT IN (" + strings.Join(placeholders, ", ") + ")"
+		default:
+			subParts := make([]string, 0, len(vals))
+			for _, v := range vals {
+				args = append(args, nil)
+				predSQL, arg := buildSinglePredicate(quotedCol, op, v, len(args))
+				args[len(args)-1] = arg
+				subParts = append(subParts, predSQL)
+			}
+			pred = "(" + strings.Join(subParts, " "+combiner+" ") + ")"
 		}
 
-		subParts := make([]string, 0, len(vals))
-		for _, v := range vals {
-			args = append(args, nil)
-			predSQL, arg := buildSinglePredicate(quotedCol, op, v, len(args))
-			args[len(args)-1] = arg
-			subParts = append(subParts, predSQL)
+		if f.IncludeNull && (op == "=" || op == "!=") {
+			parts = append(parts, "("+pred+" OR "+quotedCol+" IS NULL)")
+		} else {
+			parts = append(parts, pred)
 		}
-		parts = append(parts, "("+strings.Join(subParts, " "+combiner+" ")+")")
 	}
 	if cleanedRaw != "" {
 		parts = append(parts, "("+cleanedRaw+")")
@@ -721,6 +726,277 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 		Page:       page,
 		PageSize:   pageSize,
 		PrimaryKey: primaryKeyColumns(schema),
+	}, nil
+}
+
+func pgColumnGroupExpr(colMeta *db.ColumnInfo) string {
+	qCol := QuoteIdentifier(colMeta.Name)
+	if strings.EqualFold(strings.TrimSpace(colMeta.Type), "json") {
+		return "CAST(" + qCol + " AS TEXT)"
+	}
+	return qCol
+}
+
+func buildColumnValuesSQL(
+	schema *db.TableSchema,
+	colMeta *db.ColumnInfo,
+	otherFilters []db.RowFilter,
+	rawWhere string,
+	search string,
+	limit int,
+	refTableQualified string,
+	refCol string,
+	displayCol string,
+) (nullSQL string, nullArgs []any, valuesSQL string, valuesArgs []any, err error) {
+	whereSQL, whereArgs, err := buildWhereClause(schema, otherFilters, rawWhere)
+	if err != nil {
+		return "", nil, "", nil, err
+	}
+
+	tbl := qualifiedRelation(schema.Schema, schema.Name)
+	qCol := QuoteIdentifier(colMeta.Name)
+	colExpr := pgColumnGroupExpr(colMeta)
+
+	nullArgs = append([]any(nil), whereArgs...)
+	if whereSQL == "" {
+		nullSQL = fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s IS NULL", tbl, qCol)
+	} else {
+		nullSQL = fmt.Sprintf("SELECT COUNT(*) FROM %s%s AND %s IS NULL", tbl, whereSQL, qCol)
+	}
+
+	notNullWhere := fmt.Sprintf(" WHERE %s IS NOT NULL", qCol)
+	if whereSQL != "" {
+		notNullWhere = fmt.Sprintf("%s AND %s IS NOT NULL", whereSQL, qCol)
+	}
+
+	trimmedSearch := strings.TrimSpace(search)
+	limitPlusOne := limit + 1
+	valuesArgs = append([]any(nil), whereArgs...)
+
+	if refTableQualified != "" && refCol != "" && displayCol != "" {
+		qRefCol := QuoteIdentifier(refCol)
+		qDispCol := QuoteIdentifier(displayCol)
+		searchClause := ""
+		if trimmedSearch != "" {
+			pattern := "%" + likeLiteralReplacer.Replace(trimmedSearch) + "%"
+			valuesArgs = append(valuesArgs, pattern)
+			ph := "$" + strconv.Itoa(len(valuesArgs))
+			searchClause = fmt.Sprintf(
+				" WHERE CAST(_g._val AS TEXT) ILIKE %s ESCAPE '!' OR CAST(_r.%s AS TEXT) ILIKE %s ESCAPE '!'",
+				ph, qDispCol, ph,
+			)
+		}
+		valuesSQL = fmt.Sprintf(
+			"SELECT _g._val, MIN(CAST(_r.%s AS TEXT)) AS _lbl, _g._cnt FROM (SELECT %s AS _val, COUNT(*) AS _cnt FROM %s%s GROUP BY %s) AS _g LEFT JOIN %s AS _r ON _g._val = _r.%s%s GROUP BY _g._val, _g._cnt ORDER BY _g._val ASC LIMIT %d",
+			qDispCol, colExpr, tbl, notNullWhere, colExpr, refTableQualified, qRefCol, searchClause, limitPlusOne,
+		)
+		return nullSQL, nullArgs, valuesSQL, valuesArgs, nil
+	}
+
+	searchClause := ""
+	if trimmedSearch != "" {
+		pattern := "%" + likeLiteralReplacer.Replace(trimmedSearch) + "%"
+		valuesArgs = append(valuesArgs, pattern)
+		ph := "$" + strconv.Itoa(len(valuesArgs))
+		searchClause = fmt.Sprintf(" AND CAST(%s AS TEXT) ILIKE %s ESCAPE '!'", colExpr, ph)
+	}
+	valuesSQL = fmt.Sprintf(
+		"SELECT %s AS _val, COUNT(*) AS _cnt FROM %s%s%s GROUP BY %s ORDER BY _val ASC LIMIT %d",
+		colExpr, tbl, notNullWhere, searchClause, colExpr, limitPlusOne,
+	)
+	return nullSQL, nullArgs, valuesSQL, valuesArgs, nil
+}
+
+func buildFKLookupSQL(refTableQualified, refCol, displayCol string, values []string) (string, []any) {
+	qRefCol := QuoteIdentifier(refCol)
+	qDispCol := QuoteIdentifier(displayCol)
+	phs := make([]string, len(values))
+	args := make([]any, len(values))
+	for i, v := range values {
+		phs[i] = "$" + strconv.Itoa(i+1)
+		args[i] = v
+	}
+	sqlStr := fmt.Sprintf(
+		"SELECT _r.%s, CAST(_r.%s AS TEXT) FROM %s AS _r WHERE _r.%s IN (%s)",
+		qRefCol, qDispCol, refTableQualified, qRefCol, strings.Join(phs, ", "),
+	)
+	return sqlStr, args
+}
+
+func (c *Conn) QueryColumnValues(ctx context.Context, req db.ColumnValuesRequest) (*db.ColumnValuesResult, error) {
+	schemaName := resolveSchema(ctx, req.Schema)
+	schemaCtx := db.WithSchema(ctx, schemaName)
+	schema, err := c.GetTableSchema(schemaCtx, req.Database, req.Table)
+	if err != nil {
+		return nil, err
+	}
+	var colMeta *db.ColumnInfo
+	for i := range schema.Columns {
+		if schema.Columns[i].Name == req.Column {
+			colMeta = &schema.Columns[i]
+			break
+		}
+	}
+	if colMeta == nil {
+		return nil, fmt.Errorf("%w: unknown column %q", db.ErrInvalidInput, req.Column)
+	}
+	if db.IsBinaryColumnType(colMeta.Type) {
+		return &db.ColumnValuesResult{Column: req.Column, Values: []db.ColumnValueOption{}}, nil
+	}
+
+	var (
+		related           *db.RelatedTableInfo
+		refTableQualified string
+		refCol            string
+		displayCol        string
+		refColMeta        db.ResultColumn
+	)
+	if fk := db.FindForeignKeyForColumn(schema, req.Column); fk != nil {
+		refSchemaName, refTbl := db.SplitQualifiedTable(fk.ReferencedTable, schema.Schema)
+		refCtx := db.WithSchema(ctx, refSchemaName)
+		if refSchema, refErr := c.GetTableSchema(refCtx, req.Database, refTbl); refErr == nil && refSchema != nil {
+			disp, allCols, dispErr := db.ValidateDisplayColumn(refSchema, req.DisplayColumn, fk.ReferencedColumn)
+			if dispErr != nil {
+				return nil, dispErr
+			}
+			if disp != "" {
+				related = &db.RelatedTableInfo{
+					Table:            fk.ReferencedTable,
+					ReferencedColumn: fk.ReferencedColumn,
+					DisplayColumn:    disp,
+					Columns:          allCols,
+				}
+				refTableQualified = qualifiedRelation(refSchemaName, refTbl)
+				refCol = fk.ReferencedColumn
+				displayCol = disp
+				for _, rc := range refSchema.Columns {
+					if rc.Name == fk.ReferencedColumn {
+						refColMeta = db.ResultColumn{Name: rc.Name, Type: rc.Type}
+						break
+					}
+				}
+			}
+		}
+	}
+
+	p, err := c.poolForDB(ctx, req.Database)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(req.LookupValues) > 0 {
+		if related == nil {
+			return &db.ColumnValuesResult{Column: req.Column, Values: []db.ColumnValueOption{}}, nil
+		}
+		lookupVals := db.DedupeStrings(req.LookupValues, 500)
+		lookupSQL, lookupArgs := buildFKLookupSQL(refTableQualified, refCol, displayCol, lookupVals)
+		rows, err := p.Query(ctx, lookupSQL, lookupArgs...)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: lookup foreign key labels: %w", err)
+		}
+		defer rows.Close()
+
+		seen := make(map[string]struct{}, len(lookupVals))
+		opts := make([]db.ColumnValueOption, 0, len(lookupVals))
+		for rows.Next() {
+			vals, scanErr := rows.Values()
+			if scanErr != nil {
+				return nil, fmt.Errorf("postgres: scan foreign key label: %w", scanErr)
+			}
+			if len(vals) < 2 {
+				continue
+			}
+			normKey := normalizePGValue(vals[0], refColMeta)
+			keyStr := ""
+			if normKey != nil {
+				keyStr = fmt.Sprint(normKey)
+			}
+			if _, exists := seen[keyStr]; exists {
+				continue
+			}
+			if vals[1] != nil {
+				seen[keyStr] = struct{}{}
+				opts = append(opts, db.ColumnValueOption{Value: keyStr, Label: fmt.Sprint(vals[1])})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("postgres: iterate foreign key labels: %w", err)
+		}
+		return &db.ColumnValuesResult{
+			Column:  req.Column,
+			Values:  opts,
+			Related: related,
+		}, nil
+	}
+
+	limit := db.NormalizeColumnValuesLimit(req.Limit)
+	otherFilters := db.FilterExcludingColumn(req.Filters, req.Column)
+	nullSQL, nullArgs, valuesSQL, valuesArgs, err := buildColumnValuesSQL(
+		schema, colMeta, otherFilters, req.RawWhere, req.Search, limit,
+		refTableQualified, refCol, displayCol,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var nullCount int64
+	if err := p.QueryRow(ctx, nullSQL, nullArgs...).Scan(&nullCount); err != nil {
+		return nil, fmt.Errorf("postgres: count null column values: %w", err)
+	}
+
+	rows, err := p.Query(ctx, valuesSQL, valuesArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: query distinct column values: %w", err)
+	}
+	defer rows.Close()
+
+	valMeta := db.ResultColumn{Name: colMeta.Name, Type: colMeta.Type}
+	opts := make([]db.ColumnValueOption, 0)
+	for rows.Next() {
+		vals, scanErr := rows.Values()
+		if scanErr != nil {
+			return nil, fmt.Errorf("postgres: scan distinct column value: %w", scanErr)
+		}
+		normVal := normalizePGValue(vals[0], valMeta)
+		valStr := ""
+		if normVal != nil {
+			valStr = fmt.Sprint(normVal)
+		}
+		opt := db.ColumnValueOption{Value: valStr}
+		if related != nil && len(vals) >= 3 {
+			if vals[1] != nil {
+				opt.Label = fmt.Sprint(vals[1])
+			}
+			if cVal, ok := vals[2].(int64); ok {
+				opt.Count = cVal
+			} else if vals[2] != nil {
+				opt.Count, _ = strconv.ParseInt(fmt.Sprint(vals[2]), 10, 64)
+			}
+		} else if len(vals) >= 2 {
+			if cVal, ok := vals[1].(int64); ok {
+				opt.Count = cVal
+			} else if vals[1] != nil {
+				opt.Count, _ = strconv.ParseInt(fmt.Sprint(vals[1]), 10, 64)
+			}
+		}
+		opts = append(opts, opt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: iterate distinct column values: %w", err)
+	}
+
+	hasMore := false
+	if len(opts) > limit {
+		hasMore = true
+		opts = opts[:limit]
+	}
+
+	return &db.ColumnValuesResult{
+		Column:    req.Column,
+		Values:    opts,
+		NullCount: nullCount,
+		HasMore:   hasMore,
+		Related:   related,
 	}, nil
 }
 

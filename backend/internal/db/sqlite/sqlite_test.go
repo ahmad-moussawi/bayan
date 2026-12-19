@@ -715,4 +715,175 @@ func TestSplitterCommentsAndGzipImportErrorProgress(t *testing.T) {
 	}
 }
 
+func TestQueryColumnValuesAndFKLookup(t *testing.T) {
+	ctx := context.Background()
+	dbFile := filepath.Join(t.TempDir(), "colvals.sqlite")
+	c := openTestSQLite(t, dbFile, true, false)
+
+	_, err := c.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL: `
+			CREATE TABLE accounts (
+				id INTEGER PRIMARY KEY,
+				name TEXT NOT NULL,
+				code TEXT NOT NULL
+			);
+			INSERT INTO accounts VALUES (1, 'Acme Corp', 'ACM'), (2, 'Beta LLC', 'BET'), (3, 'Gamma Inc', 'GAM');
+			CREATE TABLE invoices (
+				id INTEGER PRIMARY KEY,
+				account_id INTEGER REFERENCES accounts(id),
+				status TEXT NOT NULL
+			);
+			INSERT INTO invoices VALUES
+				(1, 1, 'paid'),
+				(2, 1, 'paid'),
+				(3, 2, 'pending'),
+				(4, 3, 'paid'),
+				(5, NULL, 'paid'),
+				(6, NULL, 'pending');
+		`,
+	}, nil)
+	if err != nil {
+		t.Fatalf("setup schema: %v", err)
+	}
+
+	// 1. Cascading filter exclusion:
+	// Filtering status = 'paid' narrows account_id options to {1, 3} + nullCount=1.
+	// Passing an existing filter on account_id itself still returns all sibling account_ids.
+	res, err := c.QueryColumnValues(ctx, db.ColumnValuesRequest{
+		Database: "main",
+		Table:    "invoices",
+		Column:   "account_id",
+		Filters: []db.RowFilter{
+			{Column: "status", Operator: "=", Value: "paid"},
+			{Column: "account_id", Operator: "=", Values: []string{"1"}, Combiner: "OR"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("QueryColumnValues account_id: %v", err)
+	}
+	if res.Related == nil || res.Related.Table != "accounts" || res.Related.DisplayColumn != "name" {
+		t.Fatalf("unexpected Related metadata: %+v", res.Related)
+	}
+	wantCols := []string{"id", "name", "code"}
+	if strings.Join(res.Related.Columns, ",") != strings.Join(wantCols, ",") {
+		t.Fatalf("related columns = %v, want %v", res.Related.Columns, wantCols)
+	}
+	if res.NullCount != 1 {
+		t.Fatalf("NullCount = %d, want 1", res.NullCount)
+	}
+	if len(res.Values) != 2 || res.Values[0].Value != "1" || res.Values[0].Label != "Acme Corp" || res.Values[0].Count != 2 ||
+		res.Values[1].Value != "3" || res.Values[1].Label != "Gamma Inc" || res.Values[1].Count != 1 {
+		t.Fatalf("unexpected values: %+v", res.Values)
+	}
+
+	// 2. Search matches related FK label ('gam') as well as raw FK value ('2').
+	byLabel, err := c.QueryColumnValues(ctx, db.ColumnValuesRequest{
+		Database: "main",
+		Table:    "invoices",
+		Column:   "account_id",
+		Search:   "gam",
+	})
+	if err != nil || len(byLabel.Values) != 1 || byLabel.Values[0].Value != "3" {
+		t.Fatalf("search by FK label failed: res=%+v err=%v", byLabel, err)
+	}
+	byID, err := c.QueryColumnValues(ctx, db.ColumnValuesRequest{
+		Database: "main",
+		Table:    "invoices",
+		Column:   "account_id",
+		Search:   "2",
+	})
+	if err != nil || len(byID.Values) != 1 || byID.Values[0].Label != "Beta LLC" {
+		t.Fatalf("search by FK id failed: res=%+v err=%v", byID, err)
+	}
+
+	// 3. Switching DisplayColumn to 'code'.
+	byCode, err := c.QueryColumnValues(ctx, db.ColumnValuesRequest{
+		Database:      "main",
+		Table:         "invoices",
+		Column:        "account_id",
+		DisplayColumn: "code",
+	})
+	if err != nil || byCode.Related == nil || byCode.Related.DisplayColumn != "code" || byCode.Values[0].Label != "ACM" {
+		t.Fatalf("displayColumn switch failed: res=%+v err=%v", byCode, err)
+	}
+
+	// 4. IncludeNull + multi-value '=' with OR via QueryRows.
+	page, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database: "main",
+		Table:    "invoices",
+		Page:     1,
+		PageSize: 10,
+		Filters: []db.RowFilter{
+			{Column: "account_id", Operator: "=", Values: []string{"1"}, Combiner: "OR", IncludeNull: true},
+		},
+	})
+	if err != nil || page.TotalRows != 4 {
+		t.Fatalf("QueryRows IncludeNull failed: total=%d err=%v", page.TotalRows, err)
+	}
+
+	// 5. Multi-value '=' with OR and multiple values.
+	multi, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database: "main",
+		Table:    "invoices",
+		Page:     1,
+		PageSize: 10,
+		Filters: []db.RowFilter{
+			{Column: "account_id", Operator: "=", Values: []string{"1", "2"}, Combiner: "OR"},
+		},
+	})
+	if err != nil || multi.TotalRows != 3 {
+		t.Fatalf("QueryRows multi-value OR failed: total=%d err=%v", multi.TotalRows, err)
+	}
+
+	// 6. LookupValues fast path.
+	lk, err := c.QueryColumnValues(ctx, db.ColumnValuesRequest{
+		Database:      "main",
+		Table:         "invoices",
+		Column:        "account_id",
+		DisplayColumn: "code",
+		LookupValues:  []string{"1", "3", "1"},
+	})
+	if err != nil || len(lk.Values) != 2 {
+		t.Fatalf("LookupValues failed: res=%+v err=%v", lk, err)
+	}
+	found := map[string]string{}
+	for _, v := range lk.Values {
+		found[v.Value] = v.Label
+	}
+	if found["1"] != "ACM" || found["3"] != "GAM" {
+		t.Fatalf("LookupValues labels = %+v", found)
+	}
+
+	// 7. HasMore detection with Limit=1.
+	limited, err := c.QueryColumnValues(ctx, db.ColumnValuesRequest{
+		Database: "main",
+		Table:    "invoices",
+		Column:   "account_id",
+		Limit:    1,
+	})
+	if err != nil || !limited.HasMore || len(limited.Values) != 1 {
+		t.Fatalf("HasMore failed: res=%+v err=%v", limited, err)
+	}
+
+	// 8. Invalid column / displayColumn rejected.
+	if _, err := c.QueryColumnValues(ctx, db.ColumnValuesRequest{Database: "main", Table: "invoices", Column: "nonexistent"}); err == nil {
+		t.Fatal("expected error for unknown column")
+	}
+	if _, err := c.QueryColumnValues(ctx, db.ColumnValuesRequest{Database: "main", Table: "invoices", Column: "account_id", DisplayColumn: "nonexistent"}); err == nil {
+		t.Fatal("expected error for unknown displayColumn")
+	}
+
+	// 9. IncludeNull with != and empty value produces valid SQL (no NOT IN ()).
+	neSQL, neArgs, err := buildWhereClause(&db.TableSchema{
+		Columns: []db.ColumnInfo{{Name: "account_id", Type: "INTEGER"}},
+	}, []db.RowFilter{{Column: "account_id", Operator: "!=", IncludeNull: true}}, "")
+	if err != nil {
+		t.Fatalf("buildWhereClause != IncludeNull err: %v", err)
+	}
+	if neSQL != `("account_id" != ? OR "account_id" IS NULL)` || len(neArgs) != 1 || neArgs[0] != "" {
+		t.Fatalf("neSQL=%q neArgs=%#v", neSQL, neArgs)
+	}
+}
+
 func ptrString(s string) *string { return &s }

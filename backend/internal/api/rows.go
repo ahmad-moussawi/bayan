@@ -2,12 +2,24 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"bayan/internal/db"
 )
+
+type columnValuesRequest struct {
+	Schema        string         `json:"schema,omitempty"`
+	Search        string         `json:"search,omitempty"`
+	Limit         int            `json:"limit,omitempty"`
+	Filters       []db.RowFilter `json:"filters,omitempty"`
+	RawWhere      string         `json:"rawWhere,omitempty"`
+	DisplayColumn string         `json:"displayColumn,omitempty"`
+	LookupValues  []string       `json:"lookupValues,omitempty"`
+}
 
 type insertRowRequest struct {
 	Schema string         `json:"schema,omitempty"`
@@ -136,6 +148,39 @@ func handleDeleteRows() http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]int64{"rowsAffected": affected})
+	}
+}
+
+func handleQueryColumnValues() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFromContext(r.Context())
+
+		var req columnValuesRequest
+		if r.Body != nil {
+			if err := decodeJSON(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+				writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+				return
+			}
+		}
+
+		schema := firstNonEmpty(req.Schema, r.URL.Query().Get("schema"))
+		res, err := sess.Conn.QueryColumnValues(r.Context(), db.ColumnValuesRequest{
+			Database:      r.PathValue("db"),
+			Schema:        schema,
+			Table:         r.PathValue("table"),
+			Column:        r.PathValue("column"),
+			Search:        req.Search,
+			Limit:         req.Limit,
+			Filters:       req.Filters,
+			RawWhere:      strings.TrimSpace(req.RawWhere),
+			DisplayColumn: strings.TrimSpace(req.DisplayColumn),
+			LookupValues:  req.LookupValues,
+		})
+		if err != nil {
+			writeDBError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 	}
 }
 

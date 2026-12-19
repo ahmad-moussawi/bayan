@@ -37,6 +37,7 @@ type fakeConn struct {
 	lastBatchReq      db.BatchTableOperationRequest
 	lastExportReq     db.ExportRequest
 	lastRowQueryReq   db.RowQueryRequest
+	lastColValuesReq  db.ColumnValuesRequest
 	killedID          atomic.Uint64
 	blockQuery        chan struct{}
 	importEntered     chan struct{}
@@ -135,6 +136,23 @@ func (f *fakeConn) QueryRows(_ context.Context, req db.RowQueryRequest) (*db.Row
 		Page:       1,
 		PageSize:   50,
 		PrimaryKey: []string{"id"},
+	}, nil
+}
+func (f *fakeConn) QueryColumnValues(_ context.Context, req db.ColumnValuesRequest) (*db.ColumnValuesResult, error) {
+	f.lastColValuesReq = req
+	return &db.ColumnValuesResult{
+		Column: req.Column,
+		Values: []db.ColumnValueOption{
+			{Value: "1", Label: "Acme Corp", Count: 5},
+			{Value: "2", Label: "Beta LLC", Count: 3},
+		},
+		NullCount: 1,
+		Related: &db.RelatedTableInfo{
+			Table:            "accounts",
+			ReferencedColumn: "id",
+			DisplayColumn:    firstNonEmpty(req.DisplayColumn, "name"),
+			Columns:          []string{"id", "name", "code"},
+		},
 	}, nil
 }
 func (f *fakeConn) InsertRow(context.Context, string, string, map[string]any) (int64, error) {
@@ -1300,5 +1318,87 @@ func TestBatchTableOperationsAndAdvancedExportParams(t *testing.T) {
 	h.ServeHTTP(cancelExpRec, cancelExpReq)
 	if cancelExpRec.Code != http.StatusOK || !strings.Contains(cancelExpRec.Body.String(), `"cancelled":true`) {
 		t.Fatalf("cancel export status = %d body=%s", cancelExpRec.Code, cancelExpRec.Body.String())
+	}
+}
+
+func TestQueryColumnValuesEndpoint(t *testing.T) {
+	fc := &fakeConn{}
+	db.Register("mysql", &fakeDriver{conn: fc})
+	cfg := &config.Config{Mode: config.ModeLocal, ReadOnly: true}
+	sessions := session.NewManager(15*time.Minute, time.Minute)
+	defer sessions.CloseAll()
+
+	h := NewHandlerWithSecrets(cfg, sessions, secrets.DisabledStore{}, nil)
+
+	// Log in as read-only session
+	loginBody := `{"engine":"mysql","host":"127.0.0.1","port":3306,"username":"ro"}`
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(loginBody))
+	loginReq.Host = "127.0.0.1:8080"
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var authResp struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &authResp); err != nil {
+		t.Fatal(err)
+	}
+	var sessCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			sessCookie = c
+		}
+	}
+	if sessCookie == nil {
+		t.Fatal("missing session cookie")
+	}
+
+	payload := `{
+		"schema": "public",
+		"search": "ac",
+		"limit": 50,
+		"displayColumn": "code",
+		"rawWhere": "id > 0",
+		"filters": [{"column":"status","operator":"=","value":"paid","includeNull":true}],
+		"lookupValues": ["1","2"]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/databases/app/tables/invoices/columns/account_id/values", strings.NewReader(payload))
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Bayan-CSRF", authResp.CSRFToken)
+	req.AddCookie(sessCookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	got := fc.lastColValuesReq
+	if got.Database != "app" || got.Schema != "public" || got.Table != "invoices" || got.Column != "account_id" ||
+		got.Search != "ac" || got.Limit != 50 || got.DisplayColumn != "code" || got.RawWhere != "id > 0" ||
+		len(got.Filters) != 1 || !got.Filters[0].IncludeNull || len(got.LookupValues) != 2 {
+		t.Fatalf("unexpected ColumnValuesRequest forwarded: %+v", got)
+	}
+
+	var resp db.ColumnValuesResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Related == nil || resp.Related.DisplayColumn != "code" || resp.NullCount != 1 || len(resp.Values) != 2 {
+		t.Fatalf("unexpected response payload: %+v", resp)
+	}
+
+	// Empty POST body is also allowed
+	emptyReq := httptest.NewRequest(http.MethodPost, "/api/v1/databases/app/tables/invoices/columns/status/values", nil)
+	emptyReq.Host = "127.0.0.1:8080"
+	emptyReq.Header.Set("X-Bayan-CSRF", authResp.CSRFToken)
+	emptyReq.AddCookie(sessCookie)
+	emptyRec := httptest.NewRecorder()
+	h.ServeHTTP(emptyRec, emptyReq)
+	if emptyRec.Code != http.StatusOK {
+		t.Fatalf("empty POST status = %d body=%s", emptyRec.Code, emptyRec.Body.String())
 	}
 }

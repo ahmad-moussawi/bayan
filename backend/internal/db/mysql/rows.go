@@ -202,6 +202,10 @@ func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter, rawWhere s
 		}
 
 		vals := f.Values
+		if f.IncludeNull && op == "=" && len(vals) == 0 && f.Value == "" {
+			parts = append(parts, quotedCol+" IS NULL")
+			continue
+		}
 		if len(vals) == 0 {
 			vals = []string{f.Value}
 		}
@@ -214,40 +218,41 @@ func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter, rawWhere s
 			return "", nil, fmt.Errorf("%w: unsupported combiner %q", db.ErrInvalidInput, f.Combiner)
 		}
 
-		if len(vals) == 1 {
+		var pred string
+		switch {
+		case len(vals) == 1:
 			predSQL, arg := buildSinglePredicate(quotedCol, op, vals[0])
-			parts = append(parts, predSQL)
+			pred = predSQL
 			args = append(args, arg)
-			continue
-		}
-
-		if op == "=" && combiner == "OR" {
+		case op == "=" && combiner == "OR":
 			placeholders := make([]string, len(vals))
 			for i, v := range vals {
 				placeholders[i] = "?"
 				args = append(args, v)
 			}
-			parts = append(parts, quotedCol+" IN ("+strings.Join(placeholders, ", ")+")")
-			continue
-		}
-
-		if op == "!=" && combiner == "AND" {
+			pred = quotedCol + " IN (" + strings.Join(placeholders, ", ") + ")"
+		case op == "!=" && combiner == "AND":
 			placeholders := make([]string, len(vals))
 			for i, v := range vals {
 				placeholders[i] = "?"
 				args = append(args, v)
 			}
-			parts = append(parts, quotedCol+" NOT IN ("+strings.Join(placeholders, ", ")+")")
-			continue
+			pred = quotedCol + " NOT IN (" + strings.Join(placeholders, ", ") + ")"
+		default:
+			subParts := make([]string, 0, len(vals))
+			for _, v := range vals {
+				predSQL, arg := buildSinglePredicate(quotedCol, op, v)
+				subParts = append(subParts, predSQL)
+				args = append(args, arg)
+			}
+			pred = "(" + strings.Join(subParts, " "+combiner+" ") + ")"
 		}
 
-		subParts := make([]string, 0, len(vals))
-		for _, v := range vals {
-			predSQL, arg := buildSinglePredicate(quotedCol, op, v)
-			subParts = append(subParts, predSQL)
-			args = append(args, arg)
+		if f.IncludeNull && (op == "=" || op == "!=") {
+			parts = append(parts, "("+pred+" OR "+quotedCol+" IS NULL)")
+		} else {
+			parts = append(parts, pred)
 		}
-		parts = append(parts, "("+strings.Join(subParts, " "+combiner+" ")+")")
 	}
 	if cleanedRaw != "" {
 		parts = append(parts, "("+cleanedRaw+")")
@@ -516,6 +521,250 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 		Page:       page,
 		PageSize:   pageSize,
 		PrimaryKey: primaryKeyColumns(schema),
+	}, nil
+}
+
+func formatMySQLColumnValue(raw any, isBinary bool) string {
+	switch v := raw.(type) {
+	case nil:
+		return ""
+	case []byte:
+		if isBinary || !utf8.Valid(v) {
+			return fmt.Sprintf("[BLOB %d bytes]", len(v))
+		}
+		return string(v)
+	case time.Time:
+		return v.Format("2006-01-02 15:04:05")
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+func buildColumnValuesSQL(
+	schema *db.TableSchema,
+	column string,
+	otherFilters []db.RowFilter,
+	rawWhere string,
+	search string,
+	limit int,
+	refTableQualified string,
+	refCol string,
+	displayCol string,
+) (nullSQL string, nullArgs []any, valuesSQL string, valuesArgs []any, err error) {
+	whereSQL, whereArgs, err := buildWhereClause(schema, otherFilters, rawWhere)
+	if err != nil {
+		return "", nil, "", nil, err
+	}
+
+	tbl := qualifiedTable(schema.Database, schema.Name)
+	qCol := QuoteIdentifier(column)
+
+	nullArgs = append([]any(nil), whereArgs...)
+	if whereSQL == "" {
+		nullSQL = fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s IS NULL", tbl, qCol)
+	} else {
+		nullSQL = fmt.Sprintf("SELECT COUNT(*) FROM %s%s AND %s IS NULL", tbl, whereSQL, qCol)
+	}
+
+	notNullWhere := fmt.Sprintf(" WHERE %s IS NOT NULL", qCol)
+	if whereSQL != "" {
+		notNullWhere = fmt.Sprintf("%s AND %s IS NOT NULL", whereSQL, qCol)
+	}
+
+	trimmedSearch := strings.TrimSpace(search)
+	limitPlusOne := limit + 1
+	valuesArgs = append([]any(nil), whereArgs...)
+
+	if refTableQualified != "" && refCol != "" && displayCol != "" {
+		qRefCol := QuoteIdentifier(refCol)
+		qDispCol := QuoteIdentifier(displayCol)
+		searchClause := ""
+		if trimmedSearch != "" {
+			pattern := "%" + likeLiteralReplacer.Replace(trimmedSearch) + "%"
+			searchClause = " WHERE LOWER(CAST(_g._val AS CHAR)) LIKE LOWER(?) ESCAPE '!' OR LOWER(CAST(_r." + qDispCol + " AS CHAR)) LIKE LOWER(?) ESCAPE '!'"
+			valuesArgs = append(valuesArgs, pattern, pattern)
+		}
+		valuesSQL = fmt.Sprintf(
+			"SELECT _g._val, MIN(CAST(_r.%s AS CHAR)) AS _lbl, _g._cnt FROM (SELECT %s AS _val, COUNT(*) AS _cnt FROM %s%s GROUP BY %s) AS _g LEFT JOIN %s AS _r ON _g._val = _r.%s%s GROUP BY _g._val, _g._cnt ORDER BY _g._val ASC LIMIT %d",
+			qDispCol, qCol, tbl, notNullWhere, qCol, refTableQualified, qRefCol, searchClause, limitPlusOne,
+		)
+		return nullSQL, nullArgs, valuesSQL, valuesArgs, nil
+	}
+
+	searchClause := ""
+	if trimmedSearch != "" {
+		pattern := "%" + likeLiteralReplacer.Replace(trimmedSearch) + "%"
+		searchClause = " AND LOWER(CAST(" + qCol + " AS CHAR)) LIKE LOWER(?) ESCAPE '!'"
+		valuesArgs = append(valuesArgs, pattern)
+	}
+	valuesSQL = fmt.Sprintf(
+		"SELECT %s AS _val, COUNT(*) AS _cnt FROM %s%s%s GROUP BY %s ORDER BY _val ASC LIMIT %d",
+		qCol, tbl, notNullWhere, searchClause, qCol, limitPlusOne,
+	)
+	return nullSQL, nullArgs, valuesSQL, valuesArgs, nil
+}
+
+func buildFKLookupSQL(refTableQualified, refCol, displayCol string, values []string) (string, []any) {
+	qRefCol := QuoteIdentifier(refCol)
+	qDispCol := QuoteIdentifier(displayCol)
+	phs := make([]string, len(values))
+	args := make([]any, len(values))
+	for i, v := range values {
+		phs[i] = "?"
+		args[i] = v
+	}
+	sqlStr := fmt.Sprintf(
+		"SELECT _r.%s, CAST(_r.%s AS CHAR) FROM %s AS _r WHERE _r.%s IN (%s)",
+		qRefCol, qDispCol, refTableQualified, qRefCol, strings.Join(phs, ", "),
+	)
+	return sqlStr, args
+}
+
+func (c *Conn) QueryColumnValues(ctx context.Context, req db.ColumnValuesRequest) (*db.ColumnValuesResult, error) {
+	schema, err := c.GetTableSchema(ctx, req.Database, req.Table)
+	if err != nil {
+		return nil, err
+	}
+	var colMeta *db.ColumnInfo
+	for i := range schema.Columns {
+		if schema.Columns[i].Name == req.Column {
+			colMeta = &schema.Columns[i]
+			break
+		}
+	}
+	if colMeta == nil {
+		return nil, fmt.Errorf("%w: unknown column %q", db.ErrInvalidInput, req.Column)
+	}
+	if db.IsBinaryColumnType(colMeta.Type) {
+		return &db.ColumnValuesResult{Column: req.Column, Values: []db.ColumnValueOption{}}, nil
+	}
+
+	var (
+		related           *db.RelatedTableInfo
+		refTableQualified string
+		refCol            string
+		displayCol        string
+	)
+	if fk := db.FindForeignKeyForColumn(schema, req.Column); fk != nil {
+		refDB, refTbl := db.SplitQualifiedTable(fk.ReferencedTable, req.Database)
+		if refSchema, refErr := c.GetTableSchema(ctx, refDB, refTbl); refErr == nil && refSchema != nil {
+			disp, allCols, dispErr := db.ValidateDisplayColumn(refSchema, req.DisplayColumn, fk.ReferencedColumn)
+			if dispErr != nil {
+				return nil, dispErr
+			}
+			if disp != "" {
+				related = &db.RelatedTableInfo{
+					Table:            fk.ReferencedTable,
+					ReferencedColumn: fk.ReferencedColumn,
+					DisplayColumn:    disp,
+					Columns:          allCols,
+				}
+				refTableQualified = qualifiedTable(refDB, refTbl)
+				refCol = fk.ReferencedColumn
+				displayCol = disp
+			}
+		}
+	}
+
+	if len(req.LookupValues) > 0 {
+		if related == nil {
+			return &db.ColumnValuesResult{Column: req.Column, Values: []db.ColumnValueOption{}}, nil
+		}
+		lookupVals := db.DedupeStrings(req.LookupValues, 500)
+		lookupSQL, lookupArgs := buildFKLookupSQL(refTableQualified, refCol, displayCol, lookupVals)
+		rows, err := c.db.QueryContext(ctx, lookupSQL, lookupArgs...)
+		if err != nil {
+			return nil, fmt.Errorf("mysql: lookup foreign key labels: %w", err)
+		}
+		defer rows.Close()
+
+		seen := make(map[string]struct{}, len(lookupVals))
+		opts := make([]db.ColumnValueOption, 0, len(lookupVals))
+		for rows.Next() {
+			var rawKey any
+			var rawLbl sql.NullString
+			if err := rows.Scan(&rawKey, &rawLbl); err != nil {
+				return nil, fmt.Errorf("mysql: scan foreign key label: %w", err)
+			}
+			keyStr := formatMySQLColumnValue(rawKey, false)
+			if _, exists := seen[keyStr]; exists {
+				continue
+			}
+			if rawLbl.Valid {
+				seen[keyStr] = struct{}{}
+				opts = append(opts, db.ColumnValueOption{Value: keyStr, Label: rawLbl.String})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("mysql: iterate foreign key labels: %w", err)
+		}
+		return &db.ColumnValuesResult{
+			Column:  req.Column,
+			Values:  opts,
+			Related: related,
+		}, nil
+	}
+
+	limit := db.NormalizeColumnValuesLimit(req.Limit)
+	otherFilters := db.FilterExcludingColumn(req.Filters, req.Column)
+	nullSQL, nullArgs, valuesSQL, valuesArgs, err := buildColumnValuesSQL(
+		schema, req.Column, otherFilters, req.RawWhere, req.Search, limit,
+		refTableQualified, refCol, displayCol,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var nullCount int64
+	if err := c.db.QueryRowContext(ctx, nullSQL, nullArgs...).Scan(&nullCount); err != nil {
+		return nil, fmt.Errorf("mysql: count null column values: %w", err)
+	}
+
+	rows, err := c.db.QueryContext(ctx, valuesSQL, valuesArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("mysql: query distinct column values: %w", err)
+	}
+	defer rows.Close()
+
+	opts := make([]db.ColumnValueOption, 0)
+	for rows.Next() {
+		var rawVal any
+		var cnt int64
+		var rawLbl sql.NullString
+		if related != nil {
+			if err := rows.Scan(&rawVal, &rawLbl, &cnt); err != nil {
+				return nil, fmt.Errorf("mysql: scan distinct column value: %w", err)
+			}
+		} else {
+			if err := rows.Scan(&rawVal, &cnt); err != nil {
+				return nil, fmt.Errorf("mysql: scan distinct column value: %w", err)
+			}
+		}
+		opt := db.ColumnValueOption{
+			Value: formatMySQLColumnValue(rawVal, false),
+			Count: cnt,
+		}
+		if rawLbl.Valid {
+			opt.Label = rawLbl.String
+		}
+		opts = append(opts, opt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("mysql: iterate distinct column values: %w", err)
+	}
+
+	hasMore := false
+	if len(opts) > limit {
+		hasMore = true
+		opts = opts[:limit]
+	}
+
+	return &db.ColumnValuesResult{
+		Column:    req.Column,
+		Values:    opts,
+		NullCount: nullCount,
+		HasMore:   hasMore,
+		Related:   related,
 	}, nil
 }
 

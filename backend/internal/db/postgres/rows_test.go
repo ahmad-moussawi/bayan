@@ -136,3 +136,89 @@ func TestValidateRawWhereAndKeyPredicates(t *testing.T) {
 		t.Fatalf("normalizePGValue timestamptz = %#v, want microsecond precision", gotTS)
 	}
 }
+
+func TestBuildWhereIncludeNullAndColumnValuesSQL(t *testing.T) {
+	schema := &db.TableSchema{
+		Database: "appdb",
+		Schema:   "public",
+		Name:     "invoices",
+		Columns: []db.ColumnInfo{
+			{Name: "id", Type: "bigint", Key: "PRI"},
+			{Name: "account_id", Type: "uuid", Nullable: true},
+			{Name: "status", Type: "text", Nullable: false},
+			{Name: "meta", Type: "json", Nullable: true},
+		},
+	}
+
+	// IncludeNull combined with values
+	w1, args1, err := buildWhereClause(schema, []db.RowFilter{
+		{Column: "account_id", Operator: "=", Values: []string{"u1", "u2"}, Combiner: "OR", IncludeNull: true},
+	}, "")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if w1 != ` WHERE ("account_id" IN ($1, $2) OR "account_id" IS NULL)` || len(args1) != 2 {
+		t.Fatalf("w1=%q args1=%#v", w1, args1)
+	}
+
+	// IncludeNull alone
+	w2, args2, err := buildWhereClause(schema, []db.RowFilter{
+		{Column: "account_id", Operator: "=", IncludeNull: true},
+	}, "")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if w2 != ` WHERE "account_id" IS NULL` || len(args2) != 0 {
+		t.Fatalf("w2=%q args2=%#v", w2, args2)
+	}
+
+	// IncludeNull with != and empty value must not emit invalid NOT IN ()
+	w3, args3, err := buildWhereClause(schema, []db.RowFilter{
+		{Column: "account_id", Operator: "!=", IncludeNull: true},
+	}, "")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if w3 != ` WHERE ("account_id" != $1 OR "account_id" IS NULL)` || len(args3) != 1 || args3[0] != "" {
+		t.Fatalf("w3=%q args3=%#v", w3, args3)
+	}
+
+	// json column casts to TEXT for GROUP BY
+	_, _, jsonValSQL, _, err := buildColumnValuesSQL(
+		schema, &schema.Columns[3], nil, "", "", 25, "", "", "",
+	)
+	if err != nil {
+		t.Fatalf("json column values err: %v", err)
+	}
+	if !strings.Contains(jsonValSQL, `SELECT CAST("meta" AS TEXT) AS _val`) || !strings.Contains(jsonValSQL, `GROUP BY CAST("meta" AS TEXT)`) {
+		t.Fatalf("jsonValSQL=%q", jsonValSQL)
+	}
+
+	// FK LEFT JOIN casts display column inside MIN(CAST(... AS TEXT)) and reuses search placeholder
+	nullSQL, nullArgs, fkValSQL, fkValArgs, err := buildColumnValuesSQL(
+		schema, &schema.Columns[1],
+		[]db.RowFilter{{Column: "status", Operator: "=", Value: "paid"}},
+		"", "acme", 50, `"public"."accounts"`, "id", "is_active",
+	)
+	if err != nil {
+		t.Fatalf("fk column values err: %v", err)
+	}
+	if !strings.Contains(nullSQL, `"status" = $1 AND "account_id" IS NULL`) || len(nullArgs) != 1 || nullArgs[0] != "paid" {
+		t.Fatalf("nullSQL=%q nullArgs=%#v", nullSQL, nullArgs)
+	}
+	if !strings.Contains(fkValSQL, `MIN(CAST(_r."is_active" AS TEXT)) AS _lbl`) {
+		t.Fatalf("expected MIN(CAST(... AS TEXT)) in %q", fkValSQL)
+	}
+	if !strings.Contains(fkValSQL, `CAST(_g._val AS TEXT) ILIKE $2 ESCAPE '!' OR CAST(_r."is_active" AS TEXT) ILIKE $2 ESCAPE '!'`) {
+		t.Fatalf("expected reused $2 ILIKE search in %q", fkValSQL)
+	}
+	if !strings.Contains(fkValSQL, "LIMIT 51") || len(fkValArgs) != 2 || fkValArgs[1] != "%acme%" {
+		t.Fatalf("fkValSQL=%q fkValArgs=%#v", fkValSQL, fkValArgs)
+	}
+
+	// Fast FK lookup SQL
+	lkSQL, lkArgs := buildFKLookupSQL(`"public"."accounts"`, "id", "name", []string{"a", "b"})
+	if lkSQL != `SELECT _r."id", CAST(_r."name" AS TEXT) FROM "public"."accounts" AS _r WHERE _r."id" IN ($1, $2)` || len(lkArgs) != 2 {
+		t.Fatalf("lkSQL=%q lkArgs=%#v", lkSQL, lkArgs)
+	}
+}

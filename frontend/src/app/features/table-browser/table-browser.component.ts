@@ -38,6 +38,7 @@ import {
   AlterTableRequest,
   ColumnInfo,
   ResultColumn,
+  RelatedTableInfo,
   RowFilter,
   RowPage,
   TableSchema,
@@ -58,6 +59,7 @@ import {
   toHtmlDateValue,
   toHtmlTimeValue,
 } from './cell-editor.utils';
+import { ColumnFilterPopoverComponent } from './column-filter-popover.component';
 import { RowInspectorComponent } from './row-inspector.component';
 import { WorkspaceBreadcrumbComponent } from '../../shared/workspace-breadcrumb.component';
 import { TableFilterBarComponent } from './table-filter-bar.component';
@@ -101,6 +103,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
     FormsModule,
     WorkspaceBreadcrumbComponent,
     RowInspectorComponent,
+    ColumnFilterPopoverComponent,
     TableFilterBarComponent,
     TableOperationsComponent,
     LucideRefreshCw,
@@ -181,6 +184,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
               [rawWhere]="activeRawWhere()"
               [pageColumns]="pageColumns()"
               [pageRows]="displayRows()"
+              [fkHints]="fkHints()"
               [triggerOrigin]="filterTriggerRef()"
               (filtersChange)="onFiltersChange($event)"
               (rawWhereChange)="onRawWhereChange($event)"
@@ -213,25 +217,47 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                         </th>
                       }
                       @for (col of pageData.columns; track col.name) {
+                        @let colHasFilter = hasColumnFilter(col.name);
+                        @let colPopoverOpen = openColumnFilter() === col.name;
                         <th
                           [style.max-width.px]="getColumnWidth(col)"
-                          class="relative overflow-hidden border-r border-[var(--border-subtle)] px-2 py-2 font-semibold select-none"
+                          class="group relative overflow-hidden border-r border-[var(--border-subtle)] px-2 py-2 font-semibold select-none"
                         >
-                          <button
-                            type="button"
-                            (click)="toggleSort(col.name)"
-                            class="flex w-full min-w-0 items-center gap-1 pr-1 text-left hover:text-[var(--accent)]"
-                          >
-                            <span class="truncate">{{ col.name }}</span>
-                            <span class="shrink-0 text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
-                            @if (sortColumn() === col.name) {
-                              @if (sortDir() === 'asc') {
-                                <svg lucideArrowUp [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
-                              } @else {
-                                <svg lucideArrowDown [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                          <div class="flex w-full min-w-0 items-center gap-1 pr-1.5">
+                            <button
+                              type="button"
+                              (click)="toggleSort(col.name)"
+                              class="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-[var(--accent)]"
+                            >
+                              <span class="truncate">{{ col.name }}</span>
+                              <span class="min-w-0 shrink truncate text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
+                              @if (sortColumn() === col.name) {
+                                @if (sortDir() === 'asc') {
+                                  <svg lucideArrowUp [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                                } @else {
+                                  <svg lucideArrowDown [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                                }
                               }
+                            </button>
+                            @if (!col.isBinary) {
+                              <button
+                                type="button"
+                                cdkOverlayOrigin
+                                #colFilterOrigin="cdkOverlayOrigin"
+                                [attr.data-testid]="'col-filter-btn-' + col.name"
+                                (click)="toggleColumnFilter($event, col.name, colFilterOrigin)"
+                                [attr.aria-label]="'Filter column ' + col.name"
+                                [attr.aria-expanded]="colPopoverOpen"
+                                [title]="colHasFilter ? 'Edit filter for ' + col.name : 'Filter ' + col.name"
+                                [class.border-[var(--accent)]/40]="colHasFilter || colPopoverOpen"
+                                [class.bg-[var(--accent)]/15]="colHasFilter || colPopoverOpen"
+                                [class.text-[var(--accent)]]="colHasFilter || colPopoverOpen"
+                                class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                              >
+                                <svg lucideListFilter [size]="12"></svg>
+                              </button>
                             }
-                          </button>
+                          </div>
                           <div
                             (mousedown)="startColumnResize($event, col)"
                             (dblclick)="resetColumnWidth($event, col.name)"
@@ -351,13 +377,24 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                                 [class.ring-[var(--accent)]]="(activeHere && !flashHere) || editingHere"
                                 [class.ring-amber-500/50]="pendingHere && !activeHere && !flashHere && !editingHere"
                                 [class.ring-emerald-500]="flashHere"
-                                [title]="!isReadOnly() && !colMeta.isBinary ? 'Type, press F2/Enter, or double-click to edit inline' : 'Click to inspect row'"
+                                [title]="getCellTooltip(colMeta, cell)"
                                 class="h-7 overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-2 py-0 align-middle font-mono outline-none"
                               >
                                 @if (cell === null || cell === undefined) {
                                   <span class="text-[10px] italic text-[var(--text-muted)]">NULL</span>
                                 } @else {
-                                  {{ formatCell(cell) }}
+                                  @let fkHint = getCellFKHint(colMeta.name, cell);
+                                  @if (fkHint) {
+                                    <span class="inline-flex max-w-full items-baseline gap-1.5 overflow-hidden align-middle">
+                                      <span class="shrink-0">{{ formatCell(cell) }}</span>
+                                      <span
+                                        data-testid="fk-cell-hint"
+                                        class="truncate font-sans text-[11px] text-[var(--text-muted)]"
+                                      >{{ fkHint }}</span>
+                                    </span>
+                                  } @else {
+                                    {{ formatCell(cell) }}
+                                  }
                                 }
                               </td>
 
@@ -435,6 +472,38 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                 </table>
               }
             </div>
+
+            <!-- Excel-style Column Filter Overlay -->
+            @if (openColumnFilter(); as activeCol) {
+              @if (openColumnFilterOrigin(); as origin) {
+                <ng-template
+                  cdkConnectedOverlay
+                  [cdkConnectedOverlayOrigin]="origin"
+                  [cdkConnectedOverlayOpen]="true"
+                  [cdkConnectedOverlayHasBackdrop]="true"
+                  cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+                  [cdkConnectedOverlayPositions]="columnFilterPositions"
+                  (backdropClick)="closeColumnFilter()"
+                  (detach)="closeColumnFilter()"
+                >
+                  <app-column-filter-popover
+                    [database]="database()"
+                    [schemaName]="schemaName()"
+                    [table]="table()"
+                    [column]="activeCol"
+                    [columnType]="getColumnType(activeCol)"
+                    [activeFilters]="activeFilters()"
+                    [rawWhere]="activeRawWhere()"
+                    [preferredDisplayColumn]="fkDisplayColumns()[activeCol] ?? ''"
+                    [knownLabels]="fkHints()[activeCol] ?? {}"
+                    (applyFilter)="onColumnFilterApply(activeCol, $event)"
+                    (displayColumnChange)="onFKDisplayColumnChange(activeCol, $event)"
+                    (labelsResolved)="onFKLabelsResolved(activeCol, $event)"
+                    (closePopover)="closeColumnFilter()"
+                  />
+                </ng-template>
+              }
+            }
 
             <!-- Pending Changes Sticky Batch Bar -->
             @if (!isReadOnly() && pendingCount() > 0) {
@@ -1307,6 +1376,12 @@ export class TableBrowserComponent {
 
   readonly nullSentinel = NULL_SENTINEL;
   readonly multilinePositions = MULTILINE_POSITIONS;
+  readonly columnFilterPositions: ConnectedPosition[] = [
+    { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 4 },
+    { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 4 },
+    { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
+    { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -4 },
+  ];
   readonly minColumnWidth = 72;
   readonly defaultMaxColumnWidth = 240;
   readonly maxColumnWidth = 480;
@@ -1337,6 +1412,11 @@ export class TableBrowserComponent {
   readonly sortDir = signal<'asc' | 'desc' | ''>('');
   readonly activeFilters = signal<RowFilter[]>([]);
   readonly activeRawWhere = signal('');
+  readonly openColumnFilter = signal<string | null>(null);
+  readonly openColumnFilterOrigin = signal<CdkOverlayOrigin | null>(null);
+  readonly fkDisplayColumns = signal<Record<string, string>>({});
+  readonly fkHints = signal<Record<string, Record<string, string>>>({});
+  readonly fkMeta = signal<Record<string, RelatedTableInfo>>({});
   readonly selectedRowIndices = signal<Set<number>>(new Set());
 
   readonly inspectedRowIndex = signal<number | null>(null);
@@ -1471,6 +1551,8 @@ export class TableBrowserComponent {
   });
 
   private destroyed = false;
+  private fkTableEpoch = 0;
+  private fkColSeq: Record<string, number> = {};
 
   constructor() {
     this.destroyRef.onDestroy(() => {
@@ -1491,6 +1573,13 @@ export class TableBrowserComponent {
         this.sortDir.set('');
         this.activeFilters.set([]);
         this.activeRawWhere.set('');
+        this.openColumnFilter.set(null);
+        this.openColumnFilterOrigin.set(null);
+        this.fkDisplayColumns.set({});
+        this.fkHints.set({});
+        this.fkMeta.set({});
+        this.fkTableEpoch++;
+        this.fkColSeq = {};
         this.filterBarRef()?.resetUiState();
         this.selectedRowIndices.set(new Set());
         this.inspectedRowIndex.set(null);
@@ -1653,6 +1742,7 @@ export class TableBrowserComponent {
       ) {
         this.inspectedRowIndex.set(rowsRes.rows.length > 0 ? 0 : null);
       }
+      void this.loadFKHintsForPage(schemaRes, rowsRes);
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Failed to load table data'));
     } finally {
@@ -1684,6 +1774,7 @@ export class TableBrowserComponent {
       ) {
         this.inspectedRowIndex.set(rowsRes.rows.length > 0 ? 0 : null);
       }
+      void this.loadFKHintsForPage(this.schema(), rowsRes);
     } catch (err: unknown) {
       this.error.set(extractApiError(err, 'Failed to load rows'));
     } finally {
@@ -1718,11 +1809,205 @@ export class TableBrowserComponent {
   }
 
   toggleFilterPopover(): void {
+    this.closeColumnFilter();
     this.filterBarRef()?.toggleAddPopover();
   }
 
   toggleRawWhereBar(): void {
+    this.closeColumnFilter();
     this.filterBarRef()?.toggleRawWhere();
+  }
+
+  hasColumnFilter(colName: string): boolean {
+    return this.activeFilters().some((f) => f.column === colName);
+  }
+
+  getColumnType(colName: string): string {
+    return this.pageColumns().find((c) => c.name === colName)?.type ?? '';
+  }
+
+  toggleColumnFilter(event: MouseEvent, colName: string, origin: CdkOverlayOrigin): void {
+    event.stopPropagation();
+    if (this.openColumnFilter() === colName) {
+      this.closeColumnFilter();
+      return;
+    }
+    this.filterBarRef()?.closeAllPopovers();
+    this.openColumnFilterOrigin.set(origin);
+    this.openColumnFilter.set(colName);
+  }
+
+  closeColumnFilter(): void {
+    this.openColumnFilter.set(null);
+    this.openColumnFilterOrigin.set(null);
+  }
+
+  onColumnFilterApply(colName: string, nextFilter: RowFilter | null): void {
+    this.closeColumnFilter();
+    const curr = this.activeFilters();
+    const existingIdx = curr.findIndex((f) => f.column === colName);
+    let next: RowFilter[];
+    if (nextFilter === null) {
+      next = curr.filter((f) => f.column !== colName);
+    } else if (existingIdx >= 0) {
+      next = curr
+        .map((f, i) => (i === existingIdx ? nextFilter : f))
+        .filter((f, i) => f.column !== colName || i === existingIdx);
+    } else {
+      next = [...curr, nextFilter];
+    }
+    this.onFiltersChange(next);
+  }
+
+  getCellFKHint(colName: string, cell: unknown): string | null {
+    if (cell === null || cell === undefined) {
+      return null;
+    }
+    const map = this.fkHints()[colName];
+    if (!map) {
+      return null;
+    }
+    const key = typeof cell === 'string' ? cell : String(cell);
+    const hint = map[key];
+    return hint !== undefined && hint !== '' ? hint : null;
+  }
+
+  getCellTooltip(colMeta: ResultColumn, cell: unknown): string {
+    const base =
+      !this.isReadOnly() && !colMeta.isBinary
+        ? 'Type, press F2/Enter, or double-click to edit inline'
+        : 'Click to inspect row';
+    const hint = this.getCellFKHint(colMeta.name, cell);
+    if (!hint) {
+      return base;
+    }
+    const raw = this.formatCell(cell);
+    const meta = this.fkMeta()[colMeta.name];
+    if (meta) {
+      return `${raw} → ${meta.table}.${meta.displayColumn}: ${hint} (${base})`;
+    }
+    return `${raw} → ${hint} (${base})`;
+  }
+
+  onFKDisplayColumnChange(colName: string, displayCol: string): void {
+    this.fkDisplayColumns.update((curr) => ({ ...curr, [colName]: displayCol }));
+    this.fkMeta.update((curr) => {
+      const existing = curr[colName];
+      if (!existing) {
+        return curr;
+      }
+      return { ...curr, [colName]: { ...existing, displayColumn: displayCol } };
+    });
+    this.fkHints.update((curr) => {
+      const next = { ...curr };
+      delete next[colName];
+      return next;
+    });
+    void this.loadFKHintsForColumn(colName, this.schema(), this.rowPage(), true);
+  }
+
+  onFKLabelsResolved(colName: string, labels: Record<string, string>): void {
+    this.fkHints.update((curr) => ({
+      ...curr,
+      [colName]: { ...(curr[colName] ?? {}), ...labels },
+    }));
+  }
+
+  private async loadFKHintsForPage(schema: TableSchema | null, page: RowPage | null): Promise<void> {
+    if (!schema || !page || !schema.foreignKeys || schema.foreignKeys.length === 0) {
+      return;
+    }
+    if (typeof this.api.queryColumnValues !== 'function') {
+      return;
+    }
+    const seenCols = new Set<string>();
+    const tasks: Promise<void>[] = [];
+    for (const fk of schema.foreignKeys) {
+      if (seenCols.has(fk.column)) {
+        continue;
+      }
+      seenCols.add(fk.column);
+      tasks.push(this.loadFKHintsForColumn(fk.column, schema, page, false));
+    }
+    await Promise.all(tasks);
+  }
+
+  private async loadFKHintsForColumn(
+    colName: string,
+    schema: TableSchema | null,
+    page: RowPage | null,
+    forceReload: boolean
+  ): Promise<void> {
+    if (!schema || !page || typeof this.api.queryColumnValues !== 'function') {
+      return;
+    }
+    const colIdx = page.columns.findIndex((c) => c.name === colName);
+    if (colIdx === -1) {
+      return;
+    }
+    const existing = forceReload ? {} : (this.fkHints()[colName] ?? {});
+    const needed = new Set<string>();
+    for (const row of page.rows) {
+      const raw = row[colIdx];
+      if (raw === null || raw === undefined) {
+        continue;
+      }
+      const key = typeof raw === 'string' ? raw : String(raw);
+      if (!(key in existing)) {
+        needed.add(key);
+      }
+    }
+    for (const f of this.activeFilters()) {
+      if (f.column !== colName) {
+        continue;
+      }
+      const vals = f.values && f.values.length > 0 ? f.values : f.value !== undefined ? [f.value] : [];
+      for (const v of vals) {
+        if (v !== '' && !(v in existing)) {
+          needed.add(v);
+        }
+      }
+    }
+    if (needed.size === 0) {
+      return;
+    }
+    const epoch = this.fkTableEpoch;
+    const colSeq = (this.fkColSeq[colName] = (this.fkColSeq[colName] ?? 0) + 1);
+    const displayColumn = this.fkDisplayColumns()[colName] ?? '';
+    const sch = this.schemaName() || undefined;
+    try {
+      const res = await this.api.queryColumnValues(this.database(), this.table(), colName, {
+        ...(sch ? { schema: sch } : {}),
+        ...(displayColumn ? { displayColumn } : {}),
+        lookupValues: Array.from(needed),
+      });
+      if (this.destroyed || epoch !== this.fkTableEpoch || colSeq !== this.fkColSeq[colName]) {
+        return;
+      }
+      if (res.related) {
+        const rel = res.related;
+        this.fkMeta.update((curr) => ({ ...curr, [colName]: rel }));
+        if (!this.fkDisplayColumns()[colName]) {
+          this.fkDisplayColumns.update((curr) => ({ ...curr, [colName]: rel.displayColumn }));
+        }
+      }
+      if (res.values.length > 0) {
+        const patch: Record<string, string> = {};
+        for (const opt of res.values) {
+          if (opt.label !== undefined && opt.label !== '') {
+            patch[opt.value] = opt.label;
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          this.fkHints.update((curr) => ({
+            ...curr,
+            [colName]: { ...(curr[colName] ?? {}), ...patch },
+          }));
+        }
+      }
+    } catch {
+      // FK hints are best-effort and must never disrupt table browsing.
+    }
   }
 
   goToPage(nextPage: number): void {

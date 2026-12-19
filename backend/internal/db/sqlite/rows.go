@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -108,6 +109,29 @@ func validateRawWhere(raw string) (string, error) {
 	return trimmed, nil
 }
 
+func buildSingleSQLitePredicate(qCol, op, value string) (string, any, error) {
+	switch op {
+	case "", "=":
+		return qCol + " = ?", value, nil
+	case "!=", "<>":
+		return qCol + " != ?", value, nil
+	case "<", "<=", ">", ">=":
+		return qCol + " " + op + " ?", value, nil
+	case "LIKE", "NOT LIKE":
+		return fmt.Sprintf("CAST(%s AS TEXT) %s ?", qCol, op), value, nil
+	case "CONTAINS":
+		return fmt.Sprintf("LOWER(CAST(%s AS TEXT)) LIKE LOWER(?) ESCAPE '!'", qCol), "%" + escapeLikePattern(value) + "%", nil
+	case "NOT CONTAINS":
+		return fmt.Sprintf("LOWER(CAST(%s AS TEXT)) NOT LIKE LOWER(?) ESCAPE '!'", qCol), "%" + escapeLikePattern(value) + "%", nil
+	case "STARTS WITH", "STARTS_WITH":
+		return fmt.Sprintf("LOWER(CAST(%s AS TEXT)) LIKE LOWER(?) ESCAPE '!'", qCol), escapeLikePattern(value) + "%", nil
+	case "ENDS WITH", "ENDS_WITH":
+		return fmt.Sprintf("LOWER(CAST(%s AS TEXT)) LIKE LOWER(?) ESCAPE '!'", qCol), "%" + escapeLikePattern(value), nil
+	default:
+		return "", nil, fmt.Errorf("%w: unsupported filter operator %q", db.ErrInvalidInput, op)
+	}
+}
+
 func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter, rawWhere string) (string, []any, error) {
 	colSet := make(map[string]db.ColumnInfo, len(schema.Columns))
 	for _, col := range schema.Columns {
@@ -115,10 +139,8 @@ func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter, rawWhere s
 	}
 
 	var (
-		parts      []string
-		combiners  []string
-		args       []any
-		placeholder = func() string { return "?" }
+		parts []string
+		args  []any
 	)
 
 	for _, f := range filters {
@@ -129,60 +151,100 @@ func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter, rawWhere s
 		qCol := QuoteIdentifier(col.Name)
 		op := strings.ToUpper(strings.TrimSpace(f.Operator))
 
-		var expr string
-		switch op {
-		case "", "=":
-			expr = fmt.Sprintf("%s = %s", qCol, placeholder())
-			args = append(args, f.Value)
-		case "!=", "<>":
-			expr = fmt.Sprintf("%s != %s", qCol, placeholder())
-			args = append(args, f.Value)
-		case "<", "<=", ">", ">=":
-			expr = fmt.Sprintf("%s %s %s", qCol, op, placeholder())
-			args = append(args, f.Value)
-		case "CONTAINS":
-			expr = fmt.Sprintf("LOWER(CAST(%s AS TEXT)) LIKE LOWER(%s) ESCAPE '!'", qCol, placeholder())
-			args = append(args, "%"+escapeLikePattern(f.Value)+"%")
-		case "STARTS WITH", "STARTS_WITH":
-			expr = fmt.Sprintf("LOWER(CAST(%s AS TEXT)) LIKE LOWER(%s) ESCAPE '!'", qCol, placeholder())
-			args = append(args, escapeLikePattern(f.Value)+"%")
-		case "ENDS WITH", "ENDS_WITH":
-			expr = fmt.Sprintf("LOWER(CAST(%s AS TEXT)) LIKE LOWER(%s) ESCAPE '!'", qCol, placeholder())
-			args = append(args, "%"+escapeLikePattern(f.Value))
-		case "IN":
+		if op == "IS NULL" || op == "IS NOT NULL" {
+			parts = append(parts, qCol+" "+op)
+			continue
+		}
+
+		if op == "IN" {
 			if len(f.Values) == 0 {
+				if f.IncludeNull {
+					parts = append(parts, qCol+" IS NULL")
+					continue
+				}
 				return "", nil, fmt.Errorf("%w: IN filter requires at least one value", db.ErrInvalidInput)
 			}
 			phs := make([]string, len(f.Values))
 			for i, v := range f.Values {
-				phs[i] = placeholder()
+				phs[i] = "?"
+				args = append(args, v)
+			}
+			pred := fmt.Sprintf("%s IN (%s)", qCol, strings.Join(phs, ", "))
+			if f.IncludeNull {
+				parts = append(parts, "("+pred+" OR "+qCol+" IS NULL)")
+			} else {
+				parts = append(parts, pred)
+			}
+			continue
+		}
+
+		if op == "" {
+			op = "="
+		} else if op == "<>" {
+			op = "!="
+		}
+
+		vals := f.Values
+		if f.IncludeNull && op == "=" && len(vals) == 0 && f.Value == "" {
+			parts = append(parts, qCol+" IS NULL")
+			continue
+		}
+		if len(vals) == 0 {
+			vals = []string{f.Value}
+		}
+
+		combiner := strings.ToUpper(strings.TrimSpace(f.Combiner))
+		if combiner == "" {
+			combiner = "OR"
+		}
+		if combiner != "OR" && combiner != "AND" {
+			return "", nil, fmt.Errorf("%w: unsupported combiner %q", db.ErrInvalidInput, f.Combiner)
+		}
+
+		var expr string
+		switch {
+		case len(vals) == 1:
+			predSQL, arg, err := buildSingleSQLitePredicate(qCol, op, vals[0])
+			if err != nil {
+				return "", nil, err
+			}
+			expr = predSQL
+			args = append(args, arg)
+		case op == "=" && combiner == "OR":
+			phs := make([]string, len(vals))
+			for i, v := range vals {
+				phs[i] = "?"
 				args = append(args, v)
 			}
 			expr = fmt.Sprintf("%s IN (%s)", qCol, strings.Join(phs, ", "))
-		case "IS NULL":
-			expr = qCol + " IS NULL"
-		case "IS NOT NULL":
-			expr = qCol + " IS NOT NULL"
+		case op == "!=" && combiner == "AND":
+			phs := make([]string, len(vals))
+			for i, v := range vals {
+				phs[i] = "?"
+				args = append(args, v)
+			}
+			expr = fmt.Sprintf("%s NOT IN (%s)", qCol, strings.Join(phs, ", "))
 		default:
-			return "", nil, fmt.Errorf("%w: unsupported filter operator %q", db.ErrInvalidInput, f.Operator)
+			subParts := make([]string, 0, len(vals))
+			for _, v := range vals {
+				predSQL, arg, err := buildSingleSQLitePredicate(qCol, op, v)
+				if err != nil {
+					return "", nil, err
+				}
+				subParts = append(subParts, predSQL)
+				args = append(args, arg)
+			}
+			expr = "(" + strings.Join(subParts, " "+combiner+" ") + ")"
 		}
 
-		comb := strings.ToUpper(strings.TrimSpace(f.Combiner))
-		if comb != "OR" {
-			comb = "AND"
-		}
-		parts = append(parts, expr)
-		combiners = append(combiners, comb)
-	}
-
-	var clause string
-	for i, part := range parts {
-		if i == 0 {
-			clause = part
+		if f.IncludeNull && (op == "=" || op == "!=") {
+			parts = append(parts, "("+expr+" OR "+qCol+" IS NULL)")
 		} else {
-			clause += " " + combiners[i] + " " + part
+			parts = append(parts, expr)
 		}
 	}
+
+	clause := strings.Join(parts, " AND ")
 
 	safeRaw, err := validateRawWhere(rawWhere)
 	if err != nil {
@@ -301,6 +363,223 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 		Page:       page,
 		PageSize:   pageSize,
 		PrimaryKey: pkCols,
+	}, nil
+}
+
+func (c *Conn) QueryColumnValues(ctx context.Context, req db.ColumnValuesRequest) (*db.ColumnValuesResult, error) {
+	schema, err := c.GetTableSchema(ctx, req.Database, req.Table)
+	if err != nil {
+		return nil, err
+	}
+	var colMeta *db.ColumnInfo
+	for i := range schema.Columns {
+		if schema.Columns[i].Name == req.Column {
+			colMeta = &schema.Columns[i]
+			break
+		}
+	}
+	if colMeta == nil {
+		return nil, fmt.Errorf("%w: unknown column %q", db.ErrInvalidInput, req.Column)
+	}
+	if db.IsBinaryColumnType(colMeta.Type) {
+		return &db.ColumnValuesResult{Column: req.Column, Values: []db.ColumnValueOption{}}, nil
+	}
+
+	var (
+		related           *db.RelatedTableInfo
+		refTableQualified string
+		refCol            string
+		displayCol        string
+		refColMeta        db.ResultColumn
+	)
+	if fk := db.FindForeignKeyForColumn(schema, req.Column); fk != nil {
+		refDB, refTbl := db.SplitQualifiedTable(fk.ReferencedTable, schema.Database)
+		if refSchema, refErr := c.GetTableSchema(ctx, refDB, refTbl); refErr == nil && refSchema != nil {
+			disp, allCols, dispErr := db.ValidateDisplayColumn(refSchema, req.DisplayColumn, fk.ReferencedColumn)
+			if dispErr != nil {
+				return nil, dispErr
+			}
+			if disp != "" {
+				related = &db.RelatedTableInfo{
+					Table:            fk.ReferencedTable,
+					ReferencedColumn: fk.ReferencedColumn,
+					DisplayColumn:    disp,
+					Columns:          allCols,
+				}
+				refTableQualified = qualifiedRelation(refDB, refTbl)
+				refCol = fk.ReferencedColumn
+				displayCol = disp
+				for _, rc := range refSchema.Columns {
+					if rc.Name == fk.ReferencedColumn {
+						refColMeta = db.ResultColumn{Name: rc.Name, Type: rc.Type}
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if len(req.LookupValues) > 0 {
+		if related == nil {
+			return &db.ColumnValuesResult{Column: req.Column, Values: []db.ColumnValueOption{}}, nil
+		}
+		lookupVals := db.DedupeStrings(req.LookupValues, 500)
+		qRefCol := QuoteIdentifier(refCol)
+		qDispCol := QuoteIdentifier(displayCol)
+		phs := make([]string, len(lookupVals))
+		args := make([]any, len(lookupVals))
+		for i, v := range lookupVals {
+			phs[i] = "?"
+			args[i] = v
+		}
+		lookupSQL := fmt.Sprintf(
+			"SELECT _r.%s, CAST(_r.%s AS TEXT) FROM %s AS _r WHERE _r.%s IN (%s)",
+			qRefCol, qDispCol, refTableQualified, qRefCol, strings.Join(phs, ", "),
+		)
+		rows, err := c.db.QueryContext(ctx, lookupSQL, args...)
+		if err != nil {
+			return nil, fmt.Errorf("sqlite: lookup foreign key labels: %w", err)
+		}
+		defer rows.Close()
+
+		seen := make(map[string]struct{}, len(lookupVals))
+		opts := make([]db.ColumnValueOption, 0, len(lookupVals))
+		for rows.Next() {
+			var rawKey any
+			var rawLbl sql.NullString
+			if err := rows.Scan(&rawKey, &rawLbl); err != nil {
+				return nil, fmt.Errorf("sqlite: scan foreign key label: %w", err)
+			}
+			normKey := normalizeSQLiteValue(rawKey, refColMeta)
+			keyStr := ""
+			if normKey != nil {
+				keyStr = fmt.Sprint(normKey)
+			}
+			if _, exists := seen[keyStr]; exists {
+				continue
+			}
+			if rawLbl.Valid {
+				seen[keyStr] = struct{}{}
+				opts = append(opts, db.ColumnValueOption{Value: keyStr, Label: rawLbl.String})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("sqlite: iterate foreign key labels: %w", err)
+		}
+		return &db.ColumnValuesResult{
+			Column:  req.Column,
+			Values:  opts,
+			Related: related,
+		}, nil
+	}
+
+	limit := db.NormalizeColumnValuesLimit(req.Limit)
+	otherFilters := db.FilterExcludingColumn(req.Filters, req.Column)
+	whereExpr, whereArgs, err := buildWhereClause(schema, otherFilters, req.RawWhere)
+	if err != nil {
+		return nil, err
+	}
+
+	rel := qualifiedRelation(schema.Database, schema.Name)
+	qCol := QuoteIdentifier(req.Column)
+
+	nullArgs := append([]any(nil), whereArgs...)
+	var nullSQL string
+	if whereExpr == "" {
+		nullSQL = fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s IS NULL", rel, qCol)
+	} else {
+		nullSQL = fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE (%s) AND %s IS NULL", rel, whereExpr, qCol)
+	}
+
+	var nullCount int64
+	if err := c.db.QueryRowContext(ctx, nullSQL, nullArgs...).Scan(&nullCount); err != nil {
+		return nil, fmt.Errorf("sqlite: count null column values: %w", err)
+	}
+
+	notNullWhere := fmt.Sprintf(" WHERE %s IS NOT NULL", qCol)
+	if whereExpr != "" {
+		notNullWhere = fmt.Sprintf(" WHERE (%s) AND %s IS NOT NULL", whereExpr, qCol)
+	}
+
+	trimmedSearch := strings.TrimSpace(req.Search)
+	valuesArgs := append([]any(nil), whereArgs...)
+	limitPlusOne := limit + 1
+	var valuesSQL string
+
+	if related != nil {
+		qRefCol := QuoteIdentifier(refCol)
+		qDispCol := QuoteIdentifier(displayCol)
+		searchClause := ""
+		if trimmedSearch != "" {
+			pattern := "%" + escapeLikePattern(trimmedSearch) + "%"
+			searchClause = " WHERE LOWER(CAST(_g._val AS TEXT)) LIKE LOWER(?) ESCAPE '!' OR LOWER(CAST(_r." + qDispCol + " AS TEXT)) LIKE LOWER(?) ESCAPE '!'"
+			valuesArgs = append(valuesArgs, pattern, pattern)
+		}
+		valuesSQL = fmt.Sprintf(
+			"SELECT _g._val, MIN(CAST(_r.%s AS TEXT)) AS _lbl, _g._cnt FROM (SELECT %s AS _val, COUNT(*) AS _cnt FROM %s%s GROUP BY %s) AS _g LEFT JOIN %s AS _r ON _g._val = _r.%s%s GROUP BY _g._val, _g._cnt ORDER BY _g._val ASC LIMIT %d",
+			qDispCol, qCol, rel, notNullWhere, qCol, refTableQualified, qRefCol, searchClause, limitPlusOne,
+		)
+	} else {
+		searchClause := ""
+		if trimmedSearch != "" {
+			pattern := "%" + escapeLikePattern(trimmedSearch) + "%"
+			searchClause = " AND LOWER(CAST(" + qCol + " AS TEXT)) LIKE LOWER(?) ESCAPE '!'"
+			valuesArgs = append(valuesArgs, pattern)
+		}
+		valuesSQL = fmt.Sprintf(
+			"SELECT %s AS _val, COUNT(*) AS _cnt FROM %s%s%s GROUP BY %s ORDER BY _val ASC LIMIT %d",
+			qCol, rel, notNullWhere, searchClause, qCol, limitPlusOne,
+		)
+	}
+
+	rows, err := c.db.QueryContext(ctx, valuesSQL, valuesArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: query distinct column values: %w", err)
+	}
+	defer rows.Close()
+
+	valMeta := db.ResultColumn{Name: colMeta.Name, Type: colMeta.Type}
+	opts := make([]db.ColumnValueOption, 0)
+	for rows.Next() {
+		var rawVal any
+		var rawLbl sql.NullString
+		var cnt int64
+		if related != nil {
+			if err := rows.Scan(&rawVal, &rawLbl, &cnt); err != nil {
+				return nil, fmt.Errorf("sqlite: scan distinct column value: %w", err)
+			}
+		} else {
+			if err := rows.Scan(&rawVal, &cnt); err != nil {
+				return nil, fmt.Errorf("sqlite: scan distinct column value: %w", err)
+			}
+		}
+		normVal := normalizeSQLiteValue(rawVal, valMeta)
+		valStr := ""
+		if normVal != nil {
+			valStr = fmt.Sprint(normVal)
+		}
+		opt := db.ColumnValueOption{Value: valStr, Count: cnt}
+		if rawLbl.Valid {
+			opt.Label = rawLbl.String
+		}
+		opts = append(opts, opt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sqlite: iterate distinct column values: %w", err)
+	}
+
+	hasMore := false
+	if len(opts) > limit {
+		hasMore = true
+		opts = opts[:limit]
+	}
+
+	return &db.ColumnValuesResult{
+		Column:    req.Column,
+		Values:    opts,
+		NullCount: nullCount,
+		HasMore:   hasMore,
+		Related:   related,
 	}, nil
 }
 

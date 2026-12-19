@@ -131,6 +131,7 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 
 	// Table Data CRUD
 	mux.HandleFunc("GET /api/v1/databases/{db}/tables/{table}/rows", requireSession(sessions, handleQueryRows()))
+	mux.HandleFunc("POST /api/v1/databases/{db}/tables/{table}/columns/{column}/values", requireSession(sessions, handleQueryColumnValues()))
 	mux.HandleFunc("POST /api/v1/databases/{db}/tables/{table}/rows", requireSession(sessions, handleInsertRow()))
 	mux.HandleFunc("PATCH /api/v1/databases/{db}/tables/{table}/rows", requireSession(sessions, handleUpdateRow()))
 	mux.HandleFunc("DELETE /api/v1/databases/{db}/tables/{table}/rows", requireSession(sessions, handleDeleteRows()))

@@ -475,11 +475,51 @@ type ServerVariable struct {
 
 // RowFilter defines one or more WHERE conditions on a column combined with OR or AND.
 type RowFilter struct {
-	Column   string   `json:"column"`
-	Operator string   `json:"operator"`
-	Value    string   `json:"value,omitempty"`
-	Values   []string `json:"values,omitempty"`
-	Combiner string   `json:"combiner,omitempty"` // "OR" | "AND"
+	Column      string   `json:"column"`
+	Operator    string   `json:"operator"`
+	Value       string   `json:"value,omitempty"`
+	Values      []string `json:"values,omitempty"`
+	Combiner    string   `json:"combiner,omitempty"` // "OR" | "AND"
+	IncludeNull bool     `json:"includeNull,omitempty"`
+}
+
+// ColumnValuesRequest specifies parameters for fetching distinct column values
+// (with optional cascading filters and FK lookup) or direct FK label lookups.
+type ColumnValuesRequest struct {
+	Database      string      `json:"database"`
+	Schema        string      `json:"schema,omitempty"`
+	Table         string      `json:"table"`
+	Column        string      `json:"column"`
+	Search        string      `json:"search,omitempty"`
+	Limit         int         `json:"limit,omitempty"`
+	Filters       []RowFilter `json:"filters,omitempty"`
+	RawWhere      string      `json:"rawWhere,omitempty"`
+	DisplayColumn string      `json:"displayColumn,omitempty"`
+	LookupValues  []string    `json:"lookupValues,omitempty"`
+}
+
+// ColumnValueOption describes one distinct value option with optional FK label and count.
+type ColumnValueOption struct {
+	Value string `json:"value"`
+	Label string `json:"label,omitempty"`
+	Count int64  `json:"count"`
+}
+
+// RelatedTableInfo describes the foreign-key referenced table metadata for a column.
+type RelatedTableInfo struct {
+	Table            string   `json:"table"`
+	ReferencedColumn string   `json:"referencedColumn"`
+	DisplayColumn    string   `json:"displayColumn"`
+	Columns          []string `json:"columns"`
+}
+
+// ColumnValuesResult returns distinct column values (or FK lookup labels) for filtering and hints.
+type ColumnValuesResult struct {
+	Column    string              `json:"column"`
+	Values    []ColumnValueOption `json:"values"`
+	NullCount int64               `json:"nullCount"`
+	HasMore   bool                `json:"hasMore"`
+	Related   *RelatedTableInfo   `json:"related,omitempty"`
 }
 
 // RowQueryRequest specifies pagination, sorting, and filters for browsing rows.
@@ -576,6 +616,7 @@ type Conn interface {
 	ShowCreateProgrammable(ctx context.Context, database, kind, name string) (string, error)
 	DropProgrammable(ctx context.Context, database, kind, name string, preview bool) (*DDLResult, error)
 	QueryRows(ctx context.Context, req RowQueryRequest) (*RowPage, error)
+	QueryColumnValues(ctx context.Context, req ColumnValuesRequest) (*ColumnValuesResult, error)
 	InsertRow(ctx context.Context, database, table string, values map[string]any) (int64, error)
 	UpdateRow(ctx context.Context, database, table string, key map[string]any, changes map[string]any) (int64, error)
 	DeleteRows(ctx context.Context, database, table string, keys []map[string]any) (int64, error)

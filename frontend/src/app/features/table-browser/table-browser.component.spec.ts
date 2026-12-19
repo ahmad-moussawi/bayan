@@ -525,4 +525,256 @@ describe('TableBrowserComponent', () => {
     expect(comp.getColumnWidth(longCol)).toBe(comp.minColumnWidth);
     expect(table.style.width).toBe(`${comp.totalTableWidth()}px`);
   });
+
+  it('opens Excel-style column filter dropdown, applies checkbox + NULL filter, and shows/switches FK hints', async () => {
+    const fkSchema = {
+      database: 'app',
+      name: 'invoices',
+      columns: [
+        { name: 'id', type: 'bigint', nullable: false, key: 'PRI' },
+        { name: 'account_id', type: 'bigint', nullable: true },
+        { name: 'status', type: 'varchar(32)', nullable: false },
+      ],
+      indexes: [{ name: 'PRIMARY', columns: ['id'], unique: true, primary: true }],
+      foreignKeys: [
+        {
+          name: 'fk_invoices_account',
+          column: 'account_id',
+          referencedTable: 'accounts',
+          referencedColumn: 'id',
+        },
+      ],
+    };
+
+    const fkRows = {
+      columns: [
+        { name: 'id', type: 'bigint' },
+        { name: 'account_id', type: 'bigint' },
+        { name: 'status', type: 'varchar(32)' },
+      ],
+      rows: [
+        [10, 1, 'paid'],
+        [11, 2, 'pending'],
+        [12, null, 'paid'],
+      ],
+      totalRows: 3,
+      page: 1,
+      pageSize: 50,
+      primaryKey: ['id'],
+    };
+
+    const colValuesSpy = vi.fn().mockImplementation(
+      async (_db: string, _tbl: string, _col: string, req: { displayColumn?: string; lookupValues?: string[] }) => {
+        const disp = req.displayColumn || 'name';
+        const labelFor = (id: string) =>
+          disp === 'code'
+            ? id === '1'
+              ? 'ACM'
+              : 'BET'
+            : id === '1'
+              ? 'Acme Corp'
+              : 'Beta LLC';
+        if (req.lookupValues && req.lookupValues.length > 0) {
+          return {
+            column: 'account_id',
+            values: req.lookupValues.map((v) => ({ value: v, label: labelFor(v), count: 0 })),
+            nullCount: 0,
+            hasMore: false,
+            related: {
+              table: 'accounts',
+              referencedColumn: 'id',
+              displayColumn: disp,
+              columns: ['id', 'name', 'code'],
+            },
+          };
+        }
+        return {
+          column: 'account_id',
+          values: [
+            { value: '1', label: labelFor('1'), count: 1 },
+            { value: '2', label: labelFor('2'), count: 1 },
+          ],
+          nullCount: 1,
+          hasMore: false,
+          related: {
+            table: 'accounts',
+            referencedColumn: 'id',
+            displayColumn: disp,
+            columns: ['id', 'name', 'code'],
+          },
+        };
+      }
+    );
+
+    const apiMock = TestBed.inject(DbApiService) as unknown as Record<string, unknown>;
+    apiMock['getTableSchema'] = vi.fn().mockResolvedValue(fkSchema);
+    apiMock['queryRows'] = vi.fn().mockResolvedValue(fkRows);
+    apiMock['queryColumnValues'] = colValuesSpy;
+
+    const fixture = TestBed.createComponent(TableBrowserComponent);
+    fixture.componentRef.setInput('database', 'app');
+    fixture.componentRef.setInput('table', 'invoices');
+    fixture.detectChanges();
+
+    // Wait for rows and FK cell hints to resolve
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      const hints = Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="fk-cell-hint"]')
+      ).map((el) => (el as HTMLElement).textContent?.trim());
+      expect(hints).toEqual(['Acme Corp', 'Beta LLC']);
+    });
+
+    // Open column filter popover for account_id
+    const filterBtn = fixture.nativeElement.querySelector(
+      '[data-testid="col-filter-btn-account_id"]'
+    ) as HTMLButtonElement;
+    expect(filterBtn).toBeTruthy();
+    filterBtn.click();
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(document.querySelector('app-column-filter-popover')).toBeTruthy();
+      expect(document.querySelector('[data-testid="fk-display-column-select"]')).toBeTruthy();
+    });
+
+    // Switch FK display column to 'code' -> refreshes cell hints too
+    const select = document.querySelector(
+      '[data-testid="fk-display-column-select"]'
+    ) as HTMLSelectElement;
+    select.value = 'code';
+    select.dispatchEvent(new Event('change'));
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      const hints = Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="fk-cell-hint"]')
+      ).map((el) => (el as HTMLElement).textContent?.trim());
+      expect(hints).toEqual(['ACM', 'BET']);
+    });
+
+    // Uncheck account '2' (keep '1' and NULL) and apply
+    const cb2 = document.querySelector('[data-testid="col-filter-opt-2"]') as HTMLInputElement;
+    cb2.click();
+    fixture.detectChanges();
+    (document.querySelector('[data-testid="col-filter-apply"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.activeFilters()).toEqual([
+      {
+        column: 'account_id',
+        operator: '=',
+        value: '1',
+        values: ['1'],
+        combiner: 'OR',
+        includeNull: true,
+      },
+    ]);
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      const chipRow = fixture.nativeElement.querySelector(
+        '[data-testid="table-filter-row"]'
+      ) as HTMLElement;
+      expect(chipRow).toBeTruthy();
+      expect(chipRow.textContent).toContain('ACM');
+      expect(chipRow.textContent).toContain('(NULL)');
+    });
+  });
+
+  it('does not cancel another FK column lookup when changing display column on one FK', async () => {
+    const multiFKSchema = {
+      database: 'app',
+      name: 'invoices',
+      columns: [
+        { name: 'id', type: 'bigint', nullable: false, key: 'PRI' },
+        { name: 'account_id', type: 'bigint', nullable: true },
+        { name: 'owner_id', type: 'bigint', nullable: true },
+      ],
+      indexes: [{ name: 'PRIMARY', columns: ['id'], unique: true, primary: true }],
+      foreignKeys: [
+        { name: 'fk_acc', column: 'account_id', referencedTable: 'accounts', referencedColumn: 'id' },
+        { name: 'fk_own', column: 'owner_id', referencedTable: 'users', referencedColumn: 'id' },
+      ],
+    };
+
+    const multiFKRows = {
+      columns: [
+        { name: 'id', type: 'bigint' },
+        { name: 'account_id', type: 'bigint' },
+        { name: 'owner_id', type: 'bigint' },
+      ],
+      rows: [[1, 10, 20]],
+      totalRows: 1,
+      page: 1,
+      pageSize: 50,
+      primaryKey: ['id'],
+    };
+
+    let resolveOwner!: (v: unknown) => void;
+    const ownerDeferred = new Promise((res) => {
+      resolveOwner = res;
+    });
+
+    const apiMock = TestBed.inject(DbApiService) as unknown as Record<string, unknown>;
+    apiMock['getTableSchema'] = vi.fn().mockResolvedValue(multiFKSchema);
+    apiMock['queryRows'] = vi.fn().mockResolvedValue(multiFKRows);
+    apiMock['queryColumnValues'] = vi.fn().mockImplementation(
+      async (_db: string, _tbl: string, col: string, req: { displayColumn?: string }) => {
+        if (col === 'owner_id') {
+          return ownerDeferred;
+        }
+        const disp = req.displayColumn || 'name';
+        return {
+          column: 'account_id',
+          values: [{ value: '10', label: disp === 'code' ? 'ACM' : 'Acme Corp', count: 1 }],
+          nullCount: 0,
+          hasMore: false,
+          related: {
+            table: 'accounts',
+            referencedColumn: 'id',
+            displayColumn: disp,
+            columns: ['id', 'name', 'code'],
+          },
+        };
+      }
+    );
+
+    const fixture = TestBed.createComponent(TableBrowserComponent);
+    fixture.componentRef.setInput('database', 'app');
+    fixture.componentRef.setInput('table', 'invoices');
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.componentInstance.fkHints()['account_id']?.['10']).toBe('Acme Corp');
+    });
+
+    // Change account_id display column while owner_id lookup is still in flight
+    fixture.componentInstance.onFKDisplayColumnChange('account_id', 'code');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.componentInstance.fkHints()['account_id']?.['10']).toBe('ACM');
+    });
+
+    // Now resolve the earlier owner_id lookup — it must NOT be discarded!
+    resolveOwner({
+      column: 'owner_id',
+      values: [{ value: '20', label: 'Alice', count: 1 }],
+      nullCount: 0,
+      hasMore: false,
+      related: {
+        table: 'users',
+        referencedColumn: 'id',
+        displayColumn: 'name',
+        columns: ['id', 'name'],
+      },
+    });
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.componentInstance.fkHints()['owner_id']?.['20']).toBe('Alice');
+    });
+  });
 });
