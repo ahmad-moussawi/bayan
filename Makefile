@@ -6,7 +6,7 @@ LDFLAGS := -s -w -X bayan/internal/version.Version=$(VERSION) -X bayan/internal/
 FRONTEND_DIST := frontend/dist/bayan/browser
 EMBED_DIST := backend/internal/web/dist
 
-.PHONY: dev-backend dev-frontend dev-desktop build-frontend build build-desktop build-all test test-integration clean
+.PHONY: dev-backend dev-frontend dev-desktop dev-docs build-frontend build build-desktop build-docs build-all test test-integration clean
 
 dev-backend:
 	cd backend && go run ./cmd/bayan --mode=local --addr=127.0.0.1:8080
@@ -16,6 +16,9 @@ dev-frontend:
 
 dev-desktop:
 	cd desktop && wails dev
+
+dev-docs:
+	cd docs && npm run docs:dev
 
 build-frontend:
 	cd frontend && npm run build
@@ -28,6 +31,9 @@ build: build-frontend
 
 build-desktop: build-frontend
 	cd desktop && wails build -s -skipbindings -ldflags="$(LDFLAGS)"
+
+build-docs:
+	cd docs && npm run docs:build
 
 build-all: build-frontend
 	mkdir -p bin

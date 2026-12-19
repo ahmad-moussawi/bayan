@@ -6,6 +6,9 @@ frontend/node_modules/
 frontend/dist/
 frontend/.angular/
 frontend/wailsjs/
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
 bayan.local.yaml
 .env
 .DS_Store
