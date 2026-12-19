@@ -68,6 +68,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
 
       - uses: actions/setup-node@v4
         with:
@@ -133,6 +134,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
 
       - uses: actions/setup-node@v4
         with:
@@ -166,7 +168,13 @@ jobs:
       - name: Install NSIS (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: choco install nsis -y
+        run: |
+          choco install nsis -y
+          $nsisDir = "C:\Program Files (x86)\NSIS"
+          if (-not (Test-Path "$nsisDir\makensis.exe")) {
+            throw "makensis.exe not found in $nsisDir"
+          }
+          $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install Wails CLI
         shell: bash
@@ -194,15 +202,28 @@ jobs:
           Copy-Item build/bin/Bayan.exe "../bayan-desktop_${{ github.ref_name }}_windows_amd64.exe"
           Copy-Item build/bin/Bayan-amd64-installer.exe "../bayan-desktop_${{ github.ref_name }}_windows_amd64-setup.exe"
 
-      - name: Package macOS apps (arm64 and amd64)
+      - name: Package macOS apps (arm64 and amd64 DMG)
         if: runner.os == 'macOS'
         working-directory: desktop
         run: |
+          make_dmg() {
+            local arch="$1"
+            local stage="dmg-stage-${arch}"
+            local out="../Bayan_${{ github.ref_name }}_darwin_${arch}.dmg"
+            rm -rf "$stage" "$out"
+            mkdir -p "$stage"
+            ditto build/bin/Bayan.app "$stage/Bayan.app"
+            ln -s /Applications "$stage/Applications"
+            hdiutil create -volname "Bayan" -srcfolder "$stage" -ov -format UDZO "$out"
+            rm -rf "$stage"
+          }
+
           wails build -s -skipbindings -platform darwin/arm64 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
-          ditto -c -k --sequesterRsrc --keepParent build/bin/Bayan.app "../Bayan_${{ github.ref_name }}_darwin_arm64.zip"
+          make_dmg arm64
           rm -rf build/bin/Bayan.app
+
           wails build -s -skipbindings -platform darwin/amd64 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
-          ditto -c -k --sequesterRsrc --keepParent build/bin/Bayan.app "../Bayan_${{ github.ref_name }}_darwin_amd64.zip"
+          make_dmg amd64
 
       - name: Upload desktop artifacts to GitHub Release
         shell: bash
