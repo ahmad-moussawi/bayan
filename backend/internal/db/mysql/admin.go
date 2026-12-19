@@ -402,25 +402,23 @@ func (c *Conn) ServerStatus(ctx context.Context) (*db.ServerStatus, error) {
 }
 
 func (c *Conn) ListVariables(ctx context.Context, filter string) ([]db.ServerVariable, error) {
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if trimmed := strings.TrimSpace(filter); trimmed != "" {
-		rows, err = c.db.QueryContext(ctx, "SHOW GLOBAL VARIABLES LIKE ?", "%"+escapeLike(trimmed)+"%")
-	} else {
-		rows, err = c.db.QueryContext(ctx, "SHOW GLOBAL VARIABLES")
-	}
+	// MySQL rejects `SHOW GLOBAL VARIABLES LIKE ?` in server-side prepared statements (Error 1064).
+	// Fetch via text protocol and filter case-insensitively in Go.
+	rows, err := c.db.QueryContext(ctx, "SHOW GLOBAL VARIABLES")
 	if err != nil {
 		return nil, fmt.Errorf("mysql: list variables: %w", err)
 	}
 	defer rows.Close()
 
+	lowerFilter := strings.ToLower(strings.TrimSpace(filter))
 	out := make([]db.ServerVariable, 0)
 	for rows.Next() {
 		var v db.ServerVariable
 		if err := rows.Scan(&v.Name, &v.Value); err != nil {
 			return nil, fmt.Errorf("mysql: scan variable: %w", err)
+		}
+		if lowerFilter != "" && !strings.Contains(strings.ToLower(v.Name), lowerFilter) {
+			continue
 		}
 		out = append(out, v)
 	}
