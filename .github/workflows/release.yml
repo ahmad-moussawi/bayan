@@ -194,12 +194,15 @@ jobs:
           Copy-Item build/bin/Bayan.exe "../bayan-desktop_${{ github.ref_name }}_windows_amd64.exe"
           Copy-Item build/bin/Bayan-amd64-installer.exe "../bayan-desktop_${{ github.ref_name }}_windows_amd64-setup.exe"
 
-      - name: Package macOS universal app
+      - name: Package macOS apps (arm64 and amd64)
         if: runner.os == 'macOS'
         working-directory: desktop
         run: |
-          wails build -s -skipbindings -platform darwin/universal -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
-          ditto -c -k --sequesterRsrc --keepParent build/bin/Bayan.app "../Bayan_${{ github.ref_name }}_darwin_universal.zip"
+          wails build -s -skipbindings -platform darwin/arm64 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
+          ditto -c -k --sequesterRsrc --keepParent build/bin/Bayan.app "../Bayan_${{ github.ref_name }}_darwin_arm64.zip"
+          rm -rf build/bin/Bayan.app
+          wails build -s -skipbindings -platform darwin/amd64 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
+          ditto -c -k --sequesterRsrc --keepParent build/bin/Bayan.app "../Bayan_${{ github.ref_name }}_darwin_amd64.zip"
 
       - name: Upload desktop artifacts to GitHub Release
         shell: bash
