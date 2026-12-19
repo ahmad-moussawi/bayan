@@ -6,28 +6,21 @@
 
 ### 1. Desktop App
 
-Install Bayan on **macOS**, **Windows**, or **Linux** for a native desktop experience with built-in file pickers when importing, exporting, or opening local SQLite database files.
+Download the latest native desktop app for **macOS**, **Windows**, or **Linux** directly from GitHub Releases:
 
-If you want to package the desktop app yourself from source, see [Build from Source](/guide/development).
+<DownloadButtons />
+
+Desktop builds include built-in file pickers when importing, exporting, or opening local SQLite database files. If you want to build the desktop app yourself, see [Build from Source](/guide/development).
 
 ### 2. Self-Hosted Web App
 
-Bayan runs as a single lightweight program with no extra runtime or database required — download it, start it, and open your browser:
+Prefer running Bayan in a browser or on a shared server? Download the standalone executable for **macOS**, **Linux**, or **Windows** — or `.deb` and `.rpm` packages for Linux servers — from [GitHub Releases](https://github.com/ahmad-moussawi/bayan/releases/latest).
 
-```bash
-./bayan --mode=local --open
-```
-
-In local mode, Bayan only accepts connections from your own computer (`127.0.0.1:8080`) and opens your browser automatically when `--open` is passed.
+No extra runtime or database is required. By default, local mode listens only on your own computer (`127.0.0.1:8080`), and server mode lets your team connect over the network.
 
 ### 3. Docker
 
-Run Bayan in a container for quick evaluation or team hosting:
-
-```bash
-docker build -t bayan:local .
-docker run --rm -p 8080:8080 bayan:local
-```
+For containerized hosting, use the published image `ghcr.io/ahmad-moussawi/bayan:latest` and see [Deployment & Security](/guide/deployment#docker) for setup details.
 
 ## Connecting to Your First Database
 

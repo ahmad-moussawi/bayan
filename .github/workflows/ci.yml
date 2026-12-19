@@ -7,7 +7,69 @@ on:
     branches: [main]
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed paths
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CHANGED=""
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            BASE_REF="origin/${{ github.base_ref }}"
+            if git rev-parse --verify "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+              CHANGED="$(git diff --name-only "${BASE_REF}...HEAD")"
+            fi
+          else
+            BEFORE="${{ github.event.before }}"
+            if [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]] && git rev-parse --verify "${BEFORE}^{commit}" >/dev/null 2>&1; then
+              CHANGED="$(git diff --name-only "${BEFORE}..${{ github.sha }}")"
+            fi
+          fi
+
+          if [[ -z "$CHANGED" ]]; then
+            echo "No diff base available; running all jobs."
+            {
+              echo "backend=true"
+              echo "frontend=true"
+              echo "desktop=true"
+              echo "docs=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          has_match() {
+            if printf '%s\n' "$CHANGED" | grep -Eq "$1"; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+
+          {
+            echo "backend=$(has_match '^(backend/|Makefile|Dockerfile|\.github/workflows/ci\.yml)')"
+            echo "frontend=$(has_match '^(frontend/|Makefile|Dockerfile|\.github/workflows/ci\.yml)')"
+            echo "desktop=$(has_match '^(backend/|frontend/|desktop/|Makefile|\.github/workflows/ci\.yml)')"
+            echo "docs=$(has_match '^(docs/|\.github/workflows/docs\.yml|\.github/workflows/ci\.yml)')"
+          } >> "$GITHUB_OUTPUT"
+
   backend:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +94,8 @@ jobs:
           rm -f bayan bayan.exe
 
   frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +114,8 @@ jobs:
           npm run build
 
   docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,6 +133,8 @@ jobs:
           npm run docs:build
 
   integration:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -110,6 +178,8 @@ jobs:
         run: go test -tags=integration -race -count=1 -v ./internal/db/mysql/...
 
   postgres-integration:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -144,6 +214,8 @@ jobs:
         run: go test -tags=integration -race -count=1 -v ./internal/db/postgres/...
 
   desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     strategy:
       fail-fast: false
       matrix:

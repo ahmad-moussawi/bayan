@@ -4,13 +4,61 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force release even if only docs changed"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
   packages: write
 
 jobs:
+  check-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.diff.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for non-documentation changes since previous release tag
+        id: diff
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.force }}" == "true" ]]; then
+            echo "::notice::Release forced via workflow_dispatch."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+          if [[ -z "$PREV_TAG" ]]; then
+            echo "::notice::No previous v* tag found; proceeding with release."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Comparing ${PREV_TAG}..${GITHUB_REF_NAME}"
+          CODE_CHANGES="$(git diff --name-only "${PREV_TAG}..${GITHUB_REF_NAME}" | grep -Ev '^(docs/|README\.md$|LICENSE$|\.github/workflows/docs\.yml$)|\.md$' || true)"
+
+          if [[ -z "$CODE_CHANGES" ]]; then
+            echo "::notice::Only documentation files changed between ${PREV_TAG} and ${GITHUB_REF_NAME}; skipping release build."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Non-documentation changes detected:"
+            echo "$CODE_CHANGES"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

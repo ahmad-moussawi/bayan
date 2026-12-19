@@ -55,7 +55,7 @@ export default defineConfig({
     ],
 
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/bayan/bayan' },
+      { icon: 'github', link: 'https://github.com/ahmad-moussawi/bayan' },
     ],
 
     footer: {

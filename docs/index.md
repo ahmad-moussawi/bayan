@@ -10,14 +10,14 @@ hero:
     alt: Bayan
   actions:
     - theme: brand
+      text: Download Bayan
+      link: /#download
+    - theme: alt
       text: Get Started
       link: /guide/getting-started
     - theme: alt
-      text: Configuration
-      link: /guide/configuration
-    - theme: alt
-      text: Deployment
-      link: /guide/deployment
+      text: GitHub Releases
+      link: https://github.com/ahmad-moussawi/bayan/releases/latest
 
 features:
   - icon: 🗄️
@@ -40,27 +40,11 @@ features:
     details: Connect through SSH jump hosts, lock production connections to read-only, restrict allowed database hosts, and monitor active queries and users.
 ---
 
-## Quick Start
+## Download Bayan {#download}
 
-::: code-group
+Choose your operating system below to download the latest desktop release directly from GitHub Releases.
 
-```bash [Command Line]
-./bayan --mode=local --open
-```
-
-```bash [Docker]
-docker build -t bayan:local .
-docker run --rm -p 8080:8080 bayan:local
-```
-
-```bash [Build from Source]
-make build
-./bin/bayan --mode=local --open
-```
-
-:::
-
-For desktop installers and step-by-step setup, see [Getting Started](/guide/getting-started).
+<DownloadButtons />
 
 ## Supported Engines
 

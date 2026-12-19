@@ -51,7 +51,7 @@ checksum:
 nfpms:
   - id: packages
     package_name: bayan
-    homepage: https://github.com/bayan/bayan
+    homepage: https://github.com/ahmad-moussawi/bayan
     description: Modern single-binary phpMyAdmin alternative built with Go and Angular
     maintainer: Bayan Contributors
     formats:
