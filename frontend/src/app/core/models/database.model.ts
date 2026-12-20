@@ -268,6 +268,7 @@ export interface ResultColumn {
   name: string;
   type: string;
   isBinary?: boolean;
+  readOnly?: boolean;
 }
 
 export type DateGroupGranularity = 'day' | 'month' | 'year';

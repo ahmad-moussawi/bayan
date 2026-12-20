@@ -654,8 +654,11 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 
 	var pkCols []string
 	if strings.TrimSpace(req.RawSelect) != "" {
-		if len(req.GroupBy) == 0 && page == 1 && len(data) < pageSize && int64(len(data)) != totalRows {
-			totalRows = int64(len(data))
+		if len(req.GroupBy) == 0 {
+			if page == 1 && len(data) < pageSize && int64(len(data)) != totalRows {
+				totalRows = int64(len(data))
+			}
+			pkCols, cols = db.AnalyzeRawSelectEditability(req.RawSelect, schema, cols, primaryKeyColumns(schema))
 		}
 	} else if len(req.GroupBy) == 0 {
 		pkCols = primaryKeyColumns(schema)

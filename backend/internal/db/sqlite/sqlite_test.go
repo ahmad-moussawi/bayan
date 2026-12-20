@@ -901,7 +901,7 @@ func TestSQLiteQueryRowsRawSelect(t *testing.T) {
 		t.Fatalf("seed orders: %v", err)
 	}
 
-	// Custom projection + alias clears PrimaryKey and populates dynamic columns.
+	// Custom projection including PK keeps PK for inline editing and marks computed alias ReadOnly.
 	page, err := c.QueryRows(ctx, db.RowQueryRequest{
 		Database:  "main",
 		Table:     "orders",
@@ -913,17 +913,23 @@ func TestSQLiteQueryRowsRawSelect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueryRows rawSelect: %v", err)
 	}
-	if len(page.PrimaryKey) != 0 {
-		t.Fatalf("expected nil PrimaryKey with rawSelect, got %v", page.PrimaryKey)
+	if len(page.PrimaryKey) != 1 || page.PrimaryKey[0] != "id" {
+		t.Fatalf("expected PrimaryKey [id] with rawSelect including PK, got %v", page.PrimaryKey)
 	}
 	if len(page.Columns) != 2 || page.Columns[0].Name != "id" || page.Columns[1].Name != "upper_status" {
 		t.Fatalf("unexpected columns: %+v", page.Columns)
+	}
+	if page.Columns[0].ReadOnly {
+		t.Fatalf("expected id column to be editable, got ReadOnly=true")
+	}
+	if !page.Columns[1].ReadOnly {
+		t.Fatalf("expected upper_status alias column to be ReadOnly=true")
 	}
 	if page.TotalRows != 2 || len(page.Rows) != 2 || page.Rows[0][1] != "PAID" {
 		t.Fatalf("unexpected rows/total: total=%d rows=%+v", page.TotalRows, page.Rows)
 	}
 
-	// DISTINCT wraps COUNT(*).
+	// DISTINCT wraps COUNT(*) and stays read-only.
 	dist, err := c.QueryRows(ctx, db.RowQueryRequest{
 		Database:  "main",
 		Table:     "orders",
@@ -934,11 +940,14 @@ func TestSQLiteQueryRowsRawSelect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueryRows distinct: %v", err)
 	}
+	if len(dist.PrimaryKey) != 0 || !dist.Columns[0].ReadOnly {
+		t.Fatalf("expected DISTINCT query to be read-only, got pk=%v cols=%+v", dist.PrimaryKey, dist.Columns)
+	}
 	if dist.TotalRows != 2 || len(dist.Rows) != 2 {
 		t.Fatalf("distinct total=%d rows=%+v", dist.TotalRows, dist.Rows)
 	}
 
-	// Aggregate clamps TotalRows to actual row count on page 1.
+	// Aggregate clamps TotalRows to actual row count on page 1 and stays read-only.
 	agg, err := c.QueryRows(ctx, db.RowQueryRequest{
 		Database:  "main",
 		Table:     "orders",
@@ -948,6 +957,9 @@ func TestSQLiteQueryRowsRawSelect(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("QueryRows agg: %v", err)
+	}
+	if len(agg.PrimaryKey) != 0 || !agg.Columns[0].ReadOnly || !agg.Columns[1].ReadOnly {
+		t.Fatalf("expected aggregate query to be read-only, got pk=%v cols=%+v", agg.PrimaryKey, agg.Columns)
 	}
 	if agg.TotalRows != 1 || len(agg.Rows) != 1 || agg.Rows[0][0] != int64(3) || agg.Rows[0][1] != int64(350) {
 		t.Fatalf("agg total=%d rows=%#v", agg.TotalRows, agg.Rows)

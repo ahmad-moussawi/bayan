@@ -555,6 +555,7 @@ type ResultColumn struct {
 	Name     string `json:"name"`
 	Type     string `json:"type"`
 	IsBinary bool   `json:"isBinary,omitempty"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
 }
 
 // RowPage holds paginated table rows and metadata.

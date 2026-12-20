@@ -168,6 +168,7 @@ interface FieldDraft {
           @for (item of filteredFields(); track item.column.name; let idx = $index) {
             @let draft = getDraft(item.column.name, item.raw);
             @let dirty = isFieldDirty(item.column.name);
+            @let fieldRO = isFieldReadOnly(item.column);
             <div
               data-testid="inspector-field"
               class="group px-2.5 py-1.5"
@@ -183,6 +184,15 @@ interface FieldDraft {
                   @if (isPK(item.column.name)) {
                     <span class="shrink-0 rounded bg-blue-500/15 px-1 text-[9px] font-bold text-blue-700 dark:text-sky-300">
                       PK
+                    </span>
+                  }
+                  @if (!readOnly() && item.column.readOnly) {
+                    <span
+                      data-testid="inspector-field-ro-badge"
+                      title="Computed or aliased column is read-only"
+                      class="shrink-0 rounded bg-slate-500/15 px-1 text-[9px] font-bold text-slate-600 dark:text-slate-300"
+                    >
+                      RO
                     </span>
                   }
                   <span class="truncate font-mono text-[10px] text-[var(--text-muted)]">
@@ -204,7 +214,7 @@ interface FieldDraft {
                   [class.opacity-100]="copiedKey() === item.column.name"
                   [class.pointer-events-auto]="copiedKey() === item.column.name"
                 >
-                  @if (!readOnly() && !item.column.isBinary) {
+                  @if (!fieldRO && !item.column.isBinary) {
                     <button
                       type="button"
                       (click)="toggleNull(item.column.name)"
@@ -243,12 +253,12 @@ interface FieldDraft {
                   <button
                     type="button"
                     data-testid="inspector-json-null"
-                    (click)="!readOnly() && initJsonValueFromNull(item.column.name)"
-                    [disabled]="readOnly()"
+                    (click)="!fieldRO && initJsonValueFromNull(item.column.name)"
+                    [disabled]="fieldRO"
                     class="flex h-7 w-full items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-left font-mono text-[11px] italic text-[var(--text-muted)] hover:border-[var(--border-strong)] disabled:cursor-default disabled:hover:border-[var(--border-subtle)]"
                   >
                     <span>NULL</span>
-                    @if (!readOnly()) {
+                    @if (!fieldRO) {
                       <span class="font-sans text-[10px] not-italic opacity-0 transition-opacity group-hover:opacity-100">
                         Click to edit JSON
                       </span>
@@ -277,7 +287,7 @@ interface FieldDraft {
                         }
                       </div>
                       <div class="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                        @if (!readOnly()) {
+                        @if (!fieldRO) {
                           <button
                             type="button"
                             data-testid="json-format-btn"
@@ -315,7 +325,7 @@ interface FieldDraft {
                     <app-json-code-editor
                       [value]="draft.value"
                       [dark]="themeService.isDark()"
-                      [readOnly]="readOnly()"
+                      [readOnly]="fieldRO"
                       [ariaLabel]="item.column.name + ' JSON editor'"
                       (valueChange)="onFieldInput(item.column.name, $event)"
                       (commit)="onJsonCommit()"
@@ -338,7 +348,7 @@ interface FieldDraft {
                   [value]="draft.isNull ? '' : draft.value"
                   (input)="onFieldInput(item.column.name, $any($event.target).value)"
                   (keydown)="onTextareaKeydown($event, item.column.name, item.raw)"
-                  [readOnly]="readOnly()"
+                  [readOnly]="fieldRO"
                   [placeholder]="draft.isNull ? 'NULL' : ''"
                   rows="2"
                   class="block min-h-[2.25rem] max-h-36 w-full resize-y [field-sizing:content] rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 font-mono text-[11px] leading-snug placeholder:italic placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
@@ -351,7 +361,7 @@ interface FieldDraft {
                   [value]="draft.isNull ? '' : draft.value"
                   (input)="onFieldInput(item.column.name, $any($event.target).value)"
                   (keydown)="onInputKeydown($event, item.column.name, item.raw)"
-                  [readOnly]="readOnly()"
+                  [readOnly]="fieldRO"
                   [placeholder]="draft.isNull ? 'NULL' : ''"
                   class="block h-7 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 font-mono text-[11px] placeholder:italic placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                   [class.border-[var(--accent)]]="dirty"
@@ -404,6 +414,7 @@ interface FieldDraft {
       class="m-auto w-full max-w-3xl overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/50"
     >
       @if (expandedJsonField(); as jf) {
+        @let modalRO = isFieldReadOnly(jf.column);
         <div class="flex flex-col">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2.5">
             <div class="flex min-w-0 items-center gap-2">
@@ -422,7 +433,7 @@ interface FieldDraft {
               }
             </div>
             <div class="flex shrink-0 items-center gap-1.5">
-              @if (!readOnly()) {
+              @if (!modalRO) {
                 <button
                   type="button"
                   (click)="formatJsonField(jf.column.name, 2)"
@@ -466,7 +477,7 @@ interface FieldDraft {
           <app-json-code-editor
             [value]="jf.draft.value"
             [dark]="themeService.isDark()"
-            [readOnly]="readOnly()"
+            [readOnly]="modalRO"
             [showLineNumbers]="true"
             minHeight="18rem"
             maxHeight="62vh"
@@ -727,7 +738,19 @@ export class RowInspectorComponent {
     return validateJsonText(value);
   }
 
+  isFieldReadOnly(col: ResultColumn): boolean {
+    return this.readOnly() || !!col.readOnly;
+  }
+
+  private isColumnNameReadOnly(colName: string): boolean {
+    const col = this.columns().find((c) => c.name === colName);
+    return !col || this.isFieldReadOnly(col);
+  }
+
   initJsonValueFromNull(colName: string): void {
+    if (this.isColumnNameReadOnly(colName)) {
+      return;
+    }
     this.drafts.update((curr) => {
       const prev = curr[colName];
       const value = prev?.value?.trim() ? prev.value : '{}';
@@ -739,6 +762,9 @@ export class RowInspectorComponent {
   }
 
   formatJsonField(colName: string, indent?: number): void {
+    if (this.isColumnNameReadOnly(colName)) {
+      return;
+    }
     const draft = this.drafts()[colName];
     if (!draft || draft.isNull) {
       return;
@@ -806,6 +832,9 @@ export class RowInspectorComponent {
   }
 
   onFieldInput(colName: string, value: string): void {
+    if (this.isColumnNameReadOnly(colName)) {
+      return;
+    }
     this.drafts.update((curr) => ({
       ...curr,
       [colName]: { value, isNull: false },
@@ -813,6 +842,9 @@ export class RowInspectorComponent {
   }
 
   toggleNull(colName: string): void {
+    if (this.isColumnNameReadOnly(colName)) {
+      return;
+    }
     this.drafts.update((curr) => {
       const prev = curr[colName] ?? { value: '', isNull: false };
       return {

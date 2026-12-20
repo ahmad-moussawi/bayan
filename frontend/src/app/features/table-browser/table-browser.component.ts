@@ -93,8 +93,10 @@ import {
   isAggregateRawSelect,
 } from './group-by.utils';
 import { RowInspectorComponent } from './row-inspector.component';
+import { AutocompleteInputComponent, AutocompleteOption } from '../../shared/autocomplete-input.component';
 import { JsonResultViewerComponent } from '../../shared/json-result-viewer.component';
 import { rowsToJsonObjects } from '../../shared/json-result.utils';
+import { SqlPreviewComponent } from '../../shared/sql-preview.component';
 import { WorkspaceBreadcrumbComponent } from '../../shared/workspace-breadcrumb.component';
 import { TableFilterBarComponent } from './table-filter-bar.component';
 import { TableOperationsComponent } from './table-operations.component';
@@ -149,6 +151,8 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
     CdkConnectedOverlay,
     FormsModule,
     WorkspaceBreadcrumbComponent,
+    AutocompleteInputComponent,
+    SqlPreviewComponent,
     JsonResultViewerComponent,
     RowInspectorComponent,
     ColumnFilterPopoverComponent,
@@ -1514,6 +1518,15 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                 <span>Delete ({{ selectedCount() }})</span>
               </button>
             }
+
+            @if (hasRawSelect()) {
+              <span
+                data-testid="custom-select-badge"
+                class="inline-flex items-center rounded border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+              >
+                Custom SELECT
+              </span>
+            }
           } @else if (subView() === 'data' && hasGroupBy()) {
             <span
               data-testid="grouped-badge"
@@ -1524,6 +1537,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
           } @else if (subView() === 'data' && hasRawSelect()) {
             <span
               data-testid="custom-select-badge"
+              title="Include all primary key columns to enable inline editing"
               class="inline-flex items-center rounded border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
             >
               Custom SELECT · Read-only
@@ -1765,8 +1779,18 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             </label>
           </div>
 
+          @if (alterError(); as err) {
+            <div
+              role="alert"
+              data-testid="alter-dialog-error"
+              class="rounded-md border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-700 dark:text-red-300"
+            >
+              {{ err }}
+            </div>
+          }
+
           @if (alterPreviewSQL(); as sql) {
-            <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
+            <app-sql-preview [sql]="sql" />
           }
 
           <div class="flex justify-end gap-2 pt-1">
@@ -1800,7 +1824,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
       <dialog
         #indexDialog
         aria-labelledby="index-dialog-title"
-        class="m-auto w-full max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
+        class="m-auto w-full max-w-lg overflow-visible rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
       >
         <form (ngSubmit)="submitIndexAlter(false)" class="space-y-3 text-xs">
           <h1 id="index-dialog-title" class="text-sm font-semibold">Add Index</h1>
@@ -1815,17 +1839,19 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
               class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
             />
           </label>
-          <label class="block">
+          <div class="block">
             <span class="mb-1 block font-medium text-[var(--text-muted)]">Columns (comma-separated)</span>
-            <input
-              [(ngModel)]="idxForm.columnsCsv"
-              name="idxFormCols"
-              type="text"
-              required
-              placeholder="email"
-              class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+            <app-autocomplete-input
+              [value]="idxForm.columnsCsv"
+              (valueChange)="idxForm.columnsCsv = $event"
+              [options]="localColumnOptions()"
+              [multiComma]="true"
+              [required]="true"
+              inputName="idxFormCols"
+              placeholder="email, created_at"
+              testId="index-columns-input"
             />
-          </label>
+          </div>
           <div class="flex items-center gap-4">
             <label class="flex items-center gap-1.5">
               <input [(ngModel)]="idxForm.unique" name="idxFormUnique" type="checkbox" />
@@ -1842,11 +1868,21 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             </select>
           </div>
 
-          @if (alterPreviewSQL(); as sql) {
-            <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
+          @if (alterError(); as err) {
+            <div
+              role="alert"
+              data-testid="alter-dialog-error"
+              class="rounded-md border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-700 dark:text-red-300"
+            >
+              {{ err }}
+            </div>
           }
 
-          <div class="flex justify-end gap-2">
+          @if (alterPreviewSQL(); as sql) {
+            <app-sql-preview [sql]="sql" />
+          }
+
+          <div class="flex justify-end gap-2 pt-1">
             <button
               type="button"
               (click)="closeIndexDialog()"
@@ -1875,7 +1911,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
       <dialog
         #fkDialog
         aria-labelledby="fk-dialog-title"
-        class="m-auto w-full max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
+        class="m-auto w-full max-w-lg overflow-visible rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
       >
         <form (ngSubmit)="submitFKAlter(false)" class="space-y-3 text-xs">
           <h1 id="fk-dialog-title" class="text-sm font-semibold">Add Foreign Key</h1>
@@ -1889,37 +1925,44 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
               class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
             />
           </label>
-          <label class="block">
+          <div class="block">
             <span class="mb-1 block font-medium text-[var(--text-muted)]">Local Column</span>
-            <input
-              [(ngModel)]="fkForm.column"
-              name="fkFormCol"
-              type="text"
-              required
-              class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+            <app-autocomplete-input
+              [value]="fkForm.column"
+              (valueChange)="fkForm.column = $event"
+              [options]="localColumnOptions()"
+              [required]="true"
+              inputName="fkFormCol"
+              placeholder="user_id"
+              testId="fk-local-col-input"
             />
-          </label>
+          </div>
           <div class="grid grid-cols-2 gap-3">
-            <label class="block">
+            <div class="block">
               <span class="mb-1 block font-medium text-[var(--text-muted)]">Referenced Table</span>
-              <input
-                [(ngModel)]="fkForm.referencedTable"
-                name="fkFormRefTbl"
-                type="text"
-                required
-                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+              <app-autocomplete-input
+                [value]="fkForm.referencedTable"
+                (valueChange)="onFKReferencedTableChange($event, false)"
+                (optionSelected)="onFKReferencedTableChange($event.value, true)"
+                [options]="fkTableOptions()"
+                [required]="true"
+                inputName="fkFormRefTbl"
+                placeholder="users"
+                testId="fk-ref-table-input"
               />
-            </label>
-            <label class="block">
+            </div>
+            <div class="block">
               <span class="mb-1 block font-medium text-[var(--text-muted)]">Referenced Column</span>
-              <input
-                [(ngModel)]="fkForm.referencedColumn"
-                name="fkFormRefCol"
-                type="text"
-                required
-                class="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 font-mono"
+              <app-autocomplete-input
+                [value]="fkForm.referencedColumn"
+                (valueChange)="fkForm.referencedColumn = $event"
+                [options]="fkRefColumnOptions()"
+                [required]="true"
+                inputName="fkFormRefCol"
+                placeholder="id"
+                testId="fk-ref-col-input"
               />
-            </label>
+            </div>
           </div>
           <div class="grid grid-cols-2 gap-3">
             <label class="block">
@@ -1951,11 +1994,21 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             </label>
           </div>
 
-          @if (alterPreviewSQL(); as sql) {
-            <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
+          @if (alterError(); as err) {
+            <div
+              role="alert"
+              data-testid="alter-dialog-error"
+              class="rounded-md border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-700 dark:text-red-300"
+            >
+              {{ err }}
+            </div>
           }
 
-          <div class="flex justify-end gap-2">
+          @if (alterPreviewSQL(); as sql) {
+            <app-sql-preview [sql]="sql" />
+          }
+
+          <div class="flex justify-end gap-2 pt-1">
             <button
               type="button"
               (click)="closeFKDialog()"
@@ -1984,12 +2037,21 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
       <dialog
         #dropAlterDialog
         aria-labelledby="drop-alter-title"
-        class="m-auto w-full max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
+        class="m-auto w-full max-w-lg rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 text-[var(--text-primary)] shadow-xl"
       >
         <div class="space-y-4 text-xs">
           <h1 id="drop-alter-title" class="text-sm font-semibold">Confirm Schema Change</h1>
+          @if (alterError(); as err) {
+            <div
+              role="alert"
+              data-testid="alter-dialog-error"
+              class="rounded-md border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-700 dark:text-red-300"
+            >
+              {{ err }}
+            </div>
+          }
           @if (alterPreviewSQL(); as sql) {
-            <pre class="overflow-x-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 font-mono text-[11px]">{{ sql }}</pre>
+            <app-sql-preview [sql]="sql" />
           }
           <div class="flex justify-end gap-2">
             <button
@@ -2115,6 +2177,10 @@ export class TableBrowserComponent {
 
   readonly insertFields = signal<InsertFieldState[]>([]);
   readonly alterPreviewSQL = signal<string | null>(null);
+  readonly alterError = signal<string | null>(null);
+  readonly loadedRawSelect = signal('');
+  readonly fkRefTableDraft = signal('');
+  readonly fkFetchedRefColumns = signal<Record<string, AutocompleteOption[]>>({});
 
   colEditingOrigName: string | null = null;
   colForm = {
@@ -2146,12 +2212,65 @@ export class TableBrowserComponent {
       this.hasGroupBy() &&
       !(this.hasAggregateRawSelect() && /^\s*(select\s+)?distinct\b/i.test(this.activeRawSelect()))
   );
+  readonly canEditRawSelect = computed(
+    () =>
+      !this.hasGroupBy() &&
+      !this.hasAggregateRawSelect() &&
+      this.loadedRawSelect() === this.activeRawSelect().trim() &&
+      (this.rowPage()?.primaryKey?.length ?? 0) > 0
+  );
   readonly isDataReadOnly = computed(
-    () => this.isReadOnly() || this.hasRawSelect() || this.hasGroupBy()
+    () =>
+      this.isReadOnly() ||
+      this.hasGroupBy() ||
+      (this.hasRawSelect() && !this.canEditRawSelect())
   );
   readonly schemaColumnSet = computed(
     () => new Set((this.schema()?.columns ?? []).map((c) => c.name))
   );
+  readonly localColumnOptions = computed<AutocompleteOption[]>(() =>
+    (this.schema()?.columns ?? []).map((c) => ({
+      value: c.name,
+      detail: c.type,
+      badge: c.key === 'PRI' ? 'PK' : undefined,
+    }))
+  );
+  readonly fkTableOptions = computed<AutocompleteOption[]>(() => {
+    const objs = this.schemaStore.objectsByDb?.()[this.database()]?.objects ?? [];
+    const curSchema = this.schemaName() || 'public';
+    const pg = this.isPostgres();
+    const seen = new Set<string>();
+    const out: AutocompleteOption[] = [];
+    for (const o of objs) {
+      if (o.type !== 'table') {
+        continue;
+      }
+      const value = pg && o.schema && o.schema !== curSchema ? `${o.schema}.${o.name}` : o.name;
+      if (seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      out.push({ value, detail: o.schema || undefined });
+    }
+    out.sort((a, b) => a.value.localeCompare(b.value));
+    return out;
+  });
+  readonly fkRefColumnOptions = computed<AutocompleteOption[]>(() => {
+    const ref = this.fkRefTableDraft().trim();
+    if (!ref) {
+      return [];
+    }
+    const cachedSchema = this.fkFetchedRefColumns()[ref];
+    if (cachedSchema && cachedSchema.length > 0) {
+      return cachedSchema;
+    }
+    const colsMap = this.schemaStore.objectsByDb?.()[this.database()]?.columns ?? {};
+    let cols = colsMap[ref];
+    if (!cols && this.isPostgres() && !ref.includes('.') && this.schemaName()) {
+      cols = colsMap[`${this.schemaName()}.${ref}`];
+    }
+    return (cols ?? []).map((c) => ({ value: c }));
+  });
   readonly dialect = computed<'mysql' | 'mariadb' | 'postgres' | 'sqlite'>(() => {
     const eng = this.auth.session()?.engine;
     if (eng === 'postgres') return 'postgres';
@@ -2621,6 +2740,12 @@ export class TableBrowserComponent {
     this.error.set(null);
     this.resetExpandedGroups();
     try {
+      const requestedRawSelect =
+        this.activeGroupBy().length > 0
+          ? this.hasAggregateRawSelect()
+            ? this.activeRawSelect()
+            : ''
+          : this.activeRawSelect();
       const [schemaRes, rowsRes] = await Promise.all([
         sch ? this.api.getTableSchema(db, tbl, sch) : this.api.getTableSchema(db, tbl),
         this.api.queryRows(db, tbl, {
@@ -2630,12 +2755,7 @@ export class TableBrowserComponent {
           sortColumn: this.sortColumn(),
           sortDir: this.sortDir(),
           filters: this.activeFilters(),
-          rawSelect:
-            this.activeGroupBy().length > 0
-              ? this.hasAggregateRawSelect()
-                ? this.activeRawSelect()
-                : ''
-              : this.activeRawSelect(),
+          rawSelect: requestedRawSelect,
           rawWhere: this.activeRawWhere(),
           ...(this.activeGroupBy().length > 0
             ? {
@@ -2648,6 +2768,7 @@ export class TableBrowserComponent {
         }),
       ]);
       this.schema.set(schemaRes);
+      this.loadedRawSelect.set(requestedRawSelect.trim());
       this.rowPage.set(rowsRes);
       this.selectedRowIndices.set(new Set());
       this.editingCell.set(null);
@@ -2672,6 +2793,12 @@ export class TableBrowserComponent {
     this.resetExpandedGroups();
     try {
       const sch = this.schemaName() || undefined;
+      const requestedRawSelect =
+        this.activeGroupBy().length > 0
+          ? this.hasAggregateRawSelect()
+            ? this.activeRawSelect()
+            : ''
+          : this.activeRawSelect();
       const rowsRes = await this.api.queryRows(this.database(), this.table(), {
         ...(sch ? { schema: sch } : {}),
         page: this.page(),
@@ -2679,12 +2806,7 @@ export class TableBrowserComponent {
         sortColumn: this.sortColumn(),
         sortDir: this.sortDir(),
         filters: this.activeFilters(),
-        rawSelect:
-          this.activeGroupBy().length > 0
-            ? this.hasAggregateRawSelect()
-              ? this.activeRawSelect()
-              : ''
-            : this.activeRawSelect(),
+        rawSelect: requestedRawSelect,
         rawWhere: this.activeRawWhere(),
         ...(this.activeGroupBy().length > 0
           ? {
@@ -2695,6 +2817,7 @@ export class TableBrowserComponent {
             }
           : {}),
       });
+      this.loadedRawSelect.set(requestedRawSelect.trim());
       this.rowPage.set(rowsRes);
       this.selectedRowIndices.set(new Set());
       this.editingCell.set(null);
@@ -3349,11 +3472,20 @@ export class TableBrowserComponent {
     return hint !== undefined && hint !== '' ? hint : null;
   }
 
+  isColumnEditable(col: ResultColumn | undefined): boolean {
+    return (
+      !!col &&
+      !this.isDataReadOnly() &&
+      !col.isBinary &&
+      !col.readOnly &&
+      this.schemaColumnSet().has(col.name)
+    );
+  }
+
   getCellTooltip(colMeta: ResultColumn, cell: unknown): string {
-    const base =
-      !this.isDataReadOnly() && !colMeta.isBinary
-        ? 'Type, press F2/Enter, or double-click to edit inline'
-        : 'Click to inspect row';
+    const base = this.isColumnEditable(colMeta)
+      ? 'Type, press F2/Enter, or double-click to edit inline'
+      : 'Click to inspect row';
     const hint = this.getCellFKHint(colMeta.name, cell);
     if (!hint) {
       return base;
@@ -3675,7 +3807,7 @@ export class TableBrowserComponent {
     rowIdx: number,
     colIdx: number,
     direction: -1 | 1,
-    skipBinary: boolean
+    skipUneditable: boolean
   ): EditingCell | null {
     const pageData = this.rowPage();
     if (!pageData || pageData.rows.length === 0 || pageData.columns.length === 0) {
@@ -3697,7 +3829,7 @@ export class TableBrowserComponent {
         c = numCols - 1;
         continue;
       }
-      if (!skipBinary || !pageData.columns[c]?.isBinary) {
+      if (!skipUneditable || this.isColumnEditable(pageData.columns[c])) {
         return { rowIndex: r, colIndex: c };
       }
       c += direction;
@@ -3870,7 +4002,7 @@ export class TableBrowserComponent {
     this.inspectedRowIndex.set(rowIdx);
     const pageData = this.rowPage();
     const col = pageData?.columns[colIdx];
-    if (!pageData || !col || this.isDataReadOnly() || col.isBinary) {
+    if (!pageData || !col || !this.isColumnEditable(col)) {
       return;
     }
     if (event) {
@@ -4154,7 +4286,7 @@ export class TableBrowserComponent {
     for (const item of edits) {
       const col = pageData.columns[item.colIndex];
       const row = pageData.rows[item.rowIndex];
-      if (!col || !row || col.isBinary) {
+      if (!col || !row || !this.isColumnEditable(col)) {
         continue;
       }
       const origRaw = row[item.colIndex];
@@ -4475,6 +4607,7 @@ export class TableBrowserComponent {
   // Structure DDL handlers
   openColumnModal(col?: ColumnInfo): void {
     this.alterPreviewSQL.set(null);
+    this.alterError.set(null);
     if (col) {
       this.colEditingOrigName = col.name;
       this.colForm = {
@@ -4502,6 +4635,7 @@ export class TableBrowserComponent {
   }
 
   closeColumnDialog(): void {
+    this.alterError.set(null);
     this.columnDialogRef()?.nativeElement.close();
   }
 
@@ -4525,11 +4659,13 @@ export class TableBrowserComponent {
 
   openIndexModal(): void {
     this.alterPreviewSQL.set(null);
+    this.alterError.set(null);
     this.idxForm = { name: '', columnsCsv: '', unique: false, type: 'BTREE' };
     this.indexDialogRef()?.nativeElement.showModal();
   }
 
   closeIndexDialog(): void {
+    this.alterError.set(null);
     this.indexDialogRef()?.nativeElement.close();
   }
 
@@ -4552,6 +4688,8 @@ export class TableBrowserComponent {
 
   openFKModal(): void {
     this.alterPreviewSQL.set(null);
+    this.alterError.set(null);
+    this.fkRefTableDraft.set('');
     this.fkForm = {
       name: '',
       column: '',
@@ -4560,10 +4698,74 @@ export class TableBrowserComponent {
       onDelete: 'CASCADE',
       onUpdate: '',
     };
+    if (!this.schemaStore.objectsByDb?.()[this.database()] && this.schemaStore.loadObjects) {
+      void this.schemaStore.loadObjects(this.database());
+    }
     this.fkDialogRef()?.nativeElement.showModal();
   }
 
+  onFKReferencedTableChange(nextTable: string, autoPickColumn = false): void {
+    this.fkForm.referencedTable = nextTable;
+    this.fkRefTableDraft.set(nextTable);
+    const trimmed = nextTable.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    const isKnown = this.fkTableOptions().some((t) => t.value === trimmed);
+    if (!isKnown && !autoPickColumn) {
+      return;
+    }
+
+    const colsMap = this.schemaStore.objectsByDb?.()[this.database()]?.columns ?? {};
+    const storeCols =
+      colsMap[trimmed] ??
+      (this.isPostgres() && !trimmed.includes('.') && this.schemaName()
+        ? colsMap[`${this.schemaName()}.${trimmed}`]
+        : undefined);
+    if (autoPickColumn && storeCols && storeCols.length > 0) {
+      if (!this.fkForm.referencedColumn || !storeCols.includes(this.fkForm.referencedColumn)) {
+        this.fkForm.referencedColumn = storeCols.includes('id') ? 'id' : storeCols[0];
+      }
+    }
+
+    if (this.fkFetchedRefColumns()[trimmed] || !this.api.getTableSchema) {
+      return;
+    }
+
+    let targetSchema = this.schemaName() || undefined;
+    let targetTable = trimmed;
+    if (this.isPostgres() && trimmed.includes('.')) {
+      const dotIdx = trimmed.indexOf('.');
+      targetSchema = trimmed.slice(0, dotIdx);
+      targetTable = trimmed.slice(dotIdx + 1);
+    }
+
+    void this.api
+      .getTableSchema(this.database(), targetTable, targetSchema)
+      .then((schema) => {
+        const opts: AutocompleteOption[] = (schema.columns ?? []).map((c) => ({
+          value: c.name,
+          detail: c.type,
+          badge: c.key === 'PRI' ? 'PK' : undefined,
+        }));
+        this.fkFetchedRefColumns.update((prev) => ({ ...prev, [trimmed]: opts }));
+        if (autoPickColumn && this.fkRefTableDraft().trim() === trimmed && opts.length > 0) {
+          const pkOpt = opts.find((o) => o.badge === 'PK');
+          if (pkOpt) {
+            this.fkForm.referencedColumn = pkOpt.value;
+          } else if (!opts.some((o) => o.value === this.fkForm.referencedColumn)) {
+            this.fkForm.referencedColumn = opts[0].value;
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore schema lookup errors; user can still type column manually.
+      });
+  }
+
   closeFKDialog(): void {
+    this.alterError.set(null);
     this.fkDialogRef()?.nativeElement.close();
   }
 
@@ -4604,6 +4806,7 @@ export class TableBrowserComponent {
     const scoped = this.withSchemaAlter(req);
     this.pendingDropAlter = { ...scoped, preview: false };
     this.alterPreviewSQL.set(null);
+    this.alterError.set(null);
     try {
       const res = await this.api.alterTable(this.database(), this.table(), scoped);
       this.alterPreviewSQL.set(res.sql);
@@ -4615,6 +4818,7 @@ export class TableBrowserComponent {
   }
 
   closeDropAlterDialog(): void {
+    this.alterError.set(null);
     this.dropAlterDialogRef()?.nativeElement.close();
     this.pendingDropAlter = null;
   }
@@ -4632,7 +4836,7 @@ export class TableBrowserComponent {
     onSuccessClose: () => void
   ): Promise<void> {
     this.saving.set(true);
-    this.error.set(null);
+    this.alterError.set(null);
     try {
       const res = await this.api.alterTable(
         this.database(),
@@ -4647,7 +4851,7 @@ export class TableBrowserComponent {
         await this.schemaStore.refreshDatabase(this.database());
       }
     } catch (err: unknown) {
-      this.error.set(extractApiError(err, 'ALTER TABLE failed'));
+      this.alterError.set(extractApiError(err, 'ALTER TABLE failed'));
     } finally {
       this.saving.set(false);
     }

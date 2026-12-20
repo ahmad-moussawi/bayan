@@ -534,7 +534,11 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 				IsBinary: strings.Contains(upperT, "BLOB"),
 			}
 		}
-		pkCols = nil
+		if cleanedSelect != "" && groupPlan == nil {
+			pkCols, resCols = db.AnalyzeRawSelectEditability(cleanedSelect, schema, resCols, extractPrimaryKeyColumns(schema))
+		} else {
+			pkCols = nil
+		}
 	} else {
 		resCols = make([]db.ResultColumn, len(schema.Columns))
 		for i, col := range schema.Columns {

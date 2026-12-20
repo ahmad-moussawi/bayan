@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
@@ -1649,5 +1650,160 @@ describe('TableBrowserComponent', () => {
         combiner: 'OR',
       },
     ]);
+  });
+
+  it('enables editing on custom SELECT when PK is present while keeping computed alias columns read-only', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    queryRowsSpy.mockImplementation(async (_db: string, _tbl: string, opts: { rawSelect?: string }) => {
+      if (opts.rawSelect) {
+        return {
+          columns: [
+            { name: 'id', type: 'bigint' },
+            { name: 'status', type: "enum('active','pending','done')" },
+            { name: 'upper_status', type: 'varchar', readOnly: true },
+          ],
+          rows: [[1, 'active', 'ACTIVE']],
+          totalRows: 1,
+          page: 1,
+          pageSize: 50,
+          primaryKey: ['id'],
+        };
+      }
+      return createMockRows();
+    });
+
+    comp.onRawSelectChange('id, status, UPPER(status) AS upper_status');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.loadedRawSelect()).toBe('id, status, UPPER(status) AS upper_status');
+      expect(comp.rowPage()?.primaryKey).toEqual(['id']);
+    });
+    fixture.detectChanges();
+
+    expect(comp.isDataReadOnly()).toBe(false);
+    expect(comp.isColumnEditable(comp.rowPage()!.columns[1])).toBe(true);
+    expect(comp.isColumnEditable(comp.rowPage()!.columns[2])).toBe(false);
+
+    const badge = hostEl.querySelector('[data-testid="custom-select-badge"]') as HTMLElement;
+    expect(badge?.textContent?.trim()).toBe('Custom SELECT');
+
+    // Computed column cannot enter inline edit
+    comp.startInlineEdit(0, 2);
+    expect(comp.editingCell()).toBeNull();
+
+    // Real column can enter inline edit and inspector shows RO badge for computed column
+    comp.workspace.rightPanelOpen.set(true);
+    comp.startInlineEdit(0, 1);
+    fixture.detectChanges();
+    expect(comp.editingCell()).toEqual({ rowIndex: 0, colIndex: 1 });
+    expect(hostEl.querySelector('[data-testid="inspector-field-ro-badge"]')).toBeTruthy();
+  });
+
+  it('shows FK errors inside the dialog, formats multiline SQL preview, and autocompletes columns/tables', async () => {
+    const alterTableSpy = vi.fn().mockImplementation(async (_db: string, _tbl: string, req: { preview?: boolean }) => {
+      if (req.preview) {
+        return {
+          sql: 'ALTER TABLE `app`.`orders` ADD CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE',
+          executed: false,
+        };
+      }
+      throw new HttpErrorResponse({
+        error: { message: 'Cannot add foreign key constraint' },
+        status: 400,
+      });
+    });
+
+    const schemaStore = TestBed.inject(SchemaStoreService) as unknown as {
+      objectsByDb?: ReturnType<typeof vi.fn>;
+    };
+    const api = TestBed.inject(DbApiService) as unknown as {
+      alterTable?: ReturnType<typeof vi.fn>;
+      getTableSchema: ReturnType<typeof vi.fn>;
+    };
+    api.alterTable = alterTableSpy;
+    api.getTableSchema.mockImplementation(async (_db: string, tbl: string) => {
+      if (tbl === 'users') {
+        return {
+          database: 'app',
+          name: 'users',
+          columns: [
+            { name: 'id', type: 'bigint', nullable: false, key: 'PRI' },
+            { name: 'email', type: 'varchar(255)', nullable: false },
+          ],
+          indexes: [],
+          foreignKeys: [],
+        };
+      }
+      return mockSchema;
+    });
+    schemaStore.objectsByDb = vi.fn().mockReturnValue({
+      app: {
+        database: 'app',
+        objects: [
+          { name: 'orders', type: 'table' },
+          { name: 'users', type: 'table' },
+        ],
+        columns: {
+          orders: ['id', 'status', 'note'],
+          users: ['id', 'email'],
+        },
+      },
+    });
+
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+        this.open = true;
+      };
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+        this.open = false;
+      };
+    }
+
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    // Open Add Foreign Key dialog
+    comp.openFKModal();
+    fixture.detectChanges();
+
+    // Autocomplete referenced table -> auto-populates options for referenced column
+    const refTableInput = hostEl.querySelector('[data-testid="fk-ref-table-input"]') as HTMLInputElement;
+    refTableInput.dispatchEvent(new FocusEvent('focus'));
+    fixture.detectChanges();
+    const tblOptions = Array.from(
+      hostEl.querySelectorAll('[data-testid="fk-ref-table-input-listbox"] [role="option"]')
+    );
+    expect(tblOptions.some((el) => el.textContent?.includes('users'))).toBe(true);
+
+    comp.onFKReferencedTableChange('users', true);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.fkRefColumnOptions().map((o) => o.value)).toEqual(['id', 'email']);
+    });
+
+    // Preview SQL renders formatted multiline syntax-highlighted code
+    comp.fkForm.name = 'fk_orders_user';
+    comp.fkForm.column = 'id';
+    await comp.submitFKAlter(true);
+    fixture.detectChanges();
+
+    const previewCode = hostEl.querySelector('[data-testid="sql-preview-code"]') as HTMLElement;
+    expect(previewCode).toBeTruthy();
+    expect(previewCode.textContent).toContain('\n  ADD CONSTRAINT');
+    expect(previewCode.textContent).toContain('\n    REFERENCES');
+
+    // Submit error displays inside #fkDialog (not behind backdrop)
+    await comp.submitFKAlter(false);
+    fixture.detectChanges();
+    const dialogErr = hostEl.querySelector('dialog [data-testid="alter-dialog-error"]') as HTMLElement;
+    expect(dialogErr).toBeTruthy();
+    expect(dialogErr.textContent).toContain('Cannot add foreign key constraint');
+    expect(comp.error()).toBeNull();
   });
 });
