@@ -386,3 +386,147 @@ func TestDevAPIServerModeMountedEndpoints(t *testing.T) {
 		t.Fatalf("expected BaseURL to ignore untrusted X-Forwarded-*, got %q", ep2.BaseURL)
 	}
 }
+
+func TestDevAPIGraphQLLocalAndMounted(t *testing.T) {
+	_, _, _, h, cookie, csrf := createSQLiteTestSession(t, false)
+
+	// Reject both protocols disabled
+	badRec := doAPIReq(h, http.MethodPost, "/api/v1/dev-api/endpoints", cookie, csrf, map[string]any{
+		"database":      "main",
+		"enableRest":    false,
+		"enableGraphql": false,
+	})
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when both protocols false, got %d %s", badRec.Code, badRec.Body.String())
+	}
+
+	// Start local GraphQL + REST endpoint
+	startRec := doAPIReq(h, http.MethodPost, "/api/v1/dev-api/endpoints", cookie, csrf, map[string]any{
+		"database":      "main",
+		"enableRest":    true,
+		"enableGraphql": true,
+		"readOnly":      false,
+	})
+	if startRec.Code != http.StatusCreated {
+		t.Fatalf("start failed: %d %s", startRec.Code, startRec.Body.String())
+	}
+	var ep devapi.EndpointInfo
+	if err := json.Unmarshal(startRec.Body.Bytes(), &ep); err != nil {
+		t.Fatal(err)
+	}
+	if !ep.EnableREST || !ep.EnableGraphQL || ep.GraphQLURL == "" || ep.GraphQLSDLURL == "" {
+		t.Fatalf("expected both REST and GraphQL URLs, got %+v", ep)
+	}
+
+	body, _ := json.Marshal(map[string]any{"query": `{ items { id name } }`})
+	resp, err := http.Post(ep.GraphQLURL, "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"widget"`) {
+		t.Fatalf("unexpected local GraphQL response: %d %s", resp.StatusCode, raw)
+	}
+}
+
+func TestDevAPIGraphQLMountedServerMode(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "gql_mounted.sqlite")
+	drv, _ := db.Get(db.EngineSQLite)
+	conn, err := drv.Open(context.Background(), db.ConnectionConfig{
+		Engine:          db.EngineSQLite,
+		Database:        dbPath,
+		CreateIfMissing: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecuteQuery(context.Background(), db.ExecuteQueryRequest{
+		Database: "main",
+		SQL:      `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL); INSERT INTO notes VALUES (1, 'hello');`,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeServer
+	cfg.EnableDevAPI = true
+	sessions := session.NewManager(time.Minute, time.Minute)
+	devAPIs := devapi.NewManager(testLogger())
+	t.Cleanup(func() {
+		devAPIs.CloseAll()
+		sessions.CloseAll()
+	})
+	h := NewHandlerWithOptions(&cfg, sessions, HandlerOptions{DevAPI: devAPIs}, testLogger())
+
+	sess, err := sessions.Create(session.Meta{Engine: "sqlite", Database: "main", ReadOnly: true}, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: sess.ID}
+
+	startRec := doAPIReq(h, http.MethodPost, "/api/v1/dev-api/endpoints", cookie, sess.CSRFToken, map[string]any{
+		"database":      "main",
+		"enableRest":    false,
+		"enableGraphql": true,
+	})
+	if startRec.Code != http.StatusCreated {
+		t.Fatalf("start mounted GraphQL failed: %d %s", startRec.Code, startRec.Body.String())
+	}
+	var ep devapi.EndpointInfo
+	if err := json.Unmarshal(startRec.Body.Bytes(), &ep); err != nil {
+		t.Fatal(err)
+	}
+	if !ep.Mounted || !ep.EnableGraphQL || ep.EnableREST {
+		t.Fatalf("unexpected mounted GraphQL endpoint info: %+v", ep)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/dev-api/"+ep.ID+"/graphql", strings.NewReader(`{"query":"{ notes { id body } }"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hello"`) {
+		t.Fatalf("mounted GraphQL query failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	pgReq := httptest.NewRequest(http.MethodGet, "/dev-api/"+ep.ID+"/graphql", nil)
+	pgRec := httptest.NewRecorder()
+	h.ServeHTTP(pgRec, pgReq)
+	if pgRec.Code != http.StatusOK || !strings.Contains(pgRec.Body.String(), "Bayan Dev GraphQL Playground") {
+		t.Fatalf("mounted GraphQL playground failed: %d", pgRec.Code)
+	}
+
+	// PATCH endpoint: deactivate notes table, verify RO session cannot escalate to RW
+	rwFalse := false
+	patchRec := doAPIReq(h, http.MethodPatch, "/api/v1/dev-api/endpoints/"+ep.ID, cookie, sess.CSRFToken, map[string]any{
+		"readOnly":     rwFalse,
+		"activeTables": []string{},
+	})
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH endpoint failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	var updated devapi.EndpointInfo
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if !updated.ReadOnly {
+		t.Fatal("expected RO session to prevent escalating endpoint to read-write")
+	}
+	if len(updated.Tables) != 0 || len(updated.AllTables) != 1 {
+		t.Fatalf("expected 0 active / 1 total tables, got active=%d all=%d", len(updated.Tables), len(updated.AllTables))
+	}
+
+	// GET & DELETE logs
+	logsRec := doAPIReq(h, http.MethodGet, "/api/v1/dev-api/endpoints/"+ep.ID+"/logs?limit=10", cookie, sess.CSRFToken, nil)
+	if logsRec.Code != http.StatusOK || !strings.Contains(logsRec.Body.String(), `"graphql"`) {
+		t.Fatalf("GET logs failed: %d %s", logsRec.Code, logsRec.Body.String())
+	}
+	clearRec := doAPIReq(h, http.MethodDelete, "/api/v1/dev-api/endpoints/"+ep.ID+"/logs", cookie, sess.CSRFToken, nil)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("DELETE logs failed: %d %s", clearRec.Code, clearRec.Body.String())
+	}
+	afterRec := doAPIReq(h, http.MethodGet, "/api/v1/dev-api/endpoints/"+ep.ID+"/logs", cookie, sess.CSRFToken, nil)
+	if afterRec.Code != http.StatusOK || !strings.Contains(afterRec.Body.String(), `"logs":[]`) {
+		t.Fatalf("expected empty logs after clear, got %d %s", afterRec.Code, afterRec.Body.String())
+	}
+}

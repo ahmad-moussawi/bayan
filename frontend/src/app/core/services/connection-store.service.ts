@@ -9,6 +9,7 @@ import {
 } from '../models/session.model';
 import { ConfigService } from './config.service';
 import { removePersistedConnectionDatabases } from './schema-store.service';
+import { removePersistedWorkspace } from './workspace.service';
 
 export type ConnectionColor = 'slate' | 'emerald' | 'blue' | 'amber' | 'rose' | 'purple';
 export type SSHAuthMethod = 'key_file' | 'agent' | 'key' | 'password';
@@ -485,6 +486,7 @@ export class ConnectionStoreService {
         this.setActiveConnectionId(null);
       }
       removePersistedConnectionDatabases(savedConnectionPersistenceKey(id));
+      removePersistedWorkspace(savedConnectionPersistenceKey(id));
       return;
     }
 
@@ -495,6 +497,7 @@ export class ConnectionStoreService {
       this.setActiveConnectionId(null);
     }
     removePersistedConnectionDatabases(savedConnectionPersistenceKey(id));
+    removePersistedWorkspace(savedConnectionPersistenceKey(id));
   }
 
   async markUsed(id: string): Promise<void> {

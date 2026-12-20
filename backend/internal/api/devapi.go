@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,13 +14,15 @@ import (
 )
 
 type startDevAPIRequest struct {
-	Database    string   `json:"database"`
-	Schema      string   `json:"schema,omitempty"`
-	Port        int      `json:"port,omitempty"`
-	ReadOnly    *bool    `json:"readOnly,omitempty"`
-	APIKey      string   `json:"apiKey,omitempty"`
-	CORSOrigins []string `json:"corsOrigins,omitempty"`
-	Tables      []string `json:"tables,omitempty"`
+	Database      string   `json:"database"`
+	Schema        string   `json:"schema,omitempty"`
+	Port          int      `json:"port,omitempty"`
+	ReadOnly      *bool    `json:"readOnly,omitempty"`
+	EnableREST    *bool    `json:"enableRest,omitempty"`
+	EnableGraphQL *bool    `json:"enableGraphql,omitempty"`
+	APIKey        string   `json:"apiKey,omitempty"`
+	CORSOrigins   []string `json:"corsOrigins,omitempty"`
+	Tables        []string `json:"tables,omitempty"`
 }
 
 func requireDevAPIEnabled(cfg *config.Config, w http.ResponseWriter) bool {
@@ -61,6 +64,19 @@ func handleStartDevAPIEndpoint(cfg *config.Config, mgr *devapi.Manager) http.Han
 			return
 		}
 
+		enableREST := true
+		if req.EnableREST != nil {
+			enableREST = *req.EnableREST
+		}
+		enableGraphQL := false
+		if req.EnableGraphQL != nil {
+			enableGraphQL = *req.EnableGraphQL
+		}
+		if !enableREST && !enableGraphQL {
+			writeJSONError(w, http.StatusBadRequest, "invalid_config", "at least one protocol (enableRest or enableGraphql) must be enabled")
+			return
+		}
+
 		readOnly := true
 		if req.ReadOnly != nil {
 			readOnly = *req.ReadOnly
@@ -84,7 +100,8 @@ func handleStartDevAPIEndpoint(cfg *config.Config, mgr *devapi.Manager) http.Han
 			APIKey:           req.APIKey,
 			CORSOrigins:      req.CORSOrigins,
 			Tables:           req.Tables,
-			EnableREST:       true,
+			EnableREST:       enableREST,
+			EnableGraphQL:    enableGraphQL,
 			AllowNonLoopback: false,
 		}
 		if cfg.Mode == config.ModeServer {
@@ -104,6 +121,112 @@ func handleStartDevAPIEndpoint(cfg *config.Config, mgr *devapi.Manager) http.Han
 			return
 		}
 		writeJSON(w, http.StatusCreated, info)
+	}
+}
+
+type updateDevAPIRequest struct {
+	ReadOnly       *bool     `json:"readOnly,omitempty"`
+	EnableREST     *bool     `json:"enableRest,omitempty"`
+	EnableGraphQL  *bool     `json:"enableGraphql,omitempty"`
+	ActiveTables   *[]string `json:"activeTables,omitempty"`
+	ReadOnlyTables *[]string `json:"readOnlyTables,omitempty"`
+}
+
+func handleUpdateDevAPIEndpoint(cfg *config.Config, mgr *devapi.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDevAPIEnabled(cfg, w) {
+			return
+		}
+		sess := sessionFromContext(r.Context())
+		id := r.PathValue("id")
+
+		var req updateDevAPIRequest
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+
+		upd := devapi.UpdateConfig{
+			ReadOnly:       req.ReadOnly,
+			EnableREST:     req.EnableREST,
+			EnableGraphQL:  req.EnableGraphQL,
+			ActiveTables:   req.ActiveTables,
+			ReadOnlyTables: req.ReadOnlyTables,
+		}
+		// Never allow toggling to read-write if server config or DB session is read-only.
+		if cfg.ReadOnly || sess.Meta.ReadOnly {
+			ro := true
+			upd.ReadOnly = &ro
+		}
+
+		info, err := mgr.Update(sess.ID, id, upd)
+		if err != nil {
+			if errors.Is(err, devapi.ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, "not_found", "dev API endpoint not found")
+				return
+			}
+			if errors.Is(err, devapi.ErrInvalidConfig) {
+				writeJSONError(w, http.StatusBadRequest, "invalid_config", err.Error())
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "dev_api_update_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, info)
+	}
+}
+
+func handleListDevAPILogs(cfg *config.Config, mgr *devapi.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDevAPIEnabled(cfg, w) {
+			return
+		}
+		sess := sessionFromContext(r.Context())
+		id := r.PathValue("id")
+
+		limit := 100
+		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 {
+				writeJSONError(w, http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+				return
+			}
+			if n > 200 {
+				n = 200
+			}
+			limit = n
+		}
+
+		entries, err := mgr.Logs(sess.ID, id, limit)
+		if err != nil {
+			if errors.Is(err, devapi.ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, "not_found", "dev API endpoint not found")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "dev_api_logs_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"logs": entries})
+	}
+}
+
+func handleClearDevAPILogs(cfg *config.Config, mgr *devapi.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDevAPIEnabled(cfg, w) {
+			return
+		}
+		sess := sessionFromContext(r.Context())
+		id := r.PathValue("id")
+
+		if err := mgr.ClearLogs(sess.ID, id); err != nil {
+			if errors.Is(err, devapi.ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, "not_found", "dev API endpoint not found")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "dev_api_logs_clear_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"cleared": true})
 	}
 }
 

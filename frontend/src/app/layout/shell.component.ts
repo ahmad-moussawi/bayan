@@ -494,7 +494,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                 ngToolbarWidget
                 data-testid="top-bar-dev-api-pill"
                 (click)="workspace.openDevApiTab()"
-                title="Open running REST API endpoints"
+                title="Open running Dev API endpoints"
                 class="inline-flex h-6 items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/12 px-2 text-[10px] font-semibold text-teal-700 hover:bg-teal-500/20 dark:text-teal-300"
               >
                 <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-teal-500"></span>

@@ -28,7 +28,7 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "api" || os.Args[1] == "rest") {
+	if len(os.Args) > 1 && (os.Args[1] == "api" || os.Args[1] == "rest" || os.Args[1] == "graphql") {
 		if err := runDevAPICLI(os.Args[1], os.Args[2:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return

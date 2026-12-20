@@ -16,9 +16,13 @@ function mockEndpoint(overrides: Partial<DevApiEndpoint> = {}): DevApiEndpoint {
     engine: 'sqlite',
     addr: '127.0.0.1:4000',
     baseUrl: 'http://127.0.0.1:4000',
+    enableRest: true,
+    enableGraphql: true,
     restBaseUrl: 'http://127.0.0.1:4000/rest',
     openApiUrl: 'http://127.0.0.1:4000/openapi.json',
     docsUrl: 'http://127.0.0.1:4000/docs',
+    graphqlUrl: 'http://127.0.0.1:4000/graphql',
+    graphqlSdlUrl: 'http://127.0.0.1:4000/graphql/schema.sdl',
     readOnly: true,
     hasApiKey: false,
     corsOrigins: ['*'],
@@ -126,10 +130,29 @@ describe('DevApiTabComponent', () => {
     fixture.detectChanges();
 
     expect(startSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ database: 'shop', readOnly: true, port: 0 })
+      expect.objectContaining({
+        database: 'shop',
+        readOnly: true,
+        port: 0,
+        enableRest: true,
+        enableGraphql: true,
+      })
     );
     expect(host.textContent).toContain('http://127.0.0.1:4000/rest');
     expect(host.textContent).toContain('http://127.0.0.1:4000/docs');
+    expect(host.textContent).toContain('http://127.0.0.1:4000/graphql');
+    expect(host.textContent).toContain('REST Playground');
+    expect(host.textContent).toContain('GraphQL Playground');
+    expect(host.querySelector('[data-testid="dev-api-primary-card-ep-1-docs"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="dev-api-primary-card-ep-1-graphql"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="dev-api-open-ep-1-docs"]')?.textContent).toContain('Open Playground');
+    expect(host.querySelector('[data-testid="dev-api-open-ep-1-graphql"]')?.textContent).toContain('Open Playground');
+
+    // Advanced options drawer toggles CLI preview
+    expect(host.querySelector('[data-testid="dev-api-cli-preview"]')).toBeNull();
+    (host.querySelector('[data-testid="dev-api-advanced-toggle"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(host.querySelector('[data-testid="dev-api-cli-preview"]')?.textContent).toContain('bayan api');
 
     (host.querySelector('[data-testid="dev-api-refresh-ep-1"]') as HTMLButtonElement).click();
     await fixture.whenStable();
@@ -391,5 +414,335 @@ describe('DevApiTabComponent', () => {
 
     expect(fixture.componentInstance.selectedDatabase()).toBe('analytics');
     expect(fixture.componentInstance.selectedTables()).toEqual([]);
+  });
+
+  it('toggles REST and GraphQL protocols, updates cliCommand, and disables Start when both off', async () => {
+    await TestBed.configureTestingModule({
+      imports: [DevApiTabComponent],
+      providers: [
+        {
+          provide: AuthService,
+          useValue: {
+            session: signal({
+              id: 's1',
+              label: 'Local',
+              engine: 'sqlite',
+              username: '',
+              database: 'shop',
+              readOnly: false,
+              serverVersion: '3.49',
+              capabilities: {
+                engine: 'sqlite',
+                hierarchy: 'db-table',
+                supportsUsers: false,
+                supportsProcessList: false,
+                supportsRoutines: false,
+                supportsExplain: true,
+                supportsSchemas: false,
+                tableOps: {},
+                exportOptions: {},
+              },
+            }),
+          },
+        },
+        {
+          provide: DevApiService,
+          useValue: {
+            endpoints: signal([]),
+            loading: signal(false),
+            error: signal(null),
+            activeCount: signal(0),
+            loadEndpoints: vi.fn().mockResolvedValue([]),
+            startEndpoint: vi.fn(),
+            refreshEndpoint: vi.fn(),
+            stopEndpoint: vi.fn(),
+          },
+        },
+        {
+          provide: DbApiService,
+          useValue: { listObjects: vi.fn().mockResolvedValue({ database: 'shop', objects: [], columns: {} }) },
+        },
+      ],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(DevApiTabComponent);
+    fixture.componentRef.setInput('initialDatabase', 'shop');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const restBox = host.querySelector('[data-testid="dev-api-proto-rest"]') as HTMLInputElement;
+    const gqlBox = host.querySelector('[data-testid="dev-api-proto-graphql"]') as HTMLInputElement;
+    const startBtn = host.querySelector('[data-testid="dev-api-start-btn"]') as HTMLButtonElement;
+
+    expect(restBox.type).toBe('checkbox');
+    expect(gqlBox.type).toBe('checkbox');
+    expect(fixture.componentInstance.cliCommand()).toContain('bayan api');
+
+    // GraphQL only
+    restBox.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.cliCommand()).toContain('bayan graphql');
+    expect(startBtn.disabled).toBe(false);
+
+    // Both off -> disabled
+    gqlBox.click();
+    fixture.detectChanges();
+    expect(startBtn.disabled).toBe(true);
+
+    // REST only
+    restBox.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.cliCommand()).toContain('bayan rest');
+    expect(startBtn.disabled).toBe(false);
+  });
+
+  it('opens endpoint dashboard, tunes tables live, views and clears request logs', async () => {
+    const ep = mockEndpoint({
+      readOnly: false,
+      allTables: [
+        {
+          name: 'products',
+          type: 'table',
+          primaryKey: ['id'],
+          writable: true,
+          active: true,
+          rowPath: '/rest/products',
+          columnCount: 3,
+          foreignKeyCount: 0,
+        },
+        {
+          name: 'audit_logs',
+          type: 'table',
+          primaryKey: ['id'],
+          writable: true,
+          active: true,
+          readOnlyOverride: false,
+          rowPath: '/rest/audit_logs',
+          columnCount: 4,
+          foreignKeyCount: 0,
+        },
+      ],
+      errorCount: 1,
+      avgLatencyMs: 3.5,
+    });
+    const endpointsSig = signal<DevApiEndpoint[]>([ep]);
+    const updateSpy = vi.fn().mockResolvedValue(ep);
+    const getLogsSpy = vi.fn().mockResolvedValue([
+      {
+        id: 1,
+        timestamp: '2026-12-20T19:00:00Z',
+        protocol: 'rest',
+        method: 'GET',
+        path: '/rest/products',
+        status: 200,
+        durationMs: 2,
+        bytes: 128,
+      },
+      {
+        id: 2,
+        timestamp: '2026-12-20T19:00:01Z',
+        protocol: 'graphql',
+        method: 'POST',
+        path: '/graphql',
+        operation: 'query products',
+        status: 200,
+        durationMs: 5,
+        bytes: 256,
+        hasGqlErrors: true,
+        error: 'sample error',
+      },
+    ]);
+    const clearLogsSpy = vi.fn().mockResolvedValue(undefined);
+
+    await TestBed.configureTestingModule({
+      imports: [DevApiTabComponent],
+      providers: [
+        {
+          provide: AuthService,
+          useValue: {
+            session: signal({
+              id: 's1',
+              label: 'Local',
+              engine: 'sqlite',
+              username: '',
+              database: 'shop',
+              readOnly: false,
+              serverVersion: '3.49',
+              capabilities: {
+                engine: 'sqlite',
+                hierarchy: 'db-table',
+                supportsUsers: false,
+                supportsProcessList: false,
+                supportsRoutines: false,
+                supportsExplain: true,
+                supportsSchemas: false,
+                tableOps: {},
+                exportOptions: {},
+              },
+            }),
+          },
+        },
+        {
+          provide: DevApiService,
+          useValue: {
+            endpoints: endpointsSig,
+            loading: signal(false),
+            error: signal(null),
+            activeCount: signal(1),
+            loadEndpoints: vi.fn().mockResolvedValue([ep]),
+            startEndpoint: vi.fn(),
+            updateEndpoint: updateSpy,
+            getLogs: getLogsSpy,
+            clearLogs: clearLogsSpy,
+            refreshEndpoint: vi.fn(),
+            stopEndpoint: vi.fn(),
+          },
+        },
+        {
+          provide: DbApiService,
+          useValue: { listObjects: vi.fn().mockResolvedValue({ database: 'shop', objects: [], columns: {} }) },
+        },
+      ],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(DevApiTabComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const host: HTMLElement = fixture.nativeElement;
+    (host.querySelector('[data-testid="dev-api-manage-ep-1"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    // Overview shows stats and primary playgrounds
+    expect(host.querySelector('[data-testid="dev-api-back-btn"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="dev-api-primary-card-ep-1-docs"]')).toBeTruthy();
+
+    // Switch to Tables tab and deactivate products + set audit_logs read-only
+    (host.querySelector('[data-testid="dev-api-dash-tab-tables"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const prodActive = host.querySelector('[data-testid="dev-api-table-active-products"]') as HTMLInputElement;
+    prodActive.click();
+    await fixture.whenStable();
+    expect(updateSpy).toHaveBeenCalledWith('ep-1', { activeTables: ['audit_logs'] });
+
+    const auditRo = host.querySelector('[data-testid="dev-api-table-ro-audit_logs"]') as HTMLInputElement;
+    auditRo.click();
+    await fixture.whenStable();
+    expect(updateSpy).toHaveBeenCalledWith('ep-1', { readOnlyTables: ['audit_logs'] });
+
+    // Switch to Request Logs tab, filter errors, and clear
+    (host.querySelector('[data-testid="dev-api-dash-tab-logs"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(getLogsSpy).toHaveBeenCalledWith('ep-1', 100);
+    expect(host.textContent).toContain('/rest/products');
+    expect(host.textContent).toContain('query products');
+
+    (host.querySelector('[data-testid="dev-api-logs-filter-errors"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(host.textContent).not.toContain('/rest/products');
+    expect(host.textContent).toContain('query products');
+
+    (host.querySelector('[data-testid="dev-api-logs-clear"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(clearLogsSpy).toHaveBeenCalledWith('ep-1');
+
+    // Back returns to list view
+    (host.querySelector('[data-testid="dev-api-back-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(host.querySelector('[data-testid="dev-api-start-btn"]')).toBeTruthy();
+  });
+
+  it('reverts checkbox state on failed PATCH, ignores stale log responses, and includes --database override for saved connections', async () => {
+    const ep = mockEndpoint({ readOnly: false });
+    let resolveStaleLogs!: (val: { id: number; timestamp: string; protocol: string; method: string; path: string; status: number; durationMs: number; bytes: number }[]) => void;
+    const staleLogsPromise = new Promise<{ id: number; timestamp: string; protocol: string; method: string; path: string; status: number; durationMs: number; bytes: number }[]>((res) => {
+      resolveStaleLogs = res;
+    });
+
+    await TestBed.configureTestingModule({
+      imports: [DevApiTabComponent],
+      providers: [
+        {
+          provide: AuthService,
+          useValue: {
+            session: signal({
+              id: 's1',
+              connectionId: 'conn-1',
+              label: 'Prod PG',
+              engine: 'postgres',
+              username: 'app',
+              database: 'defaultdb',
+              readOnly: false,
+              serverVersion: '16',
+              capabilities: {
+                engine: 'postgres',
+                hierarchy: 'db-schema-table',
+                supportsUsers: false,
+                supportsProcessList: false,
+                supportsRoutines: false,
+                supportsExplain: true,
+                supportsSchemas: true,
+                tableOps: {},
+                exportOptions: {},
+              },
+            }),
+          },
+        },
+        {
+          provide: DevApiService,
+          useValue: {
+            endpoints: signal([ep]),
+            loading: signal(false),
+            error: signal(null),
+            activeCount: signal(1),
+            loadEndpoints: vi.fn().mockResolvedValue([ep]),
+            startEndpoint: vi.fn(),
+            updateEndpoint: vi.fn().mockRejectedValue(new Error('forbidden')),
+            getLogs: vi.fn().mockReturnValue(staleLogsPromise),
+            clearLogs: vi.fn().mockResolvedValue(undefined),
+            refreshEndpoint: vi.fn(),
+            stopEndpoint: vi.fn(),
+          },
+        },
+        {
+          provide: DbApiService,
+          useValue: { listObjects: vi.fn().mockResolvedValue({ database: 'analytics', objects: [], columns: {} }) },
+        },
+      ],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(DevApiTabComponent);
+    fixture.componentRef.setInput('initialDatabase', 'analytics');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    // --database override included when saved non-SQLite connection switches DB
+    expect(fixture.componentInstance.cliCommand()).toContain('--connection');
+    expect(fixture.componentInstance.cliCommand()).toContain('--database analytics');
+
+    const host: HTMLElement = fixture.nativeElement;
+    (host.querySelector('[data-testid="dev-api-manage-ep-1"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    // Failed PATCH reverts live readOnly checkbox DOM state
+    const roBox = host.querySelector('[data-testid="dev-api-live-ro"]') as HTMLInputElement;
+    expect(roBox.checked).toBe(false);
+    roBox.click();
+    await fixture.whenStable();
+    expect(roBox.checked).toBe(false);
+
+    // Clear logs invalidates in-flight stale loadLogs response
+    (host.querySelector('[data-testid="dev-api-dash-tab-logs"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    (host.querySelector('[data-testid="dev-api-logs-clear"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    resolveStaleLogs([
+      { id: 99, timestamp: '2026-12-20T19:00:00Z', protocol: 'rest', method: 'GET', path: '/rest/stale', status: 200, durationMs: 1, bytes: 10 },
+    ]);
+    await fixture.whenStable();
+    expect(fixture.componentInstance.logs().length).toBe(0);
   });
 });

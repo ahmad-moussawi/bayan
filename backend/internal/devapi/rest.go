@@ -56,30 +56,54 @@ var queryOperatorMap = map[string]string{
 
 type restServer struct {
 	conn             db.Conn
-	readOnly         bool
 	apiKey           string
 	corsOrigins      []string
 	allowNonLoopback bool
 	mountedOnly      bool
 	logger           *slog.Logger
-	getSnapshot      func() *SchemaSnapshot
+	getState         func() runtimeState
 	getInfo          func() EndpointInfo
 	requestCount     *atomic.Int64
+	recordLog        func(RequestLogEntry)
+}
+
+func (s *restServer) requireREST(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.getState().cfg.enableREST {
+			writeJSONError(w, http.StatusNotFound, "not_found", "REST API is disabled for this endpoint")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *restServer) requireGraphQL(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		st := s.getState()
+		if !st.cfg.enableGraphQL || st.gqlSchema == nil {
+			writeJSONError(w, http.StatusNotFound, "not_found", "GraphQL API is disabled for this endpoint")
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *restServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleDiscovery)
 	mux.HandleFunc("GET /health", s.handleHealth)
-	mux.HandleFunc("GET /openapi.json", s.handleOpenAPI)
-	mux.HandleFunc("GET /docs", s.handleDocs)
-	mux.HandleFunc("GET /rest", s.handleListTables)
-	mux.HandleFunc("GET /rest/{table}", s.handleListRows)
-	mux.HandleFunc("GET /rest/{table}/{id}", s.handleGetRow)
-	mux.HandleFunc("POST /rest/{table}", s.handleCreateRow)
-	mux.HandleFunc("PATCH /rest/{table}/{id}", s.handleUpdateRow)
-	mux.HandleFunc("PUT /rest/{table}/{id}", s.handleUpdateRow)
-	mux.HandleFunc("DELETE /rest/{table}/{id}", s.handleDeleteRow)
+	mux.HandleFunc("GET /openapi.json", s.requireREST(s.handleOpenAPI))
+	mux.HandleFunc("GET /docs", s.requireREST(s.handleDocs))
+	mux.HandleFunc("GET /rest", s.requireREST(s.handleListTables))
+	mux.HandleFunc("GET /rest/{table}", s.requireREST(s.handleListRows))
+	mux.HandleFunc("GET /rest/{table}/{id}", s.requireREST(s.handleGetRow))
+	mux.HandleFunc("POST /rest/{table}", s.requireREST(s.handleCreateRow))
+	mux.HandleFunc("PATCH /rest/{table}/{id}", s.requireREST(s.handleUpdateRow))
+	mux.HandleFunc("PUT /rest/{table}/{id}", s.requireREST(s.handleUpdateRow))
+	mux.HandleFunc("DELETE /rest/{table}/{id}", s.requireREST(s.handleDeleteRow))
+	mux.HandleFunc("POST /graphql", s.requireGraphQL(s.handleGraphQLPost))
+	mux.HandleFunc("GET /graphql", s.requireGraphQL(s.handleGraphQLGet))
+	mux.HandleFunc("GET /graphql/schema.sdl", s.requireGraphQL(s.handleGraphQLSDL))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not_found", "endpoint not found")
 	})
@@ -138,13 +162,36 @@ func (s *restServer) metricsAndLogMiddleware(next http.Handler) http.Handler {
 			s.requestCount.Add(1)
 		}
 		start := time.Now()
+		ctx, meta := withRequestLogMeta(r.Context())
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
+		next.ServeHTTP(rec, r.WithContext(ctx))
+		durMs := time.Since(start).Milliseconds()
+		proto := meta.protocol
+		if proto == "" {
+			proto = classifyProtocol(r.URL.Path)
+		}
+		if s.recordLog != nil {
+			// Intentionally omit headers so Authorization / X-API-Key are never logged.
+			s.recordLog(RequestLogEntry{
+				Timestamp:    start.UTC(),
+				Protocol:     proto,
+				Method:       r.Method,
+				Path:         truncateLogField(r.URL.Path, maxLogFieldBytes),
+				Query:        truncateLogField(r.URL.RawQuery, maxLogFieldBytes),
+				Operation:    truncateLogField(meta.operation, maxLogFieldBytes),
+				Status:       rec.status,
+				DurationMs:   durMs,
+				Bytes:        rec.bytes,
+				RemoteAddr:   r.RemoteAddr,
+				Error:        truncateLogField(meta.errMsg, maxLogFieldBytes),
+				HasGQLErrors: meta.hasGQLErrors,
+			})
+		}
 		s.logger.Info("devapi request",
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", rec.status,
-			"duration_ms", time.Since(start).Milliseconds(),
+			"duration_ms", durMs,
 		)
 	})
 }
@@ -209,7 +256,10 @@ func (s *restServer) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.Method == http.MethodGet && (r.URL.Path == "/health" || r.URL.Path == "/docs") {
+		rc := s.getState().cfg
+		if r.Method == http.MethodGet && (r.URL.Path == "/health" ||
+			(rc.enableREST && r.URL.Path == "/docs") ||
+			(rc.enableGraphQL && r.URL.Path == "/graphql" && r.URL.Query().Get("query") == "")) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -234,26 +284,44 @@ func (s *restServer) authMiddleware(next http.Handler) http.Handler {
 
 func (s *restServer) handleDiscovery(w http.ResponseWriter, _ *http.Request) {
 	info := s.getInfo()
-	snap := s.getSnapshot()
+	st := s.getState()
+	snap, rc := st.snap, st.cfg
 	base := strings.TrimRight(info.BaseURL, "/")
+	links := map[string]string{
+		"health": base + "/health",
+	}
+	if rc.enableREST {
+		links["rest"] = base + "/rest"
+		links["openapi"] = base + "/openapi.json"
+		links["docs"] = base + "/docs"
+	}
+	if rc.enableGraphQL {
+		links["graphql"] = base + "/graphql"
+		links["graphqlSdl"] = base + "/graphql/schema.sdl"
+	}
+	name := "Bayan Dev API"
+	if rc.enableREST && !rc.enableGraphQL {
+		name = "Bayan Dev REST API"
+	} else if !rc.enableREST && rc.enableGraphQL {
+		name = "Bayan Dev GraphQL API"
+	} else if rc.enableREST && rc.enableGraphQL {
+		name = "Bayan Dev REST & GraphQL API"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"name":     "Bayan Dev REST API",
-		"database": snap.Database,
-		"schema":   snap.Schema,
-		"engine":   snap.Engine,
-		"readOnly": s.readOnly,
-		"links": map[string]string{
-			"health":  base + "/health",
-			"rest":    base + "/rest",
-			"openapi": base + "/openapi.json",
-			"docs":    base + "/docs",
-		},
-		"tables": snap.Summaries(),
+		"name":          name,
+		"database":      snap.Database,
+		"schema":        snap.Schema,
+		"engine":        snap.Engine,
+		"readOnly":      rc.readOnly,
+		"enableRest":    rc.enableREST,
+		"enableGraphql": rc.enableGraphQL,
+		"links":         links,
+		"tables":        snap.Summaries(),
 	})
 }
 
 func (s *restServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	snap := s.getSnapshot()
+	snap := s.getState().snap
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":   "ok",
 		"database": snap.Database,
@@ -265,7 +333,7 @@ func (s *restServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (s *restServer) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 	info := s.getInfo()
-	snap := s.getSnapshot()
+	snap := s.getState().snap
 	spec := BuildOpenAPISpec(info, snap)
 	writeJSON(w, http.StatusOK, spec)
 }
@@ -278,7 +346,7 @@ func (s *restServer) handleDocs(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *restServer) handleListTables(w http.ResponseWriter, _ *http.Request) {
-	snap := s.getSnapshot()
+	snap := s.getState().snap
 	writeJSON(w, http.StatusOK, map[string]any{
 		"database": snap.Database,
 		"schema":   snap.Schema,
@@ -286,22 +354,23 @@ func (s *restServer) handleListTables(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *restServer) lookupTable(w http.ResponseWriter, r *http.Request) (*SchemaSnapshot, *TableResource, bool) {
-	snap := s.getSnapshot()
+func (s *restServer) lookupTable(w http.ResponseWriter, r *http.Request) (runtimeState, *TableResource, bool) {
+	st := s.getState()
 	name := r.PathValue("table")
-	res, ok := snap.ByName[name]
+	res, ok := st.snap.ByName[name]
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "table_not_found", fmt.Sprintf("table or view %q not found", name))
-		return nil, nil, false
+		return runtimeState{}, nil, false
 	}
-	return snap, res, true
+	return st, res, true
 }
 
 func (s *restServer) handleListRows(w http.ResponseWriter, r *http.Request) {
-	snap, res, ok := s.lookupTable(w, r)
+	st, res, ok := s.lookupTable(w, r)
 	if !ok {
 		return
 	}
+	snap := st.snap
 	q := r.URL.Query()
 
 	page := 1
@@ -389,10 +458,11 @@ func (s *restServer) handleListRows(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *restServer) handleGetRow(w http.ResponseWriter, r *http.Request) {
-	snap, res, ok := s.lookupTable(w, r)
+	st, res, ok := s.lookupTable(w, r)
 	if !ok {
 		return
 	}
+	snap := st.snap
 	pkMap, err := parsePrimaryKeyPath(res, r.PathValue("id"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_key", err.Error())
@@ -416,8 +486,8 @@ func (s *restServer) handleGetRow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"data": row})
 }
 
-func (s *restServer) requireWritable(w http.ResponseWriter, res *TableResource) bool {
-	if s.readOnly {
+func (s *restServer) requireWritable(w http.ResponseWriter, rc runtimeConfig, res *TableResource) bool {
+	if rc.readOnly {
 		writeJSONError(w, http.StatusForbidden, "read_only", "this API server is running in read-only mode")
 		return false
 	}
@@ -425,17 +495,22 @@ func (s *restServer) requireWritable(w http.ResponseWriter, res *TableResource) 
 		writeJSONError(w, http.StatusMethodNotAllowed, "not_writable", fmt.Sprintf("%s %q is not writable", res.Type, res.Name))
 		return false
 	}
+	if !res.Writable {
+		writeJSONError(w, http.StatusForbidden, "read_only", fmt.Sprintf("table %q is set to read-only", res.Name))
+		return false
+	}
 	return true
 }
 
 func (s *restServer) handleCreateRow(w http.ResponseWriter, r *http.Request) {
-	snap, res, ok := s.lookupTable(w, r)
+	st, res, ok := s.lookupTable(w, r)
 	if !ok {
 		return
 	}
-	if !s.requireWritable(w, res) {
+	if !s.requireWritable(w, st.cfg, res) {
 		return
 	}
+	snap := st.snap
 
 	values, err := decodeRowObject(w, r, res, true)
 	if err != nil {
@@ -463,13 +538,14 @@ func (s *restServer) handleCreateRow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *restServer) handleUpdateRow(w http.ResponseWriter, r *http.Request) {
-	snap, res, ok := s.lookupTable(w, r)
+	st, res, ok := s.lookupTable(w, r)
 	if !ok {
 		return
 	}
-	if !s.requireWritable(w, res) {
+	if !s.requireWritable(w, st.cfg, res) {
 		return
 	}
+	snap := st.snap
 	pkMap, err := parsePrimaryKeyPath(res, r.PathValue("id"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_key", err.Error())
@@ -531,13 +607,14 @@ func (s *restServer) handleUpdateRow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *restServer) handleDeleteRow(w http.ResponseWriter, r *http.Request) {
-	snap, res, ok := s.lookupTable(w, r)
+	st, res, ok := s.lookupTable(w, r)
 	if !ok {
 		return
 	}
-	if !s.requireWritable(w, res) {
+	if !s.requireWritable(w, st.cfg, res) {
 		return
 	}
+	snap := st.snap
 	pkMap, err := parsePrimaryKeyPath(res, r.PathValue("id"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_key", err.Error())
@@ -859,11 +936,18 @@ func rowPageToObjects(page *db.RowPage, filterFields []string) []map[string]any 
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	bytes  int64
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
 	sr.status = code
 	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Write(p []byte) (int, error) {
+	n, err := sr.ResponseWriter.Write(p)
+	sr.bytes += int64(n)
+	return n, err
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -880,14 +964,12 @@ func writeJSONError(w http.ResponseWriter, status int, code, message string) {
 	})
 }
 
-func writeDBError(w http.ResponseWriter, err error) {
+func classifyDBError(err error) (int, string, string) {
 	if errors.Is(err, db.ErrReadOnly) {
-		writeJSONError(w, http.StatusForbidden, "read_only", err.Error())
-		return
+		return http.StatusForbidden, "read_only", err.Error()
 	}
 	if errors.Is(err, db.ErrInvalidInput) {
-		writeJSONError(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
+		return http.StatusBadRequest, "invalid_input", err.Error()
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
@@ -895,7 +977,7 @@ func writeDBError(w http.ResponseWriter, err error) {
 		strings.Contains(msg, "duplicate entry"),
 		strings.Contains(msg, "duplicate key"),
 		strings.Contains(msg, "23505"):
-		writeJSONError(w, http.StatusConflict, "conflict", "record conflicts with an existing unique constraint")
+		return http.StatusConflict, "conflict", "record conflicts with an existing unique constraint"
 	case strings.Contains(msg, "foreign key constraint"),
 		strings.Contains(msg, "not null constraint"),
 		strings.Contains(msg, "cannot be null"),
@@ -906,10 +988,15 @@ func writeDBError(w http.ResponseWriter, err error) {
 		strings.Contains(msg, "23502"),
 		strings.Contains(msg, "23514"),
 		strings.Contains(msg, "22p02"):
-		writeJSONError(w, http.StatusBadRequest, "constraint_violation", err.Error())
+		return http.StatusBadRequest, "constraint_violation", err.Error()
 	default:
-		writeJSONError(w, http.StatusInternalServerError, "db_error", "database operation failed")
+		return http.StatusInternalServerError, "db_error", "database operation failed"
 	}
+}
+
+func writeDBError(w http.ResponseWriter, err error) {
+	status, code, message := classifyDBError(err)
+	writeJSONError(w, status, code, message)
 }
 
 func firstNonEmpty(vals ...string) string {

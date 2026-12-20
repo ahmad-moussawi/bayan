@@ -168,6 +168,12 @@ func TestDevAPIRESTCRUDFilteringAndDocs(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
 		t.Fatalf("GET /docs failed: status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
+	docsBody := string(raw)
+	for _, want := range []string{"Bayan Dev REST Playground", "openapi.json", `id="method-select"`, `id="url-input"`, `id="toggle-schema"`, `id="schema-pane"`, `id="toggle-theme"`, `.j-key`, "devapi.invalid", `role="tab"`} {
+		if !strings.Contains(docsBody, want) {
+			t.Fatalf("GET /docs missing expected playground marker %q", want)
+		}
+	}
 
 	// List with sort & fields
 	resp, raw = doReq(t, http.MethodGet, info.RestBaseURL+"/users?sort=-id&fields=id,name&limit=2&page=1", nil, nil)
@@ -615,5 +621,173 @@ func TestDevAPISecurityAndEdgeCases(t *testing.T) {
 	tagsTypes := tagsProp["type"].([]string)
 	if tagsTypes[0] != "array" {
 		t.Fatalf("expected integer[] to map to array, got %v", tagsTypes)
+	}
+}
+
+func TestDevAPILiveUpdateAndRequestLogs(t *testing.T) {
+	conn, _ := openSeededSQLite(t, false)
+	mgr := NewManager(testLogger())
+	defer mgr.CloseAll()
+
+	info, err := mgr.Start(context.Background(), "s1", conn, Config{
+		Database:      "main",
+		Addr:          "127.0.0.1:0",
+		ReadOnly:      false,
+		APIKey:        "top-secret-key",
+		EnableREST:    true,
+		EnableGraphQL: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authHdr := map[string]string{"Authorization": "Bearer top-secret-key"}
+
+	// Initial GET works for users
+	resp, _ := doReq(t, http.MethodGet, info.RestBaseURL+"/users", nil, authHdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 GET /rest/users, got %d", resp.StatusCode)
+	}
+
+	// Deactivate users table live -> 404 without restart
+	activeOnlyMemberships := []string{"memberships"}
+	updInfo, err := mgr.Update("s1", info.ID, UpdateConfig{
+		ActiveTables: &activeOnlyMemberships,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updInfo.Tables) != 1 || updInfo.Tables[0].Name != "memberships" {
+		t.Fatalf("expected only memberships active, got %+v", updInfo.Tables)
+	}
+	if len(updInfo.AllTables) < 3 {
+		t.Fatalf("expected AllTables to retain all DB objects, got %+v", updInfo.AllTables)
+	}
+	resp, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/users", nil, authHdr)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for deactivated table users, got %d", resp.StatusCode)
+	}
+
+	// Reactivate both and mark memberships read-only while users remains writable
+	both := []string{"users", "memberships"}
+	roMemberships := []string{"memberships"}
+	if _, err := mgr.Update("s1", info.ID, UpdateConfig{
+		ActiveTables:   &both,
+		ReadOnlyTables: &roMemberships,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = doReq(t, http.MethodPost, info.RestBaseURL+"/memberships", map[string]any{"org_id": 99, "user_id": 1, "role": "x"}, authHdr)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only override table, got %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, http.MethodPost, info.RestBaseURL+"/users", map[string]any{"name": "Eve", "email": "eve@example.com", "age": 25}, authHdr)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for writable table users, got %d", resp.StatusCode)
+	}
+
+	// Disable GraphQL live -> 404; re-enable -> 200
+	gqlOff := false
+	if _, err := mgr.Update("s1", info.ID, UpdateConfig{EnableGraphQL: &gqlOff}); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = doReq(t, http.MethodPost, info.BaseURL+"/graphql", map[string]any{"query": "{ usersCount }"}, authHdr)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 when GraphQL disabled live, got %d", resp.StatusCode)
+	}
+	gqlOn := true
+	if _, err := mgr.Update("s1", info.ID, UpdateConfig{EnableGraphQL: &gqlOn}); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = doReq(t, http.MethodPost, info.BaseURL+"/graphql", map[string]any{"query": "{ usersCount }"}, authHdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 when GraphQL re-enabled live, got %d", resp.StatusCode)
+	}
+
+	// Reject disabling both protocols
+	restOff := false
+	if _, err := mgr.Update("s1", info.ID, UpdateConfig{EnableREST: &restOff, EnableGraphQL: &gqlOff}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig when disabling both protocols, got %v", err)
+	}
+
+	// Verify request logs contain REST & GraphQL entries and never leak the API key
+	logs, err := mgr.Logs("s1", info.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) == 0 {
+		t.Fatal("expected recorded request logs")
+	}
+	rawLogs, _ := json.Marshal(logs)
+	if strings.Contains(string(rawLogs), "top-secret-key") {
+		t.Fatal("request logs leaked API key")
+	}
+	sawREST, sawGQL := false, false
+	for _, entry := range logs {
+		if entry.Protocol == "rest" {
+			sawREST = true
+		}
+		if entry.Protocol == "graphql" && strings.Contains(entry.Operation, "usersCount") {
+			sawGQL = true
+		}
+	}
+	if !sawREST || !sawGQL {
+		t.Fatalf("expected both REST and GraphQL log entries, got %+v", logs)
+	}
+
+	// ClearLogs empties the buffer
+	if err := mgr.ClearLogs("s1", info.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := mgr.Logs("s1", info.ID, 50)
+	if err != nil || len(after) != 0 {
+		t.Fatalf("expected empty logs after ClearLogs, got %d err=%v", len(after), err)
+	}
+
+	// Oversized query strings in request logs are truncated cleanly
+	longQuery := "fields=id&x=" + strings.Repeat("a", maxLogFieldBytes+200)
+	_, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/users?"+longQuery, nil, authHdr)
+	truncLogs, err := mgr.Logs("s1", info.ID, 5)
+	if err != nil || len(truncLogs) == 0 {
+		t.Fatalf("expected log entry for long query, got %d err=%v", len(truncLogs), err)
+	}
+	if len(truncLogs[0].Query) > maxLogFieldBytes+3 {
+		t.Fatalf("expected truncated query log <= %d, got %d", maxLogFieldBytes+3, len(truncLogs[0].Query))
+	}
+
+	// Allowlist mode preserves exclusion of newly created tables on Refresh
+	alConn, _ := openSeededSQLite(t, false)
+	alInfo, err := mgr.Start(context.Background(), "s1", alConn, Config{
+		Database:   "main",
+		Addr:       "127.0.0.1:0",
+		ReadOnly:   true,
+		EnableREST: true,
+		Tables:     []string{"users"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alConn.ExecuteQuery(context.Background(), db.ExecuteQueryRequest{
+		Database: "main",
+		SQL:      `CREATE TABLE secrets_new (id INTEGER PRIMARY KEY);`,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	refInfo, err := mgr.Refresh(context.Background(), "s1", alInfo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tbl := range refInfo.Tables {
+		if tbl.Name == "secrets_new" {
+			t.Fatal("Refresh must not auto-activate newly created table in allowlist mode")
+		}
+	}
+	foundInactive := false
+	for _, tbl := range refInfo.AllTables {
+		if tbl.Name == "secrets_new" && !tbl.Active {
+			foundInactive = true
+		}
+	}
+	if !foundInactive {
+		t.Fatalf("expected secrets_new in AllTables with Active=false, got %+v", refInfo.AllTables)
 	}
 }

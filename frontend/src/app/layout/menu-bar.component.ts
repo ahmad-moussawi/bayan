@@ -205,7 +205,7 @@ const MENU_POSITIONS: ConnectedPosition[] = [
                 class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
               >
                 <svg lucideGlobe [size]="13" class="shrink-0 text-teal-600 dark:text-teal-400"></svg>
-                <span class="flex-1 truncate">REST API Server...</span>
+                <span class="flex-1 truncate">REST / GraphQL API...</span>
               </button>
             }
             <button

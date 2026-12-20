@@ -58,13 +58,19 @@ func runDevAPICLI(subcmd string, args []string) error {
 
 	printCLIStartupSummary(os.Stdout, running.info)
 	if openBrowserFlag {
-		if openErr := openBrowser(running.info.DocsURL); openErr != nil {
-			logger.Warn("unable to open browser automatically", "url", running.info.DocsURL, "error", openErr)
+		openTarget := running.info.DocsURL
+		if openTarget == "" {
+			openTarget = running.info.GraphQLURL
+		}
+		if openTarget != "" {
+			if openErr := openBrowser(openTarget); openErr != nil {
+				logger.Warn("unable to open browser automatically", "url", openTarget, "error", openErr)
+			}
 		}
 	}
 
 	<-ctx.Done()
-	fmt.Fprintln(os.Stdout, "\nShutting down REST API server...")
+	fmt.Fprintln(os.Stdout, "\nShutting down Dev API server...")
 	return nil
 }
 
@@ -103,11 +109,16 @@ func startDevAPIFromArgs(
 		addrFlag            string
 		readOnlyFlag        bool
 		writableFlag        bool
+		restFlag            bool
+		graphqlFlag         bool
 		apiKeyFlag          string
 		corsFlag            string
 		tablesFlag          string
 		openFlag            bool
 	)
+
+	defaultREST := subcmd != "graphql"
+	defaultGraphQL := subcmd != "rest"
 
 	fs.StringVar(&connectionFlag, "connection", "", "saved connection ID or name from connections.yaml")
 	fs.StringVar(&connectionsFileFlag, "connections-file", "", "path to YAML saved connections file")
@@ -122,17 +133,19 @@ func startDevAPIFromArgs(
 	fs.StringVar(&tlsFlag, "tls", "preferred", "TLS mode: disable, preferred, require, skip-verify")
 	fs.StringVar(&databaseFlag, "database", "", "database name or SQLite file path")
 	fs.StringVar(&schemaFlag, "schema", "", "PostgreSQL schema name (default: public or first non-system schema)")
-	fs.StringVar(&addrFlag, "addr", "127.0.0.1:4000", "REST API listen address")
-	fs.BoolVar(&readOnlyFlag, "read-only", true, "run REST API in read-only mode")
-	fs.BoolVar(&writableFlag, "writable", false, "allow POST/PATCH/DELETE mutations (overrides default read-only)")
+	fs.StringVar(&addrFlag, "addr", "127.0.0.1:4000", "Dev API listen address")
+	fs.BoolVar(&restFlag, "rest", defaultREST, "enable REST API, OpenAPI 3.1, and /docs")
+	fs.BoolVar(&graphqlFlag, "graphql", defaultGraphQL, "enable GraphQL API, /graphql playground, and /graphql/schema.sdl")
+	fs.BoolVar(&readOnlyFlag, "read-only", true, "run API in read-only mode")
+	fs.BoolVar(&writableFlag, "writable", false, "allow write mutations (overrides default read-only)")
 	fs.StringVar(&apiKeyFlag, "api-key", "", "optional API key required via Bearer token or X-API-Key (fallback: BAYAN_API_KEY)")
 	fs.StringVar(&corsFlag, "cors", "*", "comma-separated CORS origins")
 	fs.StringVar(&tablesFlag, "tables", "", "comma-separated allowlist of tables/views to expose")
-	fs.BoolVar(&openFlag, "open", false, "open interactive /docs in default browser on startup")
+	fs.BoolVar(&openFlag, "open", false, "open interactive /docs or /graphql playground in default browser on startup")
 
 	fs.Usage = func() {
 		fmt.Fprintf(out, "Usage: bayan %s [flags]\n\n", subcmd)
-		fmt.Fprintln(out, "Expose a database as a local REST API with OpenAPI 3.1 and interactive /docs.")
+		fmt.Fprintln(out, "Expose a database as a local REST and/or GraphQL API with interactive offline docs.")
 		fmt.Fprintln(out, "\nExamples:")
 		fmt.Fprintf(out, "  bayan %s --connection \"Local SQLite\"\n", subcmd)
 		fmt.Fprintf(out, "  bayan %s --dsn postgres://user:pass@127.0.0.1:5432/mydb --addr 127.0.0.1:4000 --writable\n", subcmd)
@@ -148,6 +161,10 @@ func startDevAPIFromArgs(
 	fs.Visit(func(f *flag.Flag) {
 		setFlags[f.Name] = true
 	})
+
+	if !restFlag && !graphqlFlag {
+		return nil, false, errors.New("at least one protocol must be enabled (--rest or --graphql)")
+	}
 
 	if setFlags["read-only"] && readOnlyFlag && writableFlag {
 		return nil, false, errors.New("cannot specify both --read-only=true and --writable")
@@ -229,7 +246,8 @@ func startDevAPIFromArgs(
 		APIKey:           apiKey,
 		CORSOrigins:      splitCommaArg(corsFlag),
 		Tables:           splitCommaArg(tablesFlag),
-		EnableREST:       true,
+		EnableREST:       restFlag,
+		EnableGraphQL:    graphqlFlag,
 		AllowNonLoopback: true,
 	})
 	if err != nil {
@@ -506,15 +524,33 @@ func printCLIStartupSummary(w io.Writer, info *devapi.EndpointInfo) {
 	if info.Schema != "" {
 		target += "." + info.Schema
 	}
-	fmt.Fprintf(w, "Bayan Dev REST API listening for %s (%s)\n", target, info.Engine)
-	fmt.Fprintf(w, "  REST Base:  %s\n", info.RestBaseURL)
-	fmt.Fprintf(w, "  Docs UI:    %s\n", info.DocsURL)
-	fmt.Fprintf(w, "  OpenAPI:    %s\n", info.OpenAPIURL)
-	fmt.Fprintf(w, "  Mode:       %s\n", mode)
-	fmt.Fprintf(w, "  Auth:       %s\n", auth)
-	fmt.Fprintf(w, "  Resources:  %d exposed\n", len(info.Tables))
+	heading := "Bayan Dev API"
+	if info.EnableREST && !info.EnableGraphQL {
+		heading = "Bayan Dev REST API"
+	} else if !info.EnableREST && info.EnableGraphQL {
+		heading = "Bayan Dev GraphQL API"
+	} else if info.EnableREST && info.EnableGraphQL {
+		heading = "Bayan Dev REST & GraphQL API"
+	}
+	fmt.Fprintf(w, "%s listening for %s (%s)\n", heading, target, info.Engine)
+	if info.EnableREST {
+		fmt.Fprintf(w, "  REST Base:       %s\n", info.RestBaseURL)
+		fmt.Fprintf(w, "  REST Playground: %s\n", info.DocsURL)
+		fmt.Fprintf(w, "  OpenAPI:         %s\n", info.OpenAPIURL)
+	}
+	if info.EnableGraphQL {
+		fmt.Fprintf(w, "  GraphQL:         %s\n", info.GraphQLURL)
+		fmt.Fprintf(w, "  GraphQL SDL:     %s\n", info.GraphQLSDLURL)
+	}
+	fmt.Fprintf(w, "  Mode:            %s\n", mode)
+	fmt.Fprintf(w, "  Auth:            %s\n", auth)
+	fmt.Fprintf(w, "  Resources:       %d exposed\n", len(info.Tables))
 	for _, t := range info.Tables {
-		fmt.Fprintf(w, "    - %-20s %s (%s)\n", t.Name, t.RowPath, t.Type)
+		if info.EnableREST {
+			fmt.Fprintf(w, "    - %-20s %s (%s)\n", t.Name, t.RowPath, t.Type)
+		} else {
+			fmt.Fprintf(w, "    - %-20s (%s)\n", t.Name, t.Type)
+		}
 	}
 	fmt.Fprintln(w, "Press Ctrl+C to stop.")
 }

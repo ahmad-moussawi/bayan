@@ -172,7 +172,7 @@ describe('WorkspaceService', () => {
     expect(workspace.activeTabId()).toBe('dev-api');
     let tab = workspace.tabs().find((t) => t.id === 'dev-api');
     expect(tab?.kind).toBe('dev-api');
-    expect(tab?.title).toBe('REST API');
+    expect(tab?.title).toBe('API Server');
     expect(tab?.database).toBe('shop');
     expect(tab?.schema).toBe('public');
 

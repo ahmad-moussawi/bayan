@@ -176,7 +176,7 @@ export class CommandPaletteComponent {
             {
               id: 'cmd:dev-api',
               badge: 'API',
-              title: 'Open REST API Server',
+              title: 'Open Dev API Server (REST & GraphQL)',
               subtitle: 'Expose database as REST + OpenAPI',
               action: () =>
                 this.workspace.openDevApiTab(this.schemaStore.activeDatabase() || undefined),

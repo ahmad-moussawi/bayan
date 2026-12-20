@@ -627,7 +627,7 @@ export interface DatabaseContextMenuState {
             class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
             <svg lucideGlobe [size]="13" class="shrink-0 text-teal-600 dark:text-teal-400"></svg>
-            <span>Expose REST API...</span>
+            <span>Expose REST / GraphQL API...</span>
           </button>
         }
         <button

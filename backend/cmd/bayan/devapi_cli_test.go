@@ -161,4 +161,42 @@ func TestCLIResolveSavedConnectionAndStart(t *testing.T) {
 	); err == nil {
 		t.Fatal("expected error for conflicting --read-only=true and --writable")
 	}
+
+	// bayan graphql enables GraphQL only
+	gqlRun, _, err := startDevAPIFromArgs(
+		ctx,
+		"graphql",
+		[]string{"--engine", "sqlite", "--database", dbPath, "--addr", "127.0.0.1:0"},
+		&buf,
+		nil,
+		secrets.DisabledStore{},
+	)
+	if err != nil {
+		t.Fatalf("startDevAPIFromArgs graphql: %v", err)
+	}
+	defer gqlRun.close()
+	if gqlRun.info.EnableREST || !gqlRun.info.EnableGraphQL {
+		t.Fatalf("expected graphql-only flags for bayan graphql, got %+v", gqlRun.info)
+	}
+	gqlResp, err := http.Post(gqlRun.info.GraphQLURL, "application/json", strings.NewReader(`{"query":"{ items { id name } }"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gqlRaw, _ := io.ReadAll(gqlResp.Body)
+	gqlResp.Body.Close()
+	if gqlResp.StatusCode != http.StatusOK || !strings.Contains(string(gqlRaw), `"cli-item"`) {
+		t.Fatalf("unexpected CLI GraphQL response: %d %s", gqlResp.StatusCode, gqlRaw)
+	}
+
+	// Both protocols disabled must fail
+	if _, _, err := startDevAPIFromArgs(
+		ctx,
+		"api",
+		[]string{"--engine", "sqlite", "--database", dbPath, "--rest=false", "--graphql=false"},
+		&buf,
+		nil,
+		secrets.DisabledStore{},
+	); err == nil {
+		t.Fatal("expected error when both --rest=false and --graphql=false")
+	}
 }

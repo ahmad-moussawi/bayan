@@ -45,6 +45,7 @@ func (r *TableResource) Summary() TableSummary {
 		Type:            r.Type,
 		PrimaryKey:      pk,
 		Writable:        r.Writable,
+		Active:          true,
 		RowPath:         r.RowPath(),
 		ColumnCount:     len(r.Columns),
 		ForeignKeyCount: len(r.ForeignKeys),
@@ -66,6 +67,77 @@ func (s *SchemaSnapshot) Summaries() []TableSummary {
 	out := make([]TableSummary, len(s.Tables))
 	for i, tbl := range s.Tables {
 		out[i] = tbl.Summary()
+	}
+	return out
+}
+
+// BuildFilteredSnapshot creates a new immutable SchemaSnapshot containing only active tables
+// from full, applying globalReadOnly and per-table readOnlyTables overrides, and recomputing
+// ReverseForeignKeys strictly across active tables.
+func BuildFilteredSnapshot(full *SchemaSnapshot, disabledTables, readOnlyTables map[string]bool, globalReadOnly bool) *SchemaSnapshot {
+	if full == nil {
+		return nil
+	}
+	tables := make([]*TableResource, 0, len(full.Tables))
+	byName := make(map[string]*TableResource, len(full.Tables))
+	for _, src := range full.Tables {
+		if disabledTables[src.Name] {
+			continue
+		}
+		pk := make([]string, len(src.PrimaryKey))
+		copy(pk, src.PrimaryKey)
+		clone := &TableResource{
+			TableSchema: src.TableSchema,
+			Type:        src.Type,
+			PrimaryKey:  pk,
+			ColumnMap:   src.ColumnMap,
+			Writable:    !globalReadOnly && src.Type == "table" && !readOnlyTables[src.Name],
+		}
+		tables = append(tables, clone)
+		byName[clone.Name] = clone
+	}
+	// Recompute reverse foreign keys strictly among active tables.
+	for _, src := range tables {
+		for _, fk := range src.ForeignKeys {
+			refQualifier, refTable := db.SplitQualifiedTable(fk.ReferencedTable, full.Database)
+			target, ok := byName[refTable]
+			if !ok {
+				continue
+			}
+			if target.Schema != "" && refQualifier != "" &&
+				!strings.EqualFold(refQualifier, full.Database) && !strings.EqualFold(refQualifier, target.Schema) {
+				continue
+			}
+			target.ReverseForeignKeys = append(target.ReverseForeignKeys, ReverseForeignKey{
+				FromTable:        src.Name,
+				FromColumn:       fk.Column,
+				ReferencedColumn: fk.ReferencedColumn,
+				ConstraintName:   fk.Name,
+			})
+		}
+	}
+	return &SchemaSnapshot{
+		Database:    full.Database,
+		Schema:      full.Schema,
+		Engine:      full.Engine,
+		Tables:      tables,
+		ByName:      byName,
+		RefreshedAt: full.RefreshedAt,
+	}
+}
+
+// AllTableSummaries returns summaries for every table/view in full, annotated with active and read-only override state.
+func AllTableSummaries(full *SchemaSnapshot, disabledTables, readOnlyTables map[string]bool, globalReadOnly bool) []TableSummary {
+	if full == nil {
+		return []TableSummary{}
+	}
+	out := make([]TableSummary, len(full.Tables))
+	for i, tbl := range full.Tables {
+		sum := tbl.Summary()
+		sum.Active = !disabledTables[tbl.Name]
+		sum.ReadOnlyOverride = readOnlyTables[tbl.Name]
+		sum.Writable = sum.Active && !globalReadOnly && tbl.Type == "table" && !sum.ReadOnlyOverride
+		out[i] = sum
 	}
 	return out
 }

@@ -222,7 +222,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
                 class="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 font-medium hover:opacity-85"
               >
                 <svg lucideGlobe [size]="13" class="text-teal-600 dark:text-teal-400"></svg>
-                <span>REST API</span>
+                <span>API</span>
               </button>
             }
             <button

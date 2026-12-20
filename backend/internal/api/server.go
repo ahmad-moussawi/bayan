@@ -184,10 +184,13 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 	mux.HandleFunc("DELETE /api/v1/admin/users", requireSession(sessions, handleDropUser()))
 	mux.HandleFunc("POST /api/v1/admin/users/privileges", requireSession(sessions, handleChangePrivileges()))
 
-	// Local Dev API (REST + OpenAPI)
+	// Local Dev API (REST + GraphQL)
 	mux.HandleFunc("GET /api/v1/dev-api/endpoints", requireSession(sessions, handleListDevAPIEndpoints(cfg, devAPIs)))
 	mux.HandleFunc("POST /api/v1/dev-api/endpoints", requireSession(sessions, handleStartDevAPIEndpoint(cfg, devAPIs)))
+	mux.HandleFunc("PATCH /api/v1/dev-api/endpoints/{id}", requireSession(sessions, handleUpdateDevAPIEndpoint(cfg, devAPIs)))
 	mux.HandleFunc("POST /api/v1/dev-api/endpoints/{id}/refresh", requireSession(sessions, handleRefreshDevAPIEndpoint(cfg, devAPIs)))
+	mux.HandleFunc("GET /api/v1/dev-api/endpoints/{id}/logs", requireSession(sessions, handleListDevAPILogs(cfg, devAPIs)))
+	mux.HandleFunc("DELETE /api/v1/dev-api/endpoints/{id}/logs", requireSession(sessions, handleClearDevAPILogs(cfg, devAPIs)))
 	mux.HandleFunc("DELETE /api/v1/dev-api/endpoints/{id}", requireSession(sessions, handleStopDevAPIEndpoint(cfg, devAPIs)))
 
 	// Return structured JSON 404 for unknown API paths instead of falling back to index.html.

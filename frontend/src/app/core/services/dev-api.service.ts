@@ -1,7 +1,12 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
-import { DevApiEndpoint, StartDevApiRequest } from '../models/dev-api.model';
+import {
+  DevApiEndpoint,
+  DevApiRequestLog,
+  StartDevApiRequest,
+  UpdateDevApiRequest,
+} from '../models/dev-api.model';
 import { extractApiError } from './auth.service';
 
 @Injectable({ providedIn: 'root' })
@@ -12,8 +17,10 @@ export class DevApiService {
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
   readonly activeCount = computed(() => this.endpoints().length);
+  private mutationSeq = 0;
 
   async loadEndpoints(): Promise<DevApiEndpoint[]> {
+    const seq = this.mutationSeq;
     this.loading.set(true);
     this.error.set(null);
     try {
@@ -21,10 +28,14 @@ export class DevApiService {
         this.http.get<{ endpoints: DevApiEndpoint[] }>('/api/v1/dev-api/endpoints')
       );
       const list = res.endpoints ?? [];
-      this.endpoints.set(list);
-      return list;
+      if (seq === this.mutationSeq) {
+        this.endpoints.set(list);
+      }
+      return this.endpoints();
     } catch (err) {
-      this.error.set(extractApiError(err, 'Failed to load REST API endpoints'));
+      if (seq === this.mutationSeq) {
+        this.error.set(extractApiError(err, 'Failed to load Dev API endpoints'));
+      }
       return this.endpoints();
     } finally {
       this.loading.set(false);
@@ -32,6 +43,7 @@ export class DevApiService {
   }
 
   async startEndpoint(req: StartDevApiRequest): Promise<DevApiEndpoint> {
+    this.mutationSeq++;
     this.error.set(null);
     const created = await firstValueFrom(
       this.http.post<DevApiEndpoint>('/api/v1/dev-api/endpoints', req)
@@ -40,7 +52,36 @@ export class DevApiService {
     return created;
   }
 
+  async updateEndpoint(id: string, req: UpdateDevApiRequest): Promise<DevApiEndpoint> {
+    this.mutationSeq++;
+    this.error.set(null);
+    const updated = await firstValueFrom(
+      this.http.patch<DevApiEndpoint>(`/api/v1/dev-api/endpoints/${encodeURIComponent(id)}`, req)
+    );
+    this.endpoints.update((list) => list.map((e) => (e.id === id ? updated : e)));
+    return updated;
+  }
+
+  async getLogs(id: string, limit = 100): Promise<DevApiRequestLog[]> {
+    const res = await firstValueFrom(
+      this.http.get<{ logs: DevApiRequestLog[] }>(
+        `/api/v1/dev-api/endpoints/${encodeURIComponent(id)}/logs`,
+        { params: { limit: String(limit) } }
+      )
+    );
+    return res.logs ?? [];
+  }
+
+  async clearLogs(id: string): Promise<void> {
+    await firstValueFrom(
+      this.http.delete<{ cleared: boolean }>(
+        `/api/v1/dev-api/endpoints/${encodeURIComponent(id)}/logs`
+      )
+    );
+  }
+
   async refreshEndpoint(id: string): Promise<DevApiEndpoint> {
+    this.mutationSeq++;
     this.error.set(null);
     const updated = await firstValueFrom(
       this.http.post<DevApiEndpoint>(`/api/v1/dev-api/endpoints/${encodeURIComponent(id)}/refresh`, {})
@@ -50,6 +91,7 @@ export class DevApiService {
   }
 
   async stopEndpoint(id: string): Promise<void> {
+    this.mutationSeq++;
     this.error.set(null);
     await firstValueFrom(
       this.http.delete<{ stopped: boolean }>(`/api/v1/dev-api/endpoints/${encodeURIComponent(id)}`)
@@ -64,6 +106,7 @@ export class DevApiService {
   }
 
   reset(): void {
+    this.mutationSeq++;
     this.endpoints.set([]);
     this.loading.set(false);
     this.error.set(null);
