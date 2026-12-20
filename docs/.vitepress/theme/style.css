@@ -1,31 +1,149 @@
 :root {
-  --vp-c-brand-1: #2461ea;
-  --vp-c-brand-2: #1e50da;
-  --vp-c-brand-3: #1944bf;
-  --vp-c-brand-soft: rgba(36, 97, 234, 0.14);
+  /* Editorial surface & hairline palette (Zed-inspired) */
+  --bayan-bg: #fafaf9;
+  --bayan-bg-subtle: #f3f3f1;
+  --bayan-bg-elevated: #ffffff;
+  --bayan-line: rgba(15, 23, 42, 0.1);
+  --bayan-line-strong: rgba(15, 23, 42, 0.18);
+  --bayan-ink: #0f172a;
+  --bayan-ink-muted: #475569;
+  --bayan-ink-faint: #64748b;
+  --bayan-accent: #2461ea;
+  --bayan-accent-hover: #1d4fd1;
+  --bayan-accent-soft: rgba(36, 97, 234, 0.08);
+  --bayan-ok: #059669;
+  --bayan-ok-soft: rgba(5, 150, 105, 0.12);
+  --bayan-warn: #b45309;
+  --bayan-warn-soft: rgba(217, 119, 6, 0.12);
 
-  --vp-home-hero-name-color: transparent;
-  --vp-home-hero-name-background: linear-gradient(120deg, #2461ea 20%, #60a5fa);
-  --vp-home-hero-image-background-image: radial-gradient(
-    circle,
-    rgba(36, 97, 234, 0.28) 0%,
-    rgba(96, 165, 250, 0.12) 48%,
-    rgba(36, 97, 234, 0) 75%
-  );
-  --vp-home-hero-image-filter: blur(44px);
+  /* Typography */
+  --bayan-font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
+  --vp-font-family-base: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --vp-font-family-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Align VitePress core tokens */
+  --vp-c-brand-1: var(--bayan-accent);
+  --vp-c-brand-2: var(--bayan-accent-hover);
+  --vp-c-brand-3: #1944bf;
+  --vp-c-brand-soft: var(--bayan-accent-soft);
+
+  --vp-c-bg: var(--bayan-bg);
+  --vp-c-bg-alt: var(--bayan-bg-subtle);
+  --vp-c-bg-soft: var(--bayan-bg-subtle);
+  --vp-c-bg-elv: var(--bayan-bg-elevated);
+  --vp-c-divider: var(--bayan-line);
+  --vp-c-border: var(--bayan-line-strong);
+  --vp-c-gutter: var(--bayan-line);
+  --vp-c-text-1: var(--bayan-ink);
+  --vp-c-text-2: var(--bayan-ink-muted);
+  --vp-c-text-3: var(--bayan-ink-faint);
+
+  /* Crisp hairline syntax hints for preview */
+  --bayan-syn-kw: #1d4ed8;
+  --bayan-syn-fn: #7c3aed;
+  --bayan-syn-str: #047857;
+  --bayan-syn-num: #b45309;
+  --bayan-syn-cmt: #64748b;
+  --bayan-grid-dot: rgba(15, 23, 42, 0.055);
 }
 
 .dark {
-  --vp-c-brand-1: #5a8eff;
-  --vp-c-brand-2: #3b74f6;
-  --vp-c-brand-3: #2461ea;
-  --vp-c-brand-soft: rgba(90, 142, 255, 0.16);
+  --bayan-bg: #0b0d12;
+  --bayan-bg-subtle: #11141c;
+  --bayan-bg-elevated: #151923;
+  --bayan-line: rgba(255, 255, 255, 0.09);
+  --bayan-line-strong: rgba(255, 255, 255, 0.17);
+  --bayan-ink: #f1f5f9;
+  --bayan-ink-muted: #94a3b8;
+  --bayan-ink-faint: #64748b;
+  --bayan-accent: #5a8eff;
+  --bayan-accent-hover: #7aa6ff;
+  --bayan-accent-soft: rgba(90, 142, 255, 0.12);
+  --bayan-ok: #34d399;
+  --bayan-ok-soft: rgba(52, 211, 153, 0.14);
+  --bayan-warn: #fbbf24;
+  --bayan-warn-soft: rgba(251, 191, 36, 0.14);
 
-  --vp-home-hero-name-background: linear-gradient(120deg, #93c5fd 15%, #3b74f6);
-  --vp-home-hero-image-background-image: radial-gradient(
-    circle,
-    rgba(59, 116, 246, 0.34) 0%,
-    rgba(30, 80, 218, 0.14) 50%,
-    rgba(30, 80, 218, 0) 76%
-  );
+  --vp-c-brand-1: var(--bayan-accent);
+  --vp-c-brand-2: var(--bayan-accent-hover);
+  --vp-c-brand-3: #2461ea;
+  --vp-c-brand-soft: var(--bayan-accent-soft);
+
+  --bayan-syn-kw: #93c5fd;
+  --bayan-syn-fn: #c4b5fd;
+  --bayan-syn-str: #6ee7b7;
+  --bayan-syn-num: #fcd34d;
+  --bayan-syn-cmt: #64748b;
+  --bayan-grid-dot: rgba(255, 255, 255, 0.045);
+}
+
+/* Navbar hairline polish */
+.VPNavBar {
+  border-bottom: 1px solid var(--bayan-line) !important;
+  background-color: color-mix(in srgb, var(--bayan-bg) 88%, transparent) !important;
+  backdrop-filter: blur(12px);
+}
+
+.VPNavBar .divider-line {
+  background-color: transparent !important;
+}
+
+.VPNavBarTitle .title {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.VPNavBarMenuLink {
+  font-size: 0.875rem !important;
+  font-weight: 450 !important;
+  color: var(--bayan-ink-muted) !important;
+}
+
+.VPNavBarMenuLink:hover,
+.VPNavBarMenuLink.active {
+  color: var(--bayan-ink) !important;
+}
+
+/* Sidebar & Footer hairline polish */
+.VPSidebar {
+  border-right: 1px solid var(--bayan-line);
+  background-color: var(--bayan-bg) !important;
+}
+
+.VPFooter {
+  border-top: 1px solid var(--bayan-line) !important;
+  background-color: var(--bayan-bg) !important;
+}
+
+/* Clean prose headings on doc pages */
+.vp-doc h1 {
+  font-family: var(--bayan-font-serif);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  font-size: 2.35rem;
+  line-height: 1.15;
+}
+
+.vp-doc h2 {
+  letter-spacing: -0.015em;
+  border-top-color: var(--bayan-line);
+}
+
+/* Full-bleed home page override */
+.bayan-home-page .VPPage {
+  padding: 0 !important;
+  max-width: none !important;
+}
+
+.bayan-home-page .VPFooter {
+  margin-top: 0 !important;
+}
+
+/* Keep icons readable in light/dark themes */
+.vp-doc a {
+  text-underline-offset: 3px;
+}
+
+.VPNavBarTitle .logo {
+  border-radius: 5px;
 }
