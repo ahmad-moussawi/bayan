@@ -22,7 +22,10 @@ import { FormsModule } from '@angular/forms';
 import {
   LucideArrowDown,
   LucideArrowUp,
+  LucideBookmark,
+  LucideBookmarkCheck,
   LucideBraces,
+  LucideCheck,
   LucideChevronLeft,
   LucideChevronRight,
   LucideCode,
@@ -44,6 +47,8 @@ import {
   RelatedTableInfo,
   RowFilter,
   RowPage,
+  SavedTableFilter,
+  SavedTableFilterState,
   TableSchema,
 } from '../../core/models/database.model';
 import {
@@ -53,6 +58,11 @@ import {
 } from '../../core/services/auth.service';
 import { ConnectionStoreService, buildLoginRequest } from '../../core/services/connection-store.service';
 import { DbApiService } from '../../core/services/db-api.service';
+import {
+  SavedTableFilterService,
+  cloneFilterState,
+  summarizeFilterState,
+} from '../../core/services/saved-table-filter.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { ThemeService } from '../../core/services/theme.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
@@ -122,7 +132,10 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
     LucideTrash2,
     LucideArrowUp,
     LucideArrowDown,
+    LucideBookmark,
+    LucideBookmarkCheck,
     LucideBraces,
+    LucideCheck,
     LucideChevronLeft,
     LucideChevronRight,
     LucideCode,
@@ -233,6 +246,136 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
               <svg lucideCode [size]="12"></svg>
               <span>WHERE</span>
             </button>
+
+            <button
+              type="button"
+              cdkOverlayOrigin
+              #savedFiltersTrigger="cdkOverlayOrigin"
+              data-testid="breadcrumb-saved-filters-btn"
+              (click)="toggleSavedFiltersPopover()"
+              [attr.aria-expanded]="savedFiltersOpen()"
+              [class.border-[var(--accent)]]="activeSavedFilter() !== null"
+              [class.bg-[var(--accent)]/10]="activeSavedFilter() !== null"
+              [class.text-[var(--accent)]]="activeSavedFilter() !== null"
+              title="Save or load table filters"
+              class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+            >
+              @if (activeSavedFilter() !== null) {
+                <svg lucideBookmarkCheck [size]="12" class="text-[var(--accent)]"></svg>
+              } @else {
+                <svg lucideBookmark [size]="12" class="text-[var(--text-muted)]"></svg>
+              }
+              <span>Saved</span>
+              @if (tableSavedFilters().length > 0) {
+                <span class="rounded bg-[var(--bg-elevated)] px-1 font-mono text-[10px] font-semibold text-[var(--text-muted)]">
+                  {{ tableSavedFilters().length }}
+                </span>
+              }
+            </button>
+
+            <ng-template
+              cdkConnectedOverlay
+              [cdkConnectedOverlayOrigin]="savedFiltersTrigger"
+              [cdkConnectedOverlayOpen]="savedFiltersOpen()"
+              [cdkConnectedOverlayHasBackdrop]="true"
+              cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+              [cdkConnectedOverlayPositions]="columnFilterPositions"
+              (backdropClick)="closeSavedFiltersPopover()"
+              (detach)="closeSavedFiltersPopover()"
+            >
+              <div
+                data-testid="saved-filters-popover"
+                class="w-80 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+              >
+                <div class="border-b border-[var(--border-subtle)] p-2.5">
+                  <div class="mb-1.5 flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-semibold">Save current view</span>
+                    <span class="truncate font-mono text-[10px] text-[var(--text-muted)]">{{ database() }}.{{ table() }}</span>
+                  </div>
+                  <form (ngSubmit)="saveCurrentFilter()" class="flex items-center gap-1.5">
+                    <input
+                      #saveFilterNameInput
+                      data-testid="save-filter-name-input"
+                      [value]="saveFilterName()"
+                      (input)="saveFilterName.set($any($event.target).value)"
+                      name="saveFilterName"
+                      type="text"
+                      placeholder="Filter name..."
+                      aria-label="Saved filter name"
+                      class="h-7 min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-[11px] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      data-testid="save-filter-submit-btn"
+                      [disabled]="!saveFilterName().trim()"
+                      class="h-7 shrink-0 rounded bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40 dark:text-slate-950"
+                    >
+                      Save
+                    </button>
+                  </form>
+                  <div class="mt-1.5 truncate text-[10px] text-[var(--text-muted)]" [title]="currentFilterSummary()">
+                    Captures: {{ currentFilterSummary() }}
+                  </div>
+                  @if (activeSavedFilter(); as activeSf) {
+                    <button
+                      type="button"
+                      data-testid="update-saved-filter-btn"
+                      (click)="updateActiveSavedFilter()"
+                      class="mt-2 w-full rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-2 py-1 text-left text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent)]/15"
+                    >
+                      Update "{{ activeSf.name }}" with current settings
+                    </button>
+                  }
+                </div>
+
+                <div class="max-h-60 overflow-y-auto p-1">
+                  <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Saved for {{ table() }} ({{ tableSavedFilters().length }})
+                  </div>
+                  @for (sf of tableSavedFilters(); track sf.id) {
+                    <div
+                      data-testid="saved-filter-item"
+                      class="group flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-[var(--bg-elevated)]"
+                      [class.bg-[var(--accent)]/10]="activeSavedFilterId() === sf.id"
+                    >
+                      <button
+                        type="button"
+                        (click)="applySavedFilter(sf)"
+                        class="flex min-w-0 flex-1 items-start gap-2 text-left"
+                      >
+                        <span class="mt-0.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                          @if (activeSavedFilterId() === sf.id) {
+                            <svg lucideCheck [size]="12" class="text-[var(--accent)]"></svg>
+                          } @else {
+                            <svg lucideBookmark [size]="12" class="text-[var(--text-muted)]"></svg>
+                          }
+                        </span>
+                        <span class="min-w-0 flex-1">
+                          <span class="block truncate font-medium">{{ sf.name }}</span>
+                          <span class="block truncate text-[10px] text-[var(--text-muted)]">
+                            {{ summarizeSavedFilter(sf) }}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="delete-saved-filter-btn"
+                        (click)="deleteSavedFilter($event, sf.id)"
+                        [attr.aria-label]="'Delete saved filter ' + sf.name"
+                        title="Delete saved filter"
+                        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-60 hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 dark:hover:text-red-400"
+                      >
+                        <svg lucideTrash2 [size]="11"></svg>
+                      </button>
+                    </div>
+                  } @empty {
+                    <p class="px-2 py-3 text-center text-[11px] text-[var(--text-muted)]">
+                      No saved filters for this table yet.
+                    </p>
+                  }
+                </div>
+              </div>
+            </ng-template>
           </div>
         }
       </app-workspace-breadcrumb>
@@ -1482,6 +1625,7 @@ export class TableBrowserComponent {
   private readonly clipboard = inject(Clipboard);
   private readonly destroyRef = inject(DestroyRef);
   private readonly hostEl = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly savedTableFilters = inject(SavedTableFilterService);
   private readonly schemaStore = inject(SchemaStoreService);
   readonly themeService = inject(ThemeService);
   readonly workspace = inject(WorkspaceService);
@@ -1491,6 +1635,8 @@ export class TableBrowserComponent {
   readonly schemaName = input<string>('');
   readonly table = input.required<string>();
   readonly initialSubView = input<'data' | 'structure' | 'operations' | undefined>(undefined);
+  readonly savedFilterId = input<string | undefined>(undefined);
+  readonly savedFilterApplySeq = input<number>(0);
 
   readonly nullSentinel = NULL_SENTINEL;
   readonly multilinePositions = MULTILINE_POSITIONS;
@@ -1515,9 +1661,14 @@ export class TableBrowserComponent {
   private readonly dropAlterDialogRef = viewChild<ElementRef<HTMLDialogElement>>('dropAlterDialog');
   readonly filterBarRef = viewChild<TableFilterBarComponent>('filterBar');
   readonly filterTriggerRef = viewChild<CdkOverlayOrigin>('filterTrigger');
+  private readonly saveFilterNameInputRef =
+    viewChild<ElementRef<HTMLInputElement>>('saveFilterNameInput');
 
   readonly subView = signal<'data' | 'structure' | 'operations'>('data');
   readonly dataViewMode = signal<'grid' | 'json'>('grid');
+  readonly savedFiltersOpen = signal(false);
+  readonly saveFilterName = signal('');
+  readonly activeSavedFilterId = signal<string | null>(null);
   readonly schema = signal<TableSchema | null>(null);
   readonly rowPage = signal<RowPage | null>(null);
   readonly loading = signal(false);
@@ -1625,6 +1776,27 @@ export class TableBrowserComponent {
   );
   readonly canUndo = computed(() => this.undoStack().length > 0);
   readonly canRedo = computed(() => this.redoStack().length > 0);
+  readonly tableSavedFilters = computed(() =>
+    this.savedTableFilters.forTable(this.database(), this.table(), this.schemaName() || undefined)
+  );
+  readonly activeSavedFilter = computed(() => {
+    const id = this.activeSavedFilterId();
+    if (!id) {
+      return null;
+    }
+    return this.tableSavedFilters().find((f) => f.id === id) ?? null;
+  });
+  readonly currentFilterState = computed<SavedTableFilterState>(() => ({
+    filters: this.activeFilters(),
+    rawSelect: this.activeRawSelect(),
+    rawWhere: this.activeRawWhere(),
+    sortColumn: this.sortColumn(),
+    sortDir: this.sortDir(),
+    pageSize: this.pageSize(),
+    viewMode: this.dataViewMode(),
+    fkDisplayColumns: this.fkDisplayColumns(),
+  }));
+  readonly currentFilterSummary = computed(() => summarizeFilterState(this.currentFilterState()));
 
   readonly displayRows = computed<unknown[][]>(() => {
     const base = this.rowPage()?.rows ?? [];
@@ -1689,6 +1861,9 @@ export class TableBrowserComponent {
   private fkTableEpoch = 0;
   private fkColSeq: Record<string, number> = {};
   private lastReconnectSeq = 0;
+  private lastAppliedFilterSeq = 0;
+  private lastSavePopoverSeq = 0;
+  private readonly filterOwnerId = `tb-${Math.random().toString(36).slice(2, 9)}`;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
@@ -1697,6 +1872,23 @@ export class TableBrowserComponent {
       if (this.flashTimer) {
         clearTimeout(this.flashTimer);
       }
+      this.savedTableFilters.clearLiveState(
+        this.filterOwnerId,
+        this.database(),
+        this.table(),
+        this.schemaName() || undefined
+      );
+    });
+
+    effect((onCleanup) => {
+      const db = this.database();
+      const tbl = this.table();
+      const sch = this.schemaName() || undefined;
+      const state = this.currentFilterState();
+      this.savedTableFilters.setLiveState(this.filterOwnerId, db, tbl, sch, state);
+      onCleanup(() => {
+        this.savedTableFilters.clearLiveState(this.filterOwnerId, db, tbl, sch);
+      });
     });
 
     effect(() => {
@@ -1710,6 +1902,8 @@ export class TableBrowserComponent {
         this.activeFilters.set([]);
         this.activeRawSelect.set('');
         this.activeRawWhere.set('');
+        this.activeSavedFilterId.set(null);
+        this.savedFiltersOpen.set(false);
         this.openColumnFilter.set(null);
         this.openColumnFilterOrigin.set(null);
         this.fkDisplayColumns.set({});
@@ -1724,7 +1918,47 @@ export class TableBrowserComponent {
         this.editingCell.set(null);
         this.columnWidths.set({});
         this.clearPendingState();
+
+        const initFilterId = this.savedFilterId();
+        const initSeq = this.savedFilterApplySeq();
+        if (initFilterId && initSeq > this.lastAppliedFilterSeq) {
+          this.lastAppliedFilterSeq = initSeq;
+          const preset = this.savedTableFilters.getById(initFilterId);
+          if (preset) {
+            this.applySavedFilterState(preset);
+          }
+        }
+
         void this.loadAll(db, tbl, sch || undefined);
+      });
+    });
+
+    effect(() => {
+      const seq = this.savedFilterApplySeq();
+      const id = this.savedFilterId();
+      if (!id || seq <= this.lastAppliedFilterSeq) {
+        return;
+      }
+      this.lastAppliedFilterSeq = seq;
+      untracked(() => {
+        const preset = this.savedTableFilters.getById(id);
+        if (!preset) {
+          return;
+        }
+        this.applySavedFilter(preset);
+      });
+    });
+
+    effect(() => {
+      const req = this.savedTableFilters.openSavePopoverRequest();
+      const myTabId = this.tabId();
+      if (!req || !myTabId || req.tabId !== myTabId || req.seq <= this.lastSavePopoverSeq) {
+        return;
+      }
+      this.lastSavePopoverSeq = req.seq;
+      untracked(() => {
+        this.subView.set('data');
+        this.openSavedFiltersPopover();
       });
     });
 
@@ -2034,7 +2268,112 @@ export class TableBrowserComponent {
 
   toggleRawWhereBar(): void {
     this.closeColumnFilter();
+    this.savedFiltersOpen.set(false);
     this.filterBarRef()?.toggleRawWhere();
+  }
+
+  toggleSavedFiltersPopover(): void {
+    if (this.savedFiltersOpen()) {
+      this.closeSavedFiltersPopover();
+      return;
+    }
+    this.openSavedFiltersPopover();
+  }
+
+  openSavedFiltersPopover(): void {
+    this.closeColumnFilter();
+    this.filterBarRef()?.closeAllPopovers();
+    this.saveFilterName.set(
+      this.savedTableFilters.suggestName(
+        this.database(),
+        this.table(),
+        this.currentFilterState(),
+        this.schemaName() || undefined
+      )
+    );
+    this.savedFiltersOpen.set(true);
+    setTimeout(() => {
+      const el = this.saveFilterNameInputRef()?.nativeElement;
+      el?.focus();
+      el?.select();
+    }, 0);
+  }
+
+  closeSavedFiltersPopover(): void {
+    this.savedFiltersOpen.set(false);
+  }
+
+  summarizeSavedFilter(filter: SavedTableFilter): string {
+    return summarizeFilterState(filter);
+  }
+
+  saveCurrentFilter(): void {
+    const name = this.saveFilterName().trim();
+    if (!name) {
+      return;
+    }
+    const saved = this.savedTableFilters.save({
+      name,
+      database: this.database(),
+      schema: this.schemaName() || undefined,
+      table: this.table(),
+      state: this.currentFilterState(),
+    });
+    this.activeSavedFilterId.set(saved.id);
+    this.saveFilterName.set('');
+  }
+
+  updateActiveSavedFilter(): void {
+    const active = this.activeSavedFilter();
+    if (!active) {
+      return;
+    }
+    const updated = this.savedTableFilters.save({
+      name: active.name,
+      database: this.database(),
+      schema: this.schemaName() || undefined,
+      table: this.table(),
+      state: this.currentFilterState(),
+      overwriteId: active.id,
+    });
+    this.activeSavedFilterId.set(updated.id);
+  }
+
+  applySavedFilter(filter: SavedTableFilter): void {
+    this.applySavedFilterState(filter);
+    this.subView.set('data');
+    this.savedFiltersOpen.set(false);
+    this.page.set(1);
+    this.selectedRowIndices.set(new Set());
+    this.editingCell.set(null);
+    this.activeCell.set(null);
+    this.clearPendingState();
+    void this.loadRowsOnly();
+  }
+
+  deleteSavedFilter(event: Event, id: string): void {
+    event.stopPropagation();
+    this.savedTableFilters.delete(id);
+    if (this.activeSavedFilterId() === id) {
+      this.activeSavedFilterId.set(null);
+    }
+  }
+
+  private applySavedFilterState(filter: SavedTableFilter): void {
+    const snap = cloneFilterState(filter);
+    this.activeFilters.set(snap.filters);
+    this.activeRawSelect.set(snap.rawSelect ?? '');
+    this.activeRawWhere.set(snap.rawWhere ?? '');
+    this.sortColumn.set(snap.sortColumn ?? '');
+    this.sortDir.set(snap.sortDir ?? '');
+    if (snap.pageSize && snap.pageSize > 0) {
+      this.pageSize.set(snap.pageSize);
+    }
+    this.dataViewMode.set(snap.viewMode === 'json' ? 'json' : 'grid');
+    this.fkDisplayColumns.set(snap.fkDisplayColumns ?? {});
+    this.activeSavedFilterId.set(filter.id);
+    this.filterBarRef()?.rawSelectOpen.set(Boolean(snap.rawSelect));
+    this.filterBarRef()?.rawWhereOpen.set(Boolean(snap.rawWhere));
   }
 
   hasColumnFilter(colName: string): boolean {

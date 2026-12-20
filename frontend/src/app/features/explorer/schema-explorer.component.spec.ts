@@ -4,6 +4,10 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { AuthService } from '../../core/services/auth.service';
 import { DbApiService } from '../../core/services/db-api.service';
+import {
+  SAVED_TABLE_FILTERS_KEY,
+  SavedTableFilterService,
+} from '../../core/services/saved-table-filter.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
 import { SchemaExplorerComponent } from './schema-explorer.component';
@@ -253,6 +257,68 @@ describe('SchemaExplorerComponent', () => {
     fixture.detectChanges();
     clickItem('Drop Database...');
     expect(dropSpy).toHaveBeenCalledWith('app');
+  });
+
+  it('shows Save Current Filter and saved filter entries in table context menu', async () => {
+    localStorage.removeItem(SAVED_TABLE_FILTERS_KEY);
+    const savedSvc = TestBed.inject(SavedTableFilterService);
+    const workspace = TestBed.inject(WorkspaceService);
+    const openWithFilterSpy = vi.spyOn(workspace, 'openTableWithFilter');
+
+    const fixture = TestBed.createComponent(SchemaExplorerComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const hostEl: HTMLElement = fixture.nativeElement;
+    const tableRow = hostEl.querySelector('[data-tree-object="app.orders"]') as HTMLElement;
+    expect(tableRow).toBeTruthy();
+
+    // Without live state, Save Current Filter... is disabled
+    tableRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    let saveMenuBtn = hostEl.querySelector('[data-testid="menu-save-table-filter"]') as HTMLButtonElement;
+    expect(saveMenuBtn).toBeTruthy();
+    expect(saveMenuBtn.disabled).toBe(true);
+
+    // Register live state for app.orders and reopen context menu
+    savedSvc.setLiveState('tb-test', 'app', 'orders', undefined, {
+      filters: [{ column: 'status', operator: '=', values: ['paid'] }],
+      rawSelect: 'id, status',
+      rawWhere: 'id > 10',
+      viewMode: 'json',
+    });
+    tableRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    saveMenuBtn = hostEl.querySelector('[data-testid="menu-save-table-filter"]') as HTMLButtonElement;
+    expect(saveMenuBtn.disabled).toBe(false);
+
+    // Open Save Filter dialog and confirm default name is pre-populated
+    saveMenuBtn.click();
+    fixture.detectChanges();
+    const nameInput = hostEl.querySelector('[data-testid="save-filter-dialog-name"]') as HTMLInputElement;
+    expect(nameInput.value).toBe('status = paid');
+    const confirmBtn = hostEl.querySelector('[data-testid="save-filter-dialog-confirm"]') as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(false);
+    nameInput.value = 'Paid Orders';
+    nameInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    confirmBtn.click();
+    fixture.detectChanges();
+
+    const saved = savedSvc.forTable('app', 'orders');
+    expect(saved.length).toBe(1);
+    expect(saved[0].name).toBe('Paid Orders');
+
+    // Reopen table context menu and open table with the saved filter
+    tableRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    const openSavedBtn = hostEl.querySelector('[data-testid="menu-open-saved-filter"]') as HTMLButtonElement;
+    expect(openSavedBtn).toBeTruthy();
+    expect(openSavedBtn.textContent).toContain('Paid Orders');
+    openSavedBtn.click();
+    fixture.detectChanges();
+
+    expect(openWithFilterSpy).toHaveBeenCalledWith('app', 'orders', saved[0].id, undefined);
   });
 });
 

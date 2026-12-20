@@ -17,6 +17,8 @@ import {
 import { FormsModule } from '@angular/forms';
 import {
   LucideArrowLeftRight,
+  LucideBookmark,
+  LucideBookmarkPlus,
   LucideChevronDown,
   LucideChevronRight,
   LucideCode,
@@ -45,6 +47,8 @@ import {
   ObjectSummary,
   ProgrammableKind,
   ProgrammableSummary,
+  SavedTableFilter,
+  SavedTableFilterState,
   SchemaInfo,
   TableSchema,
 } from '../../core/models/database.model';
@@ -55,6 +59,10 @@ import {
 } from '../../core/services/auth.service';
 import { ConnectionStoreService, buildLoginRequest } from '../../core/services/connection-store.service';
 import { DbApiService } from '../../core/services/db-api.service';
+import {
+  SavedTableFilterService,
+  summarizeFilterState,
+} from '../../core/services/saved-table-filter.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
 import {
@@ -102,6 +110,8 @@ export interface DatabaseContextMenuState {
     FormsModule,
     TableBatchDialogComponent,
     LucideArrowLeftRight,
+    LucideBookmark,
+    LucideBookmarkPlus,
     LucideChevronDown,
     LucideChevronRight,
     LucideCode,
@@ -533,7 +543,7 @@ export interface DatabaseContextMenuState {
         data-testid="db-context-menu"
         [style.left.px]="dbMenu.x"
         [style.top.px]="dbMenu.y"
-        class="fixed z-50 w-56 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)] select-none"
+        class="fixed z-50 max-h-[calc(100vh-16px)] w-56 overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)] select-none"
       >
         <div class="flex items-center justify-between gap-2 px-3 py-1">
           <span class="truncate font-mono text-[11px] font-semibold">{{ dbMenu.database }}</span>
@@ -655,7 +665,7 @@ export interface DatabaseContextMenuState {
         data-testid="explorer-context-menu"
         [style.left.px]="menu.x"
         [style.top.px]="menu.y"
-        class="fixed z-50 w-56 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)] select-none"
+        class="fixed z-50 max-h-[calc(100vh-16px)] w-56 overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)] select-none"
       >
         @if (menu.tables.length === 1) {
           <button
@@ -715,6 +725,38 @@ export interface DatabaseContextMenuState {
             >
               <svg lucideSettings2 [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
               <span>Table Operations</span>
+            </button>
+          }
+
+          <div class="my-1 border-t border-[var(--border-subtle)]"></div>
+          <div class="px-3 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Saved Filters
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="menu-save-table-filter"
+            [disabled]="!hasLiveFilterForTable(menu.database, menu.tables[0], menu.schema)"
+            [title]="hasLiveFilterForTable(menu.database, menu.tables[0], menu.schema) ? 'Save the current filter, SELECT, WHERE, and view settings for this table' : 'Open this table first to save its current filter'"
+            (click)="openSaveFilterFromMenu(menu.database, menu.tables[0], menu.schema)"
+            class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+          >
+            <svg lucideBookmarkPlus [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+            <span>Save Current Filter...</span>
+          </button>
+          @for (sf of savedFiltersForTable(menu.database, menu.tables[0], menu.schema); track sf.id) {
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="menu-open-saved-filter"
+              (click)="openTableWithSavedFilter(menu.database, menu.tables[0], sf.id, menu.schema)"
+              class="flex w-full items-start gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+            >
+              <svg lucideBookmark [size]="13" class="mt-0.5 shrink-0 text-[var(--accent)]"></svg>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate font-medium">{{ sf.name }}</span>
+                <span class="block truncate text-[10px] text-[var(--text-muted)]">{{ summarizeSavedFilter(sf) }}</span>
+              </span>
             </button>
           }
 
@@ -1011,11 +1053,75 @@ export interface DatabaseContextMenuState {
         </div>
       </div>
     </dialog>
+
+    <dialog
+      #saveFilterDialog
+      data-testid="save-filter-dialog"
+      class="m-auto w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/50"
+    >
+      <form (ngSubmit)="confirmSaveTableFilter()" class="space-y-4 p-5">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold">
+            Save Filter for
+            <span class="font-mono text-[var(--accent)]">{{ saveFilterTarget()?.database }}.{{ saveFilterTarget()?.table }}</span>
+          </h3>
+          <button
+            type="button"
+            (click)="closeSaveFilterDialog()"
+            aria-label="Close save filter dialog"
+            class="text-sm text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            ✕
+          </button>
+        </div>
+
+        @if (saveFilterTarget(); as target) {
+          <div class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
+            <span class="font-medium text-[var(--text-primary)]">Captures:</span>
+            {{ summarizeFilterStateValue(target.state) }}
+          </div>
+        }
+
+        <label class="block space-y-1 text-xs">
+          <span class="font-medium text-[var(--text-muted)]">Filter Name</span>
+          <input
+            #saveFilterDialogNameInput
+            data-testid="save-filter-dialog-name"
+            [value]="saveFilterName()"
+            (input)="saveFilterName.set($any($event.target).value)"
+            name="saveFilterDialogName"
+            type="text"
+            required
+            placeholder="e.g. Active paid orders"
+            class="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs"
+          />
+        </label>
+
+        <div class="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            (click)="closeSaveFilterDialog()"
+            class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            data-testid="save-filter-dialog-confirm"
+            [disabled]="!saveFilterName().trim()"
+            class="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+          >
+            Save Filter
+          </button>
+        </div>
+      </form>
+    </dialog>
   `,
 })
 export class SchemaExplorerComponent {
   readonly schemaStore = inject(SchemaStoreService);
   private readonly api = inject(DbApiService);
+  private readonly savedTableFilters = inject(SavedTableFilterService);
   private readonly workspace = inject(WorkspaceService);
   readonly auth = inject(AuthService);
   private readonly connectionStore = inject(ConnectionStoreService, { optional: true });
@@ -1025,6 +1131,17 @@ export class SchemaExplorerComponent {
   private readonly batchDialogRef = viewChild<TableBatchDialogComponent>('batchDialog');
   private readonly createSchemaDialogRef = viewChild<ElementRef<HTMLDialogElement>>('createSchemaDialog');
   private readonly dropSchemaDialogRef = viewChild<ElementRef<HTMLDialogElement>>('dropSchemaDialog');
+  private readonly saveFilterDialogRef = viewChild<ElementRef<HTMLDialogElement>>('saveFilterDialog');
+  private readonly saveFilterDialogNameInputRef =
+    viewChild<ElementRef<HTMLInputElement>>('saveFilterDialogNameInput');
+
+  readonly saveFilterTarget = signal<{
+    database: string;
+    schema?: string;
+    table: string;
+    state: SavedTableFilterState;
+  } | null>(null);
+  readonly saveFilterName = signal('');
 
   readonly filterText = signal('');
   readonly showSystemSchemas = signal(false);
@@ -1629,6 +1746,76 @@ export class SchemaExplorerComponent {
   openObject(dbName: string, obj: ObjectSummary): void {
     this.schemaStore.setActiveDatabase(dbName);
     this.workspace.openTableTab(dbName, obj.name, 'data', obj.schema);
+  }
+
+  savedFiltersForTable(dbName: string, table: string, schema?: string): SavedTableFilter[] {
+    return this.savedTableFilters.forTable(dbName, table, schema);
+  }
+
+  hasLiveFilterForTable(dbName: string, table: string, schema?: string): boolean {
+    return this.savedTableFilters.getLiveState(dbName, table, schema) !== undefined;
+  }
+
+  summarizeSavedFilter(filter: SavedTableFilter): string {
+    return summarizeFilterState(filter);
+  }
+
+  summarizeFilterStateValue(state: SavedTableFilterState): string {
+    return summarizeFilterState(state);
+  }
+
+  openSaveFilterFromMenu(dbName: string, table: string, schema?: string): void {
+    this.contextMenu.set(null);
+    const live = this.savedTableFilters.getLiveState(dbName, table, schema);
+    if (!live) {
+      return;
+    }
+    this.saveFilterTarget.set({ database: dbName, schema, table, state: live });
+    this.saveFilterName.set(
+      this.savedTableFilters.suggestName(dbName, table, live, schema)
+    );
+    this.saveFilterDialogRef()?.nativeElement.showModal?.();
+    setTimeout(() => {
+      const el = this.saveFilterDialogNameInputRef()?.nativeElement;
+      el?.focus();
+      el?.select();
+    }, 0);
+  }
+
+  closeSaveFilterDialog(): void {
+    this.saveFilterDialogRef()?.nativeElement.close?.();
+    this.saveFilterTarget.set(null);
+  }
+
+  confirmSaveTableFilter(): void {
+    const target = this.saveFilterTarget();
+    const name = this.saveFilterName().trim();
+    if (!target || !name) {
+      return;
+    }
+    this.savedTableFilters.save({
+      name,
+      database: target.database,
+      schema: target.schema,
+      table: target.table,
+      state: target.state,
+    });
+    this.closeSaveFilterDialog();
+    this.actionNotice.set({
+      kind: 'success',
+      message: `Saved filter "${name}" for ${target.database}.${target.table}.`,
+    });
+  }
+
+  openTableWithSavedFilter(
+    dbName: string,
+    table: string,
+    savedFilterId: string,
+    schema?: string
+  ): void {
+    this.contextMenu.set(null);
+    this.schemaStore.setActiveDatabase(dbName);
+    this.workspace.openTableWithFilter(dbName, table, savedFilterId, schema);
   }
 
   openProgrammable(dbName: string, prog: ProgrammableSummary): void {

@@ -19,6 +19,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  LucideBookmarkPlus,
   LucideChevronDown,
   LucideChevronsLeft,
   LucideChevronsRight,
@@ -30,6 +31,7 @@ import {
   LucideSearch,
   LucideX,
 } from '@lucide/angular';
+import { SavedTableFilterService } from '../core/services/saved-table-filter.service';
 import { SchemaStoreService } from '../core/services/schema-store.service';
 import { WorkspaceService, WorkspaceTab } from '../core/services/workspace.service';
 
@@ -111,6 +113,7 @@ export function computeOverflowTabIds(
     CdkOverlayOrigin,
     CdkConnectedOverlay,
     FormsModule,
+    LucideBookmarkPlus,
     LucidePin,
     LucidePinOff,
     LucideChevronDown,
@@ -481,6 +484,19 @@ export function computeOverflowTabIds(
             </button>
           }
 
+          @if (target.kind === 'table') {
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="tab-save-filter-btn"
+              (click)="runContextAction('save-filter', target.id)"
+              class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+            >
+              <svg lucideBookmarkPlus [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span>Save Current Filter...</span>
+            </button>
+          }
+
           @if (target.kind === 'sql') {
             <button
               type="button"
@@ -493,7 +509,7 @@ export function computeOverflowTabIds(
             </button>
           }
 
-          @if (target.closable || target.kind === 'sql') {
+          @if (target.closable || target.kind === 'sql' || target.kind === 'table') {
             <div class="my-1 border-t border-[var(--border-subtle)]"></div>
           }
 
@@ -560,6 +576,7 @@ export function computeOverflowTabIds(
 })
 export class WorkspaceTabBarComponent {
   readonly workspace = inject(WorkspaceService);
+  private readonly savedTableFilters = inject(SavedTableFilterService);
   readonly schemaStore = inject(SchemaStoreService);
   private readonly hostEl = inject(ElementRef<HTMLElement>);
   private readonly destroyRef = inject(DestroyRef);
@@ -779,6 +796,7 @@ export class WorkspaceTabBarComponent {
   runContextAction(
     action:
       | 'toggle-pin'
+      | 'save-filter'
       | 'duplicate'
       | 'close'
       | 'close-others'
@@ -791,6 +809,10 @@ export class WorkspaceTabBarComponent {
     switch (action) {
       case 'toggle-pin':
         this.workspace.togglePinTab(tabId);
+        break;
+      case 'save-filter':
+        this.workspace.activeTabId.set(tabId);
+        this.savedTableFilters.requestOpenSavePopover(tabId);
         break;
       case 'duplicate':
         this.workspace.duplicateTab(tabId);

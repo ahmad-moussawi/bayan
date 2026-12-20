@@ -13,6 +13,8 @@ export interface WorkspaceTab {
   table?: string;
   tables?: string[];
   initialSubView?: 'data' | 'structure' | 'operations';
+  savedFilterId?: string;
+  savedFilterApplySeq?: number;
   sql?: string;
   programmableKind?: ProgrammableKind;
   programmableName?: string;
@@ -83,6 +85,7 @@ export class WorkspaceService {
   private readonly authService = inject(AuthService, { optional: true });
   private nextSqlCounter = 1;
   private nextTabCounter = 1;
+  private nextFilterApplySeq = 1;
 
   readonly tabs = signal<WorkspaceTab[]>(createDefaultTabs());
 
@@ -222,6 +225,56 @@ export class WorkspaceService {
         list.map((t) => (t.id === existing.id ? { ...t, initialSubView: subView } : t))
       );
     }
+    this.activeTabId.set(existing.id);
+  }
+
+  openTableWithFilter(
+    database: string,
+    table: string,
+    savedFilterId: string,
+    schema?: string
+  ): void {
+    const seq = this.nextFilterApplySeq++;
+    const existing = this.tabs().find(
+      (t) =>
+        t.kind === 'table' &&
+        t.database === database &&
+        (t.schema ?? '') === (schema ?? '') &&
+        t.table === table
+    );
+    if (!existing) {
+      const key = schema ? `${database}.${schema}.${table}` : `${database}.${table}`;
+      const id = this.uniqueTabId(`table:${key}`);
+      this.tabs.update((list) => [
+        ...list,
+        {
+          id,
+          title: table,
+          kind: 'table',
+          closable: true,
+          database,
+          schema,
+          table,
+          initialSubView: 'data',
+          savedFilterId,
+          savedFilterApplySeq: seq,
+        },
+      ]);
+      this.activeTabId.set(id);
+      return;
+    }
+    this.tabs.update((list) =>
+      list.map((t) =>
+        t.id === existing.id
+          ? {
+              ...t,
+              initialSubView: 'data',
+              savedFilterId,
+              savedFilterApplySeq: seq,
+            }
+          : t
+      )
+    );
     this.activeTabId.set(existing.id);
   }
 

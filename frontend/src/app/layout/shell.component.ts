@@ -620,6 +620,8 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                             [schemaName]="tab.schema ?? ''"
                             [table]="tab.table"
                             [initialSubView]="tab.initialSubView"
+                            [savedFilterId]="tab.savedFilterId"
+                            [savedFilterApplySeq]="tab.savedFilterApplySeq ?? 0"
                           />
                         } @else if (tab.kind === 'create-table' && tab.database) {
                           <app-table-designer

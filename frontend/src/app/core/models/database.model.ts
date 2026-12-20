@@ -401,6 +401,27 @@ export interface SavedSnippet {
   createdAt: string;
 }
 
+export interface SavedTableFilterState {
+  filters: RowFilter[];
+  rawSelect?: string;
+  rawWhere?: string;
+  sortColumn?: string;
+  sortDir?: 'asc' | 'desc' | '';
+  pageSize?: number;
+  viewMode?: 'grid' | 'json';
+  fkDisplayColumns?: Record<string, string>;
+}
+
+export interface SavedTableFilter extends SavedTableFilterState {
+  id: string;
+  name: string;
+  database: string;
+  schema?: string;
+  table: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface UserAccount {
   user: string;
   host: string;

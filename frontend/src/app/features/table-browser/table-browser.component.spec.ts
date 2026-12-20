@@ -3,6 +3,10 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { AuthService } from '../../core/services/auth.service';
 import { DbApiService } from '../../core/services/db-api.service';
+import {
+  SAVED_TABLE_FILTERS_KEY,
+  SavedTableFilterService,
+} from '../../core/services/saved-table-filter.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { TableBrowserComponent } from './table-browser.component';
 
@@ -47,6 +51,7 @@ describe('TableBrowserComponent', () => {
   let updateRowSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
+    localStorage.removeItem(SAVED_TABLE_FILTERS_KEY);
     if (typeof Range !== 'undefined' && !Range.prototype.getClientRects) {
       Range.prototype.getClientRects = () =>
         ({
@@ -884,5 +889,140 @@ describe('TableBrowserComponent', () => {
     });
     expect(hostEl.querySelector('[data-testid="custom-select-badge"]')).toBeNull();
     expect(hostEl.querySelector('input[aria-label="Select all rows on page"]')).toBeTruthy();
+  });
+
+  it('saves, updates, applies, and deletes table filters including raw SELECT, raw WHERE, sort, and JSON view', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    // Configure rich table state
+    comp.activeFilters.set([{ column: 'status', operator: '=', values: ['active'] }]);
+    comp.activeRawSelect.set('id, status');
+    comp.activeRawWhere.set('id > 0');
+    comp.sortColumn.set('id');
+    comp.sortDir.set('desc');
+    comp.dataViewMode.set('json');
+    fixture.detectChanges();
+
+    // Open Saved popover and save
+    (hostEl.querySelector('[data-testid="breadcrumb-saved-filters-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const nameInput = document.body.querySelector('[data-testid="save-filter-name-input"]') as HTMLInputElement;
+    expect(nameInput).toBeTruthy();
+    // Pre-filled with a smart default name and Save button immediately enabled
+    expect(nameInput.value).toBe('status = active');
+    expect(
+      (document.body.querySelector('[data-testid="save-filter-submit-btn"]') as HTMLButtonElement).disabled
+    ).toBe(false);
+
+    nameInput.value = 'Active JSON';
+    nameInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(comp.saveFilterName()).toBe('Active JSON');
+    const submitBtn = document.body.querySelector('[data-testid="save-filter-submit-btn"]') as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(false);
+    submitBtn.click();
+    fixture.detectChanges();
+
+    const savedSvc = TestBed.inject(SavedTableFilterService);
+    const list = savedSvc.forTable('app', 'orders');
+    expect(list.length).toBe(1);
+    expect(list[0]).toMatchObject({
+      name: 'Active JSON',
+      rawSelect: 'id, status',
+      rawWhere: 'id > 0',
+      sortColumn: 'id',
+      sortDir: 'desc',
+      viewMode: 'json',
+    });
+
+    // Reset local state and re-apply from Saved popover
+    comp.activeFilters.set([]);
+    comp.activeRawSelect.set('');
+    comp.activeRawWhere.set('');
+    comp.sortColumn.set('');
+    comp.sortDir.set('');
+    comp.dataViewMode.set('grid');
+    fixture.detectChanges();
+
+    const itemBtn = document.body.querySelector('[data-testid="saved-filter-item"] button') as HTMLButtonElement;
+    itemBtn.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(comp.activeRawSelect()).toBe('id, status');
+    expect(comp.activeRawWhere()).toBe('id > 0');
+    expect(comp.sortColumn()).toBe('id');
+    expect(comp.sortDir()).toBe('desc');
+    expect(comp.dataViewMode()).toBe('json');
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        rawSelect: 'id, status',
+        rawWhere: 'id > 0',
+        sortColumn: 'id',
+        sortDir: 'desc',
+      })
+    );
+
+    // Re-open popover, update active saved filter, then delete it
+    (hostEl.querySelector('[data-testid="breadcrumb-saved-filters-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    comp.activeRawWhere.set('id > 5');
+    fixture.detectChanges();
+    (document.body.querySelector('[data-testid="update-saved-filter-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(savedSvc.getById(list[0].id)?.rawWhere).toBe('id > 5');
+
+    (document.body.querySelector('[data-testid="delete-saved-filter-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(savedSvc.forTable('app', 'orders').length).toBe(0);
+  });
+
+  it('applies savedFilterId on initial mount in a single filtered queryRows call', async () => {
+    const savedSvc = TestBed.inject(SavedTableFilterService);
+    const saved = savedSvc.save({
+      name: 'Initial Filter',
+      database: 'app',
+      table: 'orders',
+      state: {
+        filters: [{ column: 'status', operator: '=', values: ['pending'] }],
+        rawSelect: 'id, status',
+        rawWhere: 'id >= 2',
+        sortColumn: 'id',
+        sortDir: 'asc',
+        viewMode: 'json',
+      },
+    });
+
+    const fixture = TestBed.createComponent(TableBrowserComponent);
+    fixture.componentRef.setInput('database', 'app');
+    fixture.componentRef.setInput('table', 'orders');
+    fixture.componentRef.setInput('savedFilterId', saved.id);
+    fixture.componentRef.setInput('savedFilterApplySeq', 1);
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.componentInstance.rowPage()).toBeTruthy();
+    });
+
+    expect(queryRowsSpy).toHaveBeenCalledTimes(1);
+    expect(queryRowsSpy).toHaveBeenCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        rawSelect: 'id, status',
+        rawWhere: 'id >= 2',
+        sortColumn: 'id',
+        sortDir: 'asc',
+      })
+    );
+    expect(fixture.componentInstance.dataViewMode()).toBe('json');
   });
 });
