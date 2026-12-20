@@ -534,6 +534,66 @@ func TestGraphQLReviewRegressions(t *testing.T) {
 		}
 	})
 
+	t.Run("large schema introspection succeeds with no null types", func(t *testing.T) {
+		ctx := context.Background()
+		bigConn, _ := openSeededSQLite(t, false)
+		for i := 0; i < 20; i++ {
+			ddl := fmt.Sprintf(
+				`CREATE TABLE t_%02d (id INTEGER PRIMARY KEY, c1 TEXT, c2 TEXT, c3 INTEGER, c4 INTEGER, c5 REAL, c6 TEXT, c7 TEXT)`,
+				i,
+			)
+			if _, err := bigConn.ExecuteQuery(ctx, db.ExecuteQueryRequest{Database: "main", SQL: ddl, MaxRows: 1}, nil); err != nil {
+				t.Fatalf("create table %d: %v", i, err)
+			}
+		}
+		bigMgr := NewManager(testLogger())
+		defer bigMgr.CloseAll()
+
+		bigInfo, err := bigMgr.Start(ctx, "s-big", bigConn, Config{
+			Database:      "main",
+			Addr:          "127.0.0.1:0",
+			ReadOnly:      false,
+			EnableREST:    true,
+			EnableGraphQL: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		typeRefFrag := "type { name kind ofType { name kind ofType { name kind ofType { name kind } } } }"
+		intro := "query { __schema { queryType { name } mutationType { name } types { kind name fields { name args { name } " + typeRefFrag + " } inputFields { name " + typeRefFrag + " } } } }"
+		resp, gqlResp, raw := doGraphQL(t, bigInfo.GraphQLURL, intro, nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", resp.StatusCode, raw)
+		}
+		if len(gqlResp.Errors) > 0 {
+			t.Fatalf("expected no introspection errors, got %+v", gqlResp.Errors)
+		}
+		schema, ok := gqlResp.Data["__schema"].(map[string]any)
+		if !ok || schema == nil {
+			t.Fatalf("missing __schema in response: %s", raw)
+		}
+		qt, _ := schema["queryType"].(map[string]any)
+		mt, _ := schema["mutationType"].(map[string]any)
+		if qt["name"] != "Query" || mt["name"] != "Mutation" {
+			t.Fatalf("unexpected root types: queryType=%v mutationType=%v", qt, mt)
+		}
+		types, ok := schema["types"].([]any)
+		if !ok || len(types) < 20 {
+			t.Fatalf("expected >= 20 schema types, got %d", len(types))
+		}
+		for i, item := range types {
+			tm, ok := item.(map[string]any)
+			if !ok || tm == nil {
+				t.Fatalf("schema.types[%d] is null or not an object", i)
+			}
+			name, _ := tm["name"].(string)
+			if name == "" {
+				t.Fatalf("schema.types[%d] has empty name: %+v", i, tm)
+			}
+		}
+	})
+
 	t.Run("concurrent Update toggling GraphQL does not race or panic", func(t *testing.T) {
 		var wg sync.WaitGroup
 		wg.Add(2)

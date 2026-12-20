@@ -15,7 +15,7 @@ const (
 	maxGraphQLRelationDepth      = 8
 	maxGraphQLFieldVisits        = 2000
 	maxGraphQLDBQueries          = 64
-	maxGraphQLIntrospectionNodes = 4000
+	maxGraphQLIntrospectionNodes = 100000
 	gqlBatchChunkSize            = 500
 	gqlMaxBatchPages             = 10
 )
@@ -36,6 +36,12 @@ type graphqlResponse struct {
 	Errors []graphqlError `json:"errors,omitempty"`
 }
 
+type introFieldsCacheKey struct {
+	first    *gqlSelection
+	count    int
+	typeName string
+}
+
 type gqlExecContext struct {
 	ctx                context.Context
 	conn               db.Conn
@@ -47,6 +53,7 @@ type gqlExecContext struct {
 	fieldVisits        int
 	dbQueries          int
 	introspectionNodes int
+	introFieldsCache   map[introFieldsCacheKey][]*gqlField
 	errors             []graphqlError
 }
 
@@ -1165,11 +1172,30 @@ func toInt(v any) (int, error) {
 
 // Lazy introspection resolvers (safe for cyclic type references such as Query -> Type -> Relation -> Type).
 
+func (ec *gqlExecContext) collectIntrospectionFields(sels []*gqlSelection, typeName string) ([]*gqlField, error) {
+	if len(sels) == 0 {
+		return nil, nil
+	}
+	key := introFieldsCacheKey{first: sels[0], count: len(sels), typeName: typeName}
+	if cached, ok := ec.introFieldsCache[key]; ok {
+		return cached, nil
+	}
+	fields, err := ec.collectFields(sels, typeName, make(map[string]bool))
+	if err != nil {
+		return nil, err
+	}
+	if ec.introFieldsCache == nil {
+		ec.introFieldsCache = make(map[introFieldsCacheKey][]*gqlField)
+	}
+	ec.introFieldsCache[key] = fields
+	return fields, nil
+}
+
 func (ec *gqlExecContext) resolveIntrospectionSchema(sels []*gqlSelection, path []any, depth int) map[string]any {
 	if depth > maxGraphQLASTDepth || !ec.chargeIntrospectionNode(path) {
 		return nil
 	}
-	fields, err := ec.collectFields(sels, "__Schema", make(map[string]bool))
+	fields, err := ec.collectIntrospectionFields(sels, "__Schema")
 	if err != nil {
 		ec.addError(path, err.Error())
 		return nil
@@ -1186,7 +1212,11 @@ func (ec *gqlExecContext) resolveIntrospectionSchema(sels []*gqlSelection, path 
 		case "types":
 			arr := make([]any, 0, len(ec.schema.typeOrder))
 			for i, name := range ec.schema.typeOrder {
-				arr = append(arr, ec.resolveIntrospectionType(namedType(name), f.selections, append(fp, i), depth+1))
+				item := ec.resolveIntrospectionType(namedType(name), f.selections, append(fp, i), depth+1)
+				if item == nil {
+					break
+				}
+				arr = append(arr, item)
 			}
 			out[key] = arr
 		case "queryType":
@@ -1200,9 +1230,13 @@ func (ec *gqlExecContext) resolveIntrospectionSchema(sels []*gqlSelection, path 
 		case "subscriptionType":
 			out[key] = nil
 		case "directives":
-			arr := make([]any, len(ec.schema.directives))
+			arr := make([]any, 0, len(ec.schema.directives))
 			for i, d := range ec.schema.directives {
-				arr[i] = ec.resolveIntrospectionDirective(d, f.selections, append(fp, i), depth+1)
+				item := ec.resolveIntrospectionDirective(d, f.selections, append(fp, i), depth+1)
+				if item == nil {
+					break
+				}
+				arr = append(arr, item)
 			}
 			out[key] = arr
 		default:
@@ -1216,7 +1250,7 @@ func (ec *gqlExecContext) resolveIntrospectionType(ref *gqlTypeRef, sels []*gqlS
 	if ref == nil || depth > maxGraphQLASTDepth || !ec.chargeIntrospectionNode(path) {
 		return nil
 	}
-	fields, err := ec.collectFields(sels, "__Type", make(map[string]bool))
+	fields, err := ec.collectIntrospectionFields(sels, "__Type")
 	if err != nil {
 		ec.addError(path, err.Error())
 		return nil
@@ -1272,9 +1306,13 @@ func (ec *gqlExecContext) resolveIntrospectionType(ref *gqlTypeRef, sels []*gqlS
 				out[key] = nil
 				continue
 			}
-			arr := make([]any, len(tdef.fields))
+			arr := make([]any, 0, len(tdef.fields))
 			for i, fd := range tdef.fields {
-				arr[i] = ec.resolveIntrospectionField(fd, f.selections, append(fp, i), depth+1)
+				item := ec.resolveIntrospectionField(fd, f.selections, append(fp, i), depth+1)
+				if item == nil {
+					break
+				}
+				arr = append(arr, item)
 			}
 			out[key] = arr
 		case "interfaces":
@@ -1290,9 +1328,13 @@ func (ec *gqlExecContext) resolveIntrospectionType(ref *gqlTypeRef, sels []*gqlS
 				out[key] = nil
 				continue
 			}
-			arr := make([]any, len(tdef.enumValues))
+			arr := make([]any, 0, len(tdef.enumValues))
 			for i, ev := range tdef.enumValues {
-				arr[i] = ec.resolveIntrospectionEnumValue(ev, f.selections, append(fp, i), depth+1)
+				item := ec.resolveIntrospectionEnumValue(ev, f.selections, append(fp, i), depth+1)
+				if item == nil {
+					break
+				}
+				arr = append(arr, item)
 			}
 			out[key] = arr
 		case "inputFields":
@@ -1300,9 +1342,13 @@ func (ec *gqlExecContext) resolveIntrospectionType(ref *gqlTypeRef, sels []*gqlS
 				out[key] = nil
 				continue
 			}
-			arr := make([]any, len(tdef.inputFields))
+			arr := make([]any, 0, len(tdef.inputFields))
 			for i, iv := range tdef.inputFields {
-				arr[i] = ec.resolveIntrospectionInputValue(iv, f.selections, append(fp, i), depth+1)
+				item := ec.resolveIntrospectionInputValue(iv, f.selections, append(fp, i), depth+1)
+				if item == nil {
+					break
+				}
+				arr = append(arr, item)
 			}
 			out[key] = arr
 		default:
@@ -1316,7 +1362,7 @@ func (ec *gqlExecContext) resolveIntrospectionField(fd *gqlFieldDef, sels []*gql
 	if fd == nil || depth > maxGraphQLASTDepth || !ec.chargeIntrospectionNode(path) {
 		return nil
 	}
-	fields, err := ec.collectFields(sels, "__Field", make(map[string]bool))
+	fields, err := ec.collectIntrospectionFields(sels, "__Field")
 	if err != nil {
 		ec.addError(path, err.Error())
 		return nil
@@ -1333,9 +1379,13 @@ func (ec *gqlExecContext) resolveIntrospectionField(fd *gqlFieldDef, sels []*gql
 		case "description":
 			out[key] = emptyNil(fd.description)
 		case "args":
-			arr := make([]any, len(fd.args))
+			arr := make([]any, 0, len(fd.args))
 			for i, a := range fd.args {
-				arr[i] = ec.resolveIntrospectionInputValue(a, f.selections, append(fp, i), depth+1)
+				item := ec.resolveIntrospectionInputValue(a, f.selections, append(fp, i), depth+1)
+				if item == nil {
+					break
+				}
+				arr = append(arr, item)
 			}
 			out[key] = arr
 		case "type":
@@ -1355,7 +1405,7 @@ func (ec *gqlExecContext) resolveIntrospectionInputValue(iv *gqlInputValueDef, s
 	if iv == nil || depth > maxGraphQLASTDepth || !ec.chargeIntrospectionNode(path) {
 		return nil
 	}
-	fields, err := ec.collectFields(sels, "__InputValue", make(map[string]bool))
+	fields, err := ec.collectIntrospectionFields(sels, "__InputValue")
 	if err != nil {
 		ec.addError(path, err.Error())
 		return nil
@@ -1390,7 +1440,7 @@ func (ec *gqlExecContext) resolveIntrospectionEnumValue(ev *gqlEnumValueDef, sel
 	if ev == nil || depth > maxGraphQLASTDepth || !ec.chargeIntrospectionNode(path) {
 		return nil
 	}
-	fields, err := ec.collectFields(sels, "__EnumValue", make(map[string]bool))
+	fields, err := ec.collectIntrospectionFields(sels, "__EnumValue")
 	if err != nil {
 		ec.addError(path, err.Error())
 		return nil
@@ -1420,7 +1470,7 @@ func (ec *gqlExecContext) resolveIntrospectionDirective(d *gqlDirectiveDef, sels
 	if d == nil || depth > maxGraphQLASTDepth || !ec.chargeIntrospectionNode(path) {
 		return nil
 	}
-	fields, err := ec.collectFields(sels, "__Directive", make(map[string]bool))
+	fields, err := ec.collectIntrospectionFields(sels, "__Directive")
 	if err != nil {
 		ec.addError(path, err.Error())
 		return nil
@@ -1443,9 +1493,13 @@ func (ec *gqlExecContext) resolveIntrospectionDirective(d *gqlDirectiveDef, sels
 			}
 			out[key] = locs
 		case "args":
-			arr := make([]any, len(d.args))
+			arr := make([]any, 0, len(d.args))
 			for i, a := range d.args {
-				arr[i] = ec.resolveIntrospectionInputValue(a, f.selections, append(fp, i), depth+1)
+				item := ec.resolveIntrospectionInputValue(a, f.selections, append(fp, i), depth+1)
+				if item == nil {
+					break
+				}
+				arr = append(arr, item)
 			}
 			out[key] = arr
 		default:

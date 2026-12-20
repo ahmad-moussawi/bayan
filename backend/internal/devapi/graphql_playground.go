@@ -465,13 +465,14 @@ const graphqlPlaygroundHTML = `<!doctype html>
         const scalarCols = [];
         if (target && target.fields) {
           for (const f of target.fields) {
+            if (!f || !f.name) continue;
             const ft = typeMap.get(unwrapType(f.type));
             if (ft && (ft.kind === 'SCALAR' || ft.kind === 'ENUM')) {
               scalarCols.push(f.name);
             }
           }
         }
-        const args = field.args || [];
+        const args = (field.args || []).filter((a) => a && a.name);
         const skipArgs = new Set(['limit', 'page', 'where', 'orderBy', 'input']);
         const argParts = [];
         if (opKind === 'query' && args.some((a) => a.name === 'limit')) {
@@ -495,13 +496,13 @@ const graphqlPlaygroundHTML = `<!doctype html>
 
       function entityTypes() {
         return Array.from(typeMap.values())
-          .filter((t) => t.kind === 'OBJECT' && !t.name.startsWith('__') && t.name !== 'Query' && t.name !== 'Mutation' && t.name !== 'DeleteResult')
+          .filter((t) => t && t.name && t.kind === 'OBJECT' && !t.name.startsWith('__') && t.name !== 'Query' && t.name !== 'Mutation' && t.name !== 'DeleteResult')
           .sort((a, b) => a.name.localeCompare(b.name));
       }
 
       function inputTypes() {
         return Array.from(typeMap.values())
-          .filter((t) => t.kind === 'INPUT_OBJECT' && !t.name.startsWith('__') && t.name !== 'ColumnFilterInput')
+          .filter((t) => t && t.name && t.kind === 'INPUT_OBJECT' && !t.name.startsWith('__') && t.name !== 'ColumnFilterInput')
           .sort((a, b) => a.name.localeCompare(b.name));
       }
 
@@ -521,7 +522,8 @@ const graphqlPlaygroundHTML = `<!doctype html>
         let html = '';
 
         const renderGroup = (t, isInput) => {
-          const allFields = isInput ? (t.inputFields || []) : (t.fields || []);
+          if (!t || !t.name) return '';
+          const allFields = (isInput ? (t.inputFields || []) : (t.fields || [])).filter((f) => f && f.name);
           const matched = q
             ? allFields.filter((f) => t.name.toLowerCase().includes(q) || f.name.toLowerCase().includes(q))
             : allFields;
@@ -698,21 +700,25 @@ const graphqlPlaygroundHTML = `<!doctype html>
           const body = await res.json();
           const schema = body && body.data && body.data.__schema;
           if (!schema) {
-            elStatus.textContent = 'Schema error';
+            const firstErr = body && Array.isArray(body.errors) && body.errors.length ? body.errors[0].message : '';
+            elStatus.textContent = firstErr ? 'Schema error' : 'Schema error';
+            elExplorer.innerHTML = '<div class="hint">' + esc(firstErr || 'Could not load schema.') + '</div>';
             return;
           }
           typeMap = new Map();
-          for (const t of schema.types) typeMap.set(t.name, t);
+          for (const t of (schema.types || [])) {
+            if (t && t.name) typeMap.set(t.name, t);
+          }
           const entities = entityTypes();
           const entityNames = new Set(entities.map((e) => e.name));
 
-          const qt = schema.queryType ? typeMap.get(schema.queryType.name) : null;
-          const mt = schema.mutationType ? typeMap.get(schema.mutationType.name) : null;
+          const qt = schema.queryType && schema.queryType.name ? typeMap.get(schema.queryType.name) : null;
+          const mt = schema.mutationType && schema.mutationType.name ? typeMap.get(schema.mutationType.name) : null;
           if (qt && qt.fields) {
-            for (const f of qt.fields) ops.push({ kind: 'query', field: f, group: resolveGroupName('query', f, entityNames) });
+            for (const f of qt.fields.filter((x) => x && x.name)) ops.push({ kind: 'query', field: f, group: resolveGroupName('query', f, entityNames) });
           }
           if (mt && mt.fields) {
-            for (const f of mt.fields) ops.push({ kind: 'mutation', field: f, group: resolveGroupName('mutation', f, entityNames) });
+            for (const f of mt.fields.filter((x) => x && x.name)) ops.push({ kind: 'mutation', field: f, group: resolveGroupName('mutation', f, entityNames) });
           }
 
           if (!elQuery.value.trim() && ops.length) {
