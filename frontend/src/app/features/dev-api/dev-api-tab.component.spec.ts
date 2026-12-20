@@ -7,7 +7,7 @@ import { ConfigService } from '../../core/services/config.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { DevApiService } from '../../core/services/dev-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
-import { DevApiTabComponent } from './dev-api-tab.component';
+import { DevApiTabComponent, quoteShell } from './dev-api-tab.component';
 
 function mockEndpoint(overrides: Partial<DevApiEndpoint> = {}): DevApiEndpoint {
   return {
@@ -343,5 +343,53 @@ describe('DevApiTabComponent', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="dev-api-port-input"]')).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-testid="dev-api-mounted-note"]')).toBeTruthy();
     expect(fixture.nativeElement.textContent).toContain('Mounted');
+  });
+
+  it('uses safe POSIX single-quote escaping in quoteShell', () => {
+    expect(quoteShell('mydb')).toBe('mydb');
+    expect(quoteShell("$(whoami)'test")).toBe("'$(whoami)'\\''test'");
+  });
+
+  it('clears selectedTables when initialDatabase changes', async () => {
+    const startSpy = vi.fn().mockResolvedValue(mockEndpoint());
+    await TestBed.configureTestingModule({
+      imports: [DevApiTabComponent],
+      providers: [
+        {
+          provide: AuthService,
+          useValue: { session: signal({ id: 's1', label: 'Local', engine: 'sqlite', username: '', database: 'shop', readOnly: false, serverVersion: '3.49', capabilities: { engine: 'sqlite', hierarchy: 'db-table', supportsUsers: false, supportsProcessList: false, supportsRoutines: false, supportsExplain: true, supportsSchemas: false, tableOps: {}, exportOptions: {} } }) },
+        },
+        {
+          provide: DevApiService,
+          useValue: {
+            endpoints: signal([]),
+            loading: signal(false),
+            error: signal(null),
+            activeCount: signal(0),
+            loadEndpoints: vi.fn().mockResolvedValue([]),
+            startEndpoint: startSpy,
+            refreshEndpoint: vi.fn(),
+            stopEndpoint: vi.fn(),
+          },
+        },
+        {
+          provide: DbApiService,
+          useValue: { listObjects: vi.fn().mockResolvedValue({ database: 'shop', objects: [], columns: {} }) },
+        },
+      ],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(DevApiTabComponent);
+    fixture.componentRef.setInput('initialDatabase', 'shop');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    fixture.componentInstance.selectedTables.set(['products']);
+    fixture.componentRef.setInput('initialDatabase', 'analytics');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(fixture.componentInstance.selectedDatabase()).toBe('analytics');
+    expect(fixture.componentInstance.selectedTables()).toEqual([]);
   });
 });

@@ -39,9 +39,31 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 		},
 	}
 
+	usedNames := make(map[string]bool, len(snap.Tables)*3)
+	for _, tbl := range snap.Tables {
+		usedNames[tbl.Name] = true
+	}
+	uniqueSchemaName := func(base string) string {
+		if !usedNames[base] {
+			usedNames[base] = true
+			return base
+		}
+		for i := 2; ; i++ {
+			cand := fmt.Sprintf("%s_%d", base, i)
+			if !usedNames[cand] {
+				usedNames[cand] = true
+				return cand
+			}
+		}
+	}
+
 	for _, tbl := range snap.Tables {
 		rowSchemaName := tbl.Name
-		inputSchemaName := tbl.Name + "_input"
+		inputSchemaName := uniqueSchemaName(tbl.Name + "_input")
+		patchSchemaName := uniqueSchemaName(tbl.Name + "_patch")
+		rowRef := "#/components/schemas/" + escapeJSONPointer(rowSchemaName)
+		inputRef := "#/components/schemas/" + escapeJSONPointer(inputSchemaName)
+		patchRef := "#/components/schemas/" + escapeJSONPointer(patchSchemaName)
 
 		rowProps := make(map[string]any, len(tbl.Columns))
 		inputProps := make(map[string]any, len(tbl.Columns))
@@ -68,6 +90,10 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 			inputSchema["required"] = requiredFields
 		}
 		schemas[inputSchemaName] = inputSchema
+		schemas[patchSchemaName] = map[string]any{
+			"type":       "object",
+			"properties": inputProps,
+		}
 
 		collectionPath := tbl.RowPath()
 		listParams := []map[string]any{
@@ -75,13 +101,14 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 			{"name": "limit", "in": "query", "schema": map[string]any{"type": "integer", "default": defaultListLimit, "maximum": maxListLimit}},
 			{"name": "sort", "in": "query", "description": "Column name (prefix with - for descending)", "schema": map[string]any{"type": "string"}},
 			{"name": "dir", "in": "query", "schema": map[string]any{"type": "string", "enum": []string{"asc", "desc"}}},
+			{"name": "order", "in": "query", "description": "Alias for sort/dir (e.g. created_at.desc)", "schema": map[string]any{"type": "string"}},
 			{"name": "fields", "in": "query", "description": "Comma-separated column list", "schema": map[string]any{"type": "string"}},
 		}
 		for _, col := range tbl.Columns {
 			listParams = append(listParams, map[string]any{
 				"name":        col.Name,
 				"in":          "query",
-				"description": "Filter by " + col.Name + " (supports eq., neq., gt., gte., lt., lte., like., contains., in., is.null, is.not_null)",
+				"description": "Filter by " + col.Name + " (supports eq., neq., gt., gte., lt., lte., like., contains., in., is.null, is.not_null, or filter[col][op]=val)",
 				"schema":      map[string]any{"type": "string"},
 			})
 		}
@@ -102,7 +129,7 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 									"properties": map[string]any{
 										"data": map[string]any{
 											"type":  "array",
-											"items": map[string]any{"$ref": "#/components/schemas/" + rowSchemaName},
+											"items": map[string]any{"$ref": rowRef},
 										},
 										"meta": map[string]any{"type": "object"},
 									},
@@ -123,7 +150,7 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 					"required": true,
 					"content": map[string]any{
 						"application/json": map[string]any{
-							"schema": map[string]any{"$ref": "#/components/schemas/" + inputSchemaName},
+							"schema": map[string]any{"$ref": inputRef},
 						},
 					},
 				},
@@ -135,7 +162,7 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 								"schema": map[string]any{
 									"type": "object",
 									"properties": map[string]any{
-										"data": map[string]any{"$ref": "#/components/schemas/" + rowSchemaName},
+										"data": map[string]any{"$ref": rowRef},
 									},
 								},
 							},
@@ -177,7 +204,7 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 									"schema": map[string]any{
 										"type": "object",
 										"properties": map[string]any{
-											"data": map[string]any{"$ref": "#/components/schemas/" + rowSchemaName},
+											"data": map[string]any{"$ref": rowRef},
 										},
 									},
 								},
@@ -189,7 +216,7 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 			}
 
 			if tbl.Writable {
-				itemOps["patch"] = map[string]any{
+				updateOp := map[string]any{
 					"tags":        []string{tbl.Name},
 					"summary":     "Update row in " + tbl.Name,
 					"operationId": "update_" + tbl.Name,
@@ -198,7 +225,7 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 						"required": true,
 						"content": map[string]any{
 							"application/json": map[string]any{
-								"schema": map[string]any{"$ref": "#/components/schemas/" + inputSchemaName},
+								"schema": map[string]any{"$ref": patchRef},
 							},
 						},
 					},
@@ -210,7 +237,7 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 									"schema": map[string]any{
 										"type": "object",
 										"properties": map[string]any{
-											"data":         map[string]any{"$ref": "#/components/schemas/" + rowSchemaName},
+											"data":         map[string]any{"$ref": rowRef},
 											"rowsAffected": map[string]any{"type": "integer"},
 										},
 									},
@@ -219,6 +246,22 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 						},
 						"404": map[string]any{"description": "Record not found"},
 					},
+				}
+				itemOps["patch"] = updateOp
+				itemOps["put"] = map[string]any{
+					"tags":        []string{tbl.Name},
+					"summary":     "Update row in " + tbl.Name,
+					"operationId": "replace_" + tbl.Name,
+					"parameters":  []map[string]any{idParam},
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"application/json": map[string]any{
+								"schema": map[string]any{"$ref": patchRef},
+							},
+						},
+					},
+					"responses": updateOp["responses"],
 				}
 				itemOps["delete"] = map[string]any{
 					"tags":        []string{tbl.Name},
@@ -273,12 +316,21 @@ func BuildOpenAPISpec(info EndpointInfo, snap *SchemaSnapshot) map[string]any {
 	return spec
 }
 
+func escapeJSONPointer(token string) string {
+	r := strings.NewReplacer("~", "~0", "/", "~1")
+	return r.Replace(token)
+}
+
 func sqlTypeToJSONSchema(col db.ColumnInfo) map[string]any {
 	t := strings.ToLower(strings.TrimSpace(col.Type))
 	jsonType := "string"
 	format := ""
 
 	switch {
+	case strings.HasSuffix(t, "[]") || strings.HasPrefix(t, "array"):
+		jsonType = "array"
+	case strings.Contains(t, "range"):
+		jsonType = "string"
 	case strings.Contains(t, "tinyint(1)") || t == "bool" || t == "boolean":
 		jsonType = "boolean"
 	case strings.Contains(t, "int") || strings.Contains(t, "serial"):

@@ -29,6 +29,8 @@ type Instance struct {
 	srv            *http.Server
 	handler        http.Handler
 	requestCount   atomic.Int64
+	closing        bool
+	inFlight       sync.WaitGroup
 
 	mu       sync.RWMutex
 	snapshot *SchemaSnapshot
@@ -145,14 +147,16 @@ func (m *Manager) Start(ctx context.Context, ownerSessionID string, conn db.Conn
 	}
 
 	restSrv := &restServer{
-		conn:         conn,
-		readOnly:     cfg.ReadOnly,
-		apiKey:       cfg.APIKey,
-		corsOrigins:  cfg.CORSOrigins,
-		logger:       m.logger,
-		getSnapshot:  inst.getSnapshot,
-		getInfo:      inst.info,
-		requestCount: &inst.requestCount,
+		conn:             conn,
+		readOnly:         cfg.ReadOnly,
+		apiKey:           cfg.APIKey,
+		corsOrigins:      cfg.CORSOrigins,
+		allowNonLoopback: cfg.AllowNonLoopback,
+		mountedOnly:      cfg.MountedOnly,
+		logger:           m.logger,
+		getSnapshot:      inst.getSnapshot,
+		getInfo:          inst.info,
+		requestCount:     &inst.requestCount,
 	}
 	inst.handler = restSrv.handler()
 
@@ -217,15 +221,28 @@ func (m *Manager) Start(ctx context.Context, ownerSessionID string, conn db.Conn
 	return &info, nil
 }
 
+// Has reports whether a running, non-closing endpoint with the given ID exists.
+func (m *Manager) Has(id string) bool {
+	m.mu.RLock()
+	inst, ok := m.items[id]
+	exists := ok && !inst.closing && inst.handler != nil
+	m.mu.RUnlock()
+	return exists
+}
+
 // ServeMounted dispatches an HTTP request to a running endpoint by ID.
-// Returns false if no endpoint with the given ID exists.
+// Tracks in-flight calls so Stop/StopBySession/CloseAll wait before returning and closing the DB conn.
 func (m *Manager) ServeMounted(id string, w http.ResponseWriter, r *http.Request) bool {
 	m.mu.RLock()
 	inst, ok := m.items[id]
-	m.mu.RUnlock()
-	if !ok || inst.handler == nil {
+	if !ok || inst.closing || inst.handler == nil {
+		m.mu.RUnlock()
 		return false
 	}
+	inst.inFlight.Add(1)
+	m.mu.RUnlock()
+
+	defer inst.inFlight.Done()
 	inst.handler.ServeHTTP(w, r)
 	return true
 }
@@ -291,6 +308,7 @@ func (m *Manager) Stop(ctx context.Context, ownerSessionID, id string) error {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
+	inst.closing = true
 	delete(m.items, id)
 	m.mu.Unlock()
 
@@ -303,6 +321,7 @@ func (m *Manager) StopBySession(ownerSessionID string) {
 	var targets []*Instance
 	for id, inst := range m.items {
 		if inst.ownerSessionID == ownerSessionID {
+			inst.closing = true
 			targets = append(targets, inst)
 			delete(m.items, id)
 		}
@@ -323,6 +342,7 @@ func (m *Manager) CloseAll() {
 	m.mu.Lock()
 	targets := make([]*Instance, 0, len(m.items))
 	for id, inst := range m.items {
+		inst.closing = true
 		targets = append(targets, inst)
 		delete(m.items, id)
 	}
@@ -338,10 +358,27 @@ func (m *Manager) CloseAll() {
 }
 
 func shutdownInstance(ctx context.Context, inst *Instance) error {
-	if inst == nil || inst.srv == nil {
+	if inst == nil {
 		return nil
 	}
-	return inst.srv.Shutdown(ctx)
+	var srvErr error
+	if inst.srv != nil {
+		srvErr = inst.srv.Shutdown(ctx)
+	}
+	done := make(chan struct{})
+	go func() {
+		inst.inFlight.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return srvErr
+	case <-ctx.Done():
+		if srvErr != nil {
+			return srvErr
+		}
+		return ctx.Err()
+	}
 }
 
 func isLoopbackBindHost(host string) bool {

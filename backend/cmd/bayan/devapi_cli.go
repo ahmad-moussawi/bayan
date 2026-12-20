@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"os/signal"
@@ -148,6 +149,14 @@ func startDevAPIFromArgs(
 		setFlags[f.Name] = true
 	})
 
+	if setFlags["read-only"] && readOnlyFlag && writableFlag {
+		return nil, false, errors.New("cannot specify both --read-only=true and --writable")
+	}
+	if (strings.TrimSpace(connectionFlag) != "" || strings.TrimSpace(dsnFlag) != "") &&
+		(setFlags["host"] || setFlags["db-port"] || setFlags["socket"] || setFlags["user"]) {
+		fmt.Fprintln(out, "warning: --host, --db-port, --socket, and --user are ignored when --connection or --dsn is specified")
+	}
+
 	connCfg, err := resolveCLIConnectionConfig(cliConnOptions{
 		connection:      connectionFlag,
 		connectionsFile: connectionsFileFlag,
@@ -175,6 +184,9 @@ func startDevAPIFromArgs(
 		effectiveReadOnly = readOnlyFlag
 	}
 	if connCfg.ReadOnly {
+		if writableFlag {
+			fmt.Fprintln(out, "warning: saved connection is read-only; keeping API in read-only mode")
+		}
 		effectiveReadOnly = true
 	}
 	connCfg.ReadOnly = effectiveReadOnly
@@ -182,6 +194,9 @@ func startDevAPIFromArgs(
 	apiKey := strings.TrimSpace(apiKeyFlag)
 	if apiKey == "" {
 		apiKey = strings.TrimSpace(os.Getenv("BAYAN_API_KEY"))
+	}
+	if apiKey == "" && !effectiveReadOnly && !isCLILoopbackAddr(addrFlag) {
+		fmt.Fprintf(out, "warning: exposing writable API on non-loopback address %s without --api-key\n", addrFlag)
 	}
 
 	drv, err := db.Get(connCfg.Engine)
@@ -440,8 +455,8 @@ func parseDatabaseDSN(raw string) (db.ConnectionConfig, error) {
 		dbPath := u.Path
 		if u.Opaque != "" {
 			dbPath = u.Opaque
-		} else if u.Host != "" && !strings.HasPrefix(dbPath, "/") {
-			dbPath = u.Host + "/" + dbPath
+		} else if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			dbPath = u.Host + dbPath
 		}
 		if strings.TrimSpace(dbPath) == "" {
 			return db.ConnectionConfig{}, errors.New("sqlite DSN must include a file path (e.g. sqlite:///path/to/dev.sqlite)")
@@ -467,6 +482,15 @@ func splitCommaArg(raw string) []string {
 		}
 	}
 	return out
+}
+
+func isCLILoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func printCLIStartupSummary(w io.Writer, info *devapi.EndpointInfo) {

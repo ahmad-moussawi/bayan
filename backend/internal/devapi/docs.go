@@ -40,7 +40,8 @@ const docsHTML = `<!doctype html>
     .nav-item:hover, .nav-item.active { background: var(--elev); color: var(--accent); }
     main { padding: 20px; max-width: 1060px; width: 100%; }
     .card { border: 1px solid var(--border); background: var(--panel); border-radius: 10px; margin-bottom: 14px; overflow: hidden; }
-    .op-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--elev); cursor: pointer; }
+    .op-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--elev); cursor: pointer; width: 100%; border: none; color: var(--text); text-align: left; font: inherit; }
+    .op-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .badge { display: inline-block; min-width: 58px; text-align: center; padding: 2px 8px; border-radius: 4px; font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase; color: #020617; }
     .m-get { background: var(--get); }
     .m-post { background: var(--post); color: #eff6ff; }
@@ -72,6 +73,7 @@ const docsHTML = `<!doctype html>
     </div>
     <div class="header-actions">
       <input id="api-key" class="key-input" type="password" placeholder="API Key (optional)" autocomplete="off" />
+      <button id="load-spec" class="btn" type="button">Load</button>
       <a class="btn" href="./openapi.json" target="_blank" rel="noopener">openapi.json</a>
     </div>
   </header>
@@ -93,9 +95,14 @@ const docsHTML = `<!doctype html>
       const elNav = document.getElementById('nav');
       const elMain = document.getElementById('main');
       const elKey = document.getElementById('api-key');
+      const elLoad = document.getElementById('load-spec');
 
       function esc(s) {
-        return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      }
+
+      function shQuote(s) {
+        return "'" + String(s).replace(/'/g, "'\\''") + "'";
       }
 
       function authHeaders(hasBody) {
@@ -123,11 +130,11 @@ const docsHTML = `<!doctype html>
 
       function buildCurl(method, relUrl, body) {
         const abs = new URL(relUrl, window.location.href).href;
-        let parts = ['curl', '-X', method.toUpperCase(), "'" + abs + "'"];
+        let parts = ['curl', '-X', method.toUpperCase(), shQuote(abs)];
         const k = elKey.value.trim();
-        if (k) parts.push('-H', "'Authorization: Bearer " + k + "'");
+        if (k) parts.push('-H', shQuote('Authorization: Bearer ' + k));
         if (body) {
-          parts.push('-H', "'Content-Type: application/json'", '-d', "'" + body.replace(/'/g, "'\\''") + "'");
+          parts.push('-H', shQuote('Content-Type: application/json'), '-d', shQuote(body));
         }
         return parts.join(' ');
       }
@@ -170,12 +177,17 @@ const docsHTML = `<!doctype html>
           const card = document.createElement('div');
           card.className = 'card' + (idx === 0 ? ' open' : '');
 
-          const head = document.createElement('div');
+          const head = document.createElement('button');
+          head.type = 'button';
           head.className = 'op-head';
+          head.setAttribute('aria-expanded', idx === 0 ? 'true' : 'false');
           head.innerHTML = '<span class="badge m-' + esc(op.method) + '">' + esc(op.method) + '</span>' +
             '<span class="path">' + esc(op.path) + '</span>' +
             '<span class="summary">' + esc(op.summary || '') + '</span>';
-          head.onclick = () => card.classList.toggle('open');
+          head.onclick = () => {
+            const isOpen = card.classList.toggle('open');
+            head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+          };
           card.appendChild(head);
 
           const body = document.createElement('div');
@@ -204,11 +216,14 @@ const docsHTML = `<!doctype html>
             const lbl = document.createElement('label');
             lbl.textContent = 'JSON Body';
             jsonArea = document.createElement('textarea');
-            const inputSchema = spec.components && spec.components.schemas && spec.components.schemas[tag + '_input'];
             const sample = {};
-            if (inputSchema && inputSchema.properties) {
-              for (const k of Object.keys(inputSchema.properties)) {
-                sample[k] = null;
+            if (op.method.toLowerCase() === 'post') {
+              const inputSchema = spec.components && spec.components.schemas && spec.components.schemas[tag + '_input'];
+              const reqSet = new Set((inputSchema && inputSchema.required) || []);
+              if (inputSchema && inputSchema.properties) {
+                for (const k of Object.keys(inputSchema.properties)) {
+                  if (reqSet.has(k)) sample[k] = null;
+                }
               }
             }
             jsonArea.value = JSON.stringify(sample, null, 2);
@@ -269,27 +284,47 @@ const docsHTML = `<!doctype html>
         });
       }
 
-      fetch('./openapi.json')
-        .then((r) => r.json())
-        .then((data) => {
-          spec = data;
-          elTitle.textContent = (data.info && data.info.title) || 'Bayan Dev REST API';
-          elDesc.textContent = (data.info && data.info.description) || '';
-          for (const [path, methods] of Object.entries(data.paths || {})) {
-            for (const [method, op] of Object.entries(methods)) {
-              const tag = (op.tags && op.tags[0]) || 'System';
-              if (!byTag.has(tag)) byTag.set(tag, []);
-              byTag.get(tag).push({ method, path, summary: op.summary, parameters: op.parameters, requestBody: op.requestBody });
+      function loadSpec() {
+        elDesc.textContent = 'Loading OpenAPI schema...';
+        byTag.clear();
+        elNav.innerHTML = '';
+        elMain.innerHTML = '';
+        fetch('./openapi.json', { headers: authHeaders(false) })
+          .then(async (r) => {
+            if (!r.ok) {
+              if (r.status === 401) {
+                throw new Error('API key required — enter it above and click Load.');
+              }
+              throw new Error('HTTP ' + r.status + ' ' + r.statusText);
             }
-          }
-          const keys = Array.from(byTag.keys());
-          activeTag = keys.find((k) => k !== 'System') || keys[0] || '';
-          renderNav();
-          if (activeTag) renderTag(activeTag);
-        })
-        .catch((err) => {
-          elDesc.textContent = 'Failed to load openapi.json: ' + err;
-        });
+            return r.json();
+          })
+          .then((data) => {
+            spec = data;
+            elTitle.textContent = (data.info && data.info.title) || 'Bayan Dev REST API';
+            elDesc.textContent = (data.info && data.info.description) || '';
+            for (const [path, methods] of Object.entries(data.paths || {})) {
+              for (const [method, op] of Object.entries(methods)) {
+                const tag = (op.tags && op.tags[0]) || 'System';
+                if (!byTag.has(tag)) byTag.set(tag, []);
+                byTag.get(tag).push({ method, path, summary: op.summary, parameters: op.parameters, requestBody: op.requestBody });
+              }
+            }
+            const keys = Array.from(byTag.keys());
+            activeTag = keys.find((k) => k !== 'System') || keys[0] || '';
+            renderNav();
+            if (activeTag) renderTag(activeTag);
+          })
+          .catch((err) => {
+            elDesc.textContent = 'Failed to load openapi.json: ' + err.message;
+          });
+      }
+
+      elLoad.onclick = loadSpec;
+      elKey.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') loadSpec();
+      });
+      loadSpec();
     })();
   </script>
 </body>

@@ -500,3 +500,120 @@ func TestDevAPIMountedMode(t *testing.T) {
 		t.Fatal("expected ServeMounted to return false after Stop")
 	}
 }
+
+func TestDevAPISecurityAndEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	conn, _ := openSeededSQLite(t, false)
+	mgr := NewManager(testLogger())
+	t.Cleanup(mgr.CloseAll)
+
+	info, err := mgr.Start(ctx, "sess-sec", conn, Config{
+		Database:    "main",
+		Addr:        "127.0.0.1:0",
+		ReadOnly:    false,
+		CORSOrigins: []string{"http://localhost:3000"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Disallowed Origin on mutating request -> 403
+	resp, _ := doReq(t, http.MethodPost, info.RestBaseURL+"/users", map[string]any{
+		"name": "Eve", "email": "eve@example.com", "age": 25,
+	}, map[string]string{"Origin": "https://evil.example"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed Origin on POST, got %d", resp.StatusCode)
+	}
+	if !strings.Contains(resp.Header.Get("Vary"), "Origin") {
+		t.Fatalf("expected Vary: Origin on restricted CORS response, got %q", resp.Header.Get("Vary"))
+	}
+
+	// Simple-request CSRF with text/plain Content-Type -> 415
+	plainReq, _ := http.NewRequest(http.MethodPost, info.RestBaseURL+"/users", strings.NewReader(`{"name":"Eve","email":"eve@example.com","age":25}`))
+	plainReq.Header.Set("Content-Type", "text/plain;charset=UTF-8")
+	plainResp, err := http.DefaultClient.Do(plainReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainResp.Body.Close()
+	if plainResp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain POST, got %d", plainResp.StatusCode)
+	}
+
+	// Non-loopback Host header (DNS rebinding) -> 403
+	rebindReq, _ := http.NewRequest(http.MethodGet, info.RestBaseURL+"/users", nil)
+	rebindReq.Host = "evil.example:4000"
+	rebindResp, err := http.DefaultClient.Do(rebindReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebindResp.Body.Close()
+	if rebindResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS rebinding Host, got %d", rebindResp.StatusCode)
+	}
+
+	// PATCH missing row with another row's PK in body MUST return 404, not row 1!
+	resp, raw := doReq(t, http.MethodPatch, info.RestBaseURL+"/users/999", map[string]any{"id": 1}, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("PATCH /users/999 with {id:1} = %d (%s), want 404", resp.StatusCode, raw)
+	}
+
+	// Unique constraint violation -> 409 Conflict
+	resp, _ = doReq(t, http.MethodPost, info.RestBaseURL+"/users", map[string]any{
+		"name": "Dup", "email": "alice@example.com", "age": 30,
+	}, nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate email, got %d", resp.StatusCode)
+	}
+
+	// Huge page number -> 400 (prevents integer overflow)
+	resp, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/users?page=999999999999", nil, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for huge page number, got %d", resp.StatusCode)
+	}
+
+	// Discovery links use full BaseURL
+	resp, raw = doReq(t, http.MethodGet, info.BaseURL+"/", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), info.RestBaseURL) {
+		t.Fatalf("expected discovery links to include %q, got %s", info.RestBaseURL, raw)
+	}
+
+	// OpenAPI includes separate patch schema without required & escapes JSON pointer
+	spec := BuildOpenAPISpec(*info, &SchemaSnapshot{
+		Database: "main",
+		Engine:   "sqlite",
+		Tables: []*TableResource{
+			{
+				TableSchema: &db.TableSchema{
+					Name: "items",
+					Columns: []db.ColumnInfo{
+						{Name: "id", Type: "integer", AutoIncrement: true},
+						{Name: "name", Type: "text", Nullable: false},
+						{Name: "tags", Type: "integer[]", Nullable: true},
+					},
+				},
+				Type:       "table",
+				PrimaryKey: []string{"id"},
+				Writable:   true,
+			},
+			{
+				TableSchema: &db.TableSchema{Name: "items_input", Columns: []db.ColumnInfo{{Name: "id", Type: "integer"}}},
+				Type:        "table",
+				PrimaryKey:  []string{"id"},
+				Writable:    true,
+			},
+		},
+	})
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+	if _, ok := schemas["items_input_2"]; !ok {
+		t.Fatalf("expected collision-free schema name items_input_2, got keys: %v", schemas)
+	}
+	if _, hasReq := schemas["items_patch"].(map[string]any)["required"]; hasReq {
+		t.Fatal("items_patch schema must not mark fields required")
+	}
+	tagsProp := schemas["items"].(map[string]any)["properties"].(map[string]any)["tags"].(map[string]any)
+	tagsTypes := tagsProp["type"].([]string)
+	if tagsTypes[0] != "array" {
+		t.Fatalf("expected integer[] to map to array, got %v", tagsTypes)
+	}
+}

@@ -58,6 +58,23 @@ func TestParseDatabaseDSN(t *testing.T) {
 		}
 	})
 
+	t.Run("sqlite relative path", func(t *testing.T) {
+		cfg, err := parseDatabaseDSN("sqlite://./dev.sqlite")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Engine != db.EngineSQLite || cfg.Database != "./dev.sqlite" {
+			t.Fatalf("unexpected relative sqlite cfg: %+v", cfg)
+		}
+		cfg2, err := parseDatabaseDSN("sqlite://data/dev.sqlite")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg2.Database != "data/dev.sqlite" {
+			t.Fatalf("unexpected subdir sqlite cfg: %+v", cfg2)
+		}
+	})
+
 	t.Run("unsupported", func(t *testing.T) {
 		if _, err := parseDatabaseDSN("oracle://host/db"); err == nil {
 			t.Fatal("expected error for unsupported DSN scheme")
@@ -131,5 +148,17 @@ func TestCLIResolveSavedConnectionAndStart(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"cli-item"`) {
 		t.Fatalf("unexpected CLI REST response: %d %s", resp.StatusCode, raw)
+	}
+
+	// Conflicting --read-only=true and --writable must return an error.
+	if _, _, err := startDevAPIFromArgs(
+		ctx,
+		"api",
+		[]string{"--engine", "sqlite", "--database", dbPath, "--read-only=true", "--writable"},
+		&buf,
+		nil,
+		secrets.DisabledStore{},
+	); err == nil {
+		t.Fatal("expected error for conflicting --read-only=true and --writable")
 	}
 }

@@ -3,6 +3,7 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -171,10 +172,15 @@ interface WailsWindow {
             <!-- Access Mode -->
             <div class="space-y-1.5">
               <span class="font-medium text-[var(--text-muted)]">Access Mode</span>
-              <div class="grid grid-cols-2 gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-1">
+              <div
+                role="group"
+                aria-label="API access mode"
+                class="grid grid-cols-2 gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-1"
+              >
                 <button
                   type="button"
                   data-testid="dev-api-mode-ro"
+                  [attr.aria-pressed]="readOnly()"
                   (click)="readOnly.set(true)"
                   [class.bg-[var(--bg-panel)]]="readOnly()"
                   [class.shadow-xs]="readOnly()"
@@ -187,6 +193,7 @@ interface WailsWindow {
                 <button
                   type="button"
                   data-testid="dev-api-mode-rw"
+                  [attr.aria-pressed]="!readOnly()"
                   [disabled]="sessionReadOnly()"
                   (click)="readOnly.set(false)"
                   [class.bg-[var(--bg-panel)]]="!readOnly()"
@@ -285,6 +292,7 @@ interface WailsWindow {
                   @for (obj of availableObjects(); track (obj.schema || '') + '.' + obj.name) {
                     <button
                       type="button"
+                      [attr.aria-pressed]="isTableSelected(obj.name)"
                       (click)="toggleTable(obj.name)"
                       [class.bg-teal-500/20]="isTableSelected(obj.name)"
                       [class.border-teal-500/40]="isTableSelected(obj.name)"
@@ -415,17 +423,17 @@ interface WailsWindow {
                       <button
                         type="button"
                         [attr.data-testid]="'dev-api-refresh-' + ep.id"
-                        [disabled]="busyId() === ep.id"
+                        [disabled]="isBusy(ep.id)"
                         (click)="refreshEndpoint(ep.id)"
                         class="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium hover:opacity-85 disabled:opacity-50"
                       >
-                        <svg lucideRefreshCw [size]="12" [class.animate-spin]="busyId() === ep.id"></svg>
+                        <svg lucideRefreshCw [size]="12" [class.animate-spin]="isBusy(ep.id)"></svg>
                         <span>Refresh Schema</span>
                       </button>
                       <button
                         type="button"
                         [attr.data-testid]="'dev-api-stop-' + ep.id"
-                        [disabled]="busyId() === ep.id"
+                        [disabled]="isBusy(ep.id)"
                         (click)="stopEndpoint(ep.id)"
                         class="inline-flex h-7 items-center gap-1 rounded-md border border-red-500/35 bg-red-500/10 px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-500/20 disabled:opacity-50 dark:text-red-300"
                       >
@@ -445,6 +453,7 @@ interface WailsWindow {
                         <code class="min-w-0 flex-1 truncate font-mono text-[11px]">{{ link.url }}</code>
                         <button
                           type="button"
+                          [attr.aria-label]="'Copy ' + link.label + ' URL'"
                           (click)="copyText(link.url, ep.id + ':' + link.key)"
                           class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium hover:bg-[var(--bg-elevated)]"
                         >
@@ -521,6 +530,7 @@ interface WailsWindow {
                               <td class="px-3 py-1.5 text-right">
                                 <button
                                   type="button"
+                                  [attr.aria-label]="'Copy curl command for ' + tbl.name"
                                   (click)="copyText(curlForTable(ep, tbl), ep.id + ':curl:' + tbl.name)"
                                   class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[10px] hover:bg-[var(--bg-elevated)]"
                                 >
@@ -555,6 +565,7 @@ export class DevApiTabComponent {
   private readonly dbApi = inject(DbApiService);
   private readonly schemaStore = inject(SchemaStoreService);
   private readonly clipboard = inject(Clipboard);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly initialDatabase = input<string | undefined>(undefined);
   readonly initialSchema = input<string | undefined>(undefined);
@@ -569,12 +580,13 @@ export class DevApiTabComponent {
   readonly selectedTables = signal<string[]>([]);
   readonly starting = signal(false);
   readonly startError = signal<string | null>(null);
-  readonly busyId = signal<string | null>(null);
+  readonly busyIds = signal<ReadonlySet<string>>(new Set());
   readonly copiedKey = signal<string | null>(null);
 
   private readonly loadedSchemas = signal<SchemaInfo[]>([]);
   private readonly loadedObjects = signal<ObjectSummary[]>([]);
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
+  private objectsReqSeq = 0;
 
   readonly sessionReadOnly = computed(() => this.authService.session()?.readOnly ?? false);
   readonly isServerMode = computed(() => this.configService?.config()?.mode === 'server');
@@ -628,7 +640,8 @@ export class DevApiTabComponent {
     if (sess?.connectionId) {
       parts.push(`--connection ${quoteShell(sess.label || sess.connectionId)}`);
     } else if (sess?.engine === 'sqlite') {
-      parts.push(`--engine sqlite --database ${quoteShell(db)}`);
+      const sqlitePath = sess.database && sess.database !== 'main' ? sess.database : './dev.sqlite';
+      parts.push(`--engine sqlite --database ${quoteShell(sqlitePath)}`);
     } else {
       parts.push(`--engine ${sess?.engine || 'postgres'}`);
       if (sess?.host) {
@@ -664,16 +677,25 @@ export class DevApiTabComponent {
   });
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.copyTimer) {
+        clearTimeout(this.copyTimer);
+        this.copyTimer = null;
+      }
+    });
+
     effect(() => {
       const initDb = this.initialDatabase();
       const initSch = this.initialSchema();
+      const fallbackDb = this.schemaStore.activeDatabase() || this.schemaStore.databases()[0]?.name || '';
       untracked(() => {
-        const targetDb = initDb || this.schemaStore.activeDatabase() || this.schemaStore.databases()[0]?.name || '';
+        const targetDb = initDb || this.selectedDatabase() || fallbackDb;
         if (targetDb && targetDb !== this.selectedDatabase()) {
           this.selectedDatabase.set(targetDb);
+          this.selectedTables.set([]);
+          this.selectedSchema.set(initSch ?? '');
           void this.loadObjectsFor(targetDb);
-        }
-        if (initSch !== undefined) {
+        } else if (initSch !== undefined) {
           this.selectedSchema.set(initSch);
         }
       });
@@ -758,25 +780,41 @@ export class DevApiTabComponent {
     await this.devApi.loadEndpoints();
   }
 
+  isBusy(id: string): boolean {
+    return this.busyIds().has(id);
+  }
+
+  private setBusy(id: string, busy: boolean): void {
+    this.busyIds.update((prev) => {
+      const next = new Set(prev);
+      if (busy) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
+  }
+
   async refreshEndpoint(id: string): Promise<void> {
-    this.busyId.set(id);
+    this.setBusy(id, true);
     try {
       await this.devApi.refreshEndpoint(id);
     } catch (err) {
       this.devApi.error.set(extractApiError(err, 'Failed to refresh endpoint schema'));
     } finally {
-      this.busyId.set(null);
+      this.setBusy(id, false);
     }
   }
 
   async stopEndpoint(id: string): Promise<void> {
-    this.busyId.set(id);
+    this.setBusy(id, true);
     try {
       await this.devApi.stopEndpoint(id);
     } catch (err) {
       this.devApi.error.set(extractApiError(err, 'Failed to stop REST API endpoint'));
     } finally {
-      this.busyId.set(null);
+      this.setBusy(id, false);
     }
   }
 
@@ -810,8 +848,8 @@ export class DevApiTabComponent {
   }
 
   curlForTable(ep: DevApiEndpoint, tbl: DevApiTableSummary): string {
-    const auth = ep.hasApiKey ? ' -H "Authorization: Bearer <your-key>"' : '';
-    return `curl${auth} "${ep.baseUrl}${tbl.rowPath}?limit=10"`;
+    const auth = ep.hasApiKey ? " -H 'Authorization: Bearer <your-key>'" : '';
+    return `curl${auth} ${quoteShell(`${ep.baseUrl}${tbl.rowPath}?limit=10`)}`;
   }
 
   copyText(text: string, key: string): void {
@@ -842,6 +880,7 @@ export class DevApiTabComponent {
   }
 
   private async loadObjectsFor(database: string): Promise<void> {
+    const seq = ++this.objectsReqSeq;
     if (!database) {
       this.loadedObjects.set([]);
       this.loadedSchemas.set([]);
@@ -849,18 +888,24 @@ export class DevApiTabComponent {
     }
     try {
       const res = await this.dbApi.listObjects(database);
+      if (seq !== this.objectsReqSeq) {
+        return;
+      }
       this.loadedObjects.set(res.objects ?? []);
       this.loadedSchemas.set(res.schemas ?? []);
     } catch {
+      if (seq !== this.objectsReqSeq) {
+        return;
+      }
       this.loadedObjects.set([]);
       this.loadedSchemas.set([]);
     }
   }
 }
 
-function quoteShell(value: string): string {
+export function quoteShell(value: string): string {
   if (/^[a-zA-Z0-9._:/@-]+$/.test(value)) {
     return value;
   }
-  return `"${value.replace(/"/g, '\\"')}"`;
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }

@@ -167,6 +167,10 @@ func handleMountedDevAPI(cfg *config.Config, mgr *devapi.Manager) http.Handler {
 			return
 		}
 		if !hasSlash && r.Method == http.MethodGet {
+			if !mgr.Has(id) {
+				writeJSONError(w, http.StatusNotFound, "not_found", "dev API endpoint not found")
+				return
+			}
 			http.Redirect(w, r, "/dev-api/"+id+"/", http.StatusTemporaryRedirect)
 			return
 		}
@@ -189,20 +193,12 @@ func handleMountedDevAPI(cfg *config.Config, mgr *devapi.Manager) http.Handler {
 
 func requestBaseURL(r *http.Request) string {
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(firstCommaToken(r.Header.Get("X-Forwarded-Proto")), "https") {
+	if r.TLS != nil {
 		scheme = "https"
 	}
-	host := firstCommaToken(r.Header.Get("X-Forwarded-Host"))
-	if host == "" {
-		host = r.Host
-	}
-	return scheme + "://" + host
-}
-
-func firstCommaToken(raw string) string {
-	if raw == "" {
+	host := strings.TrimSpace(r.Host)
+	if host == "" || strings.ContainsAny(host, " \t\r\n/@?#\\") {
 		return ""
 	}
-	first, _, _ := strings.Cut(raw, ",")
-	return strings.TrimSpace(first)
+	return scheme + "://" + host
 }

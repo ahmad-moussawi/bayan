@@ -198,15 +198,22 @@ func Introspect(ctx context.Context, conn db.Conn, database, schema string, allo
 	// Populate reverse foreign keys for GraphQL relationship discovery and metadata.
 	for _, src := range tables {
 		for _, fk := range src.ForeignKeys {
-			_, refTable := db.SplitQualifiedTable(fk.ReferencedTable, dbName)
-			if target, ok := byName[refTable]; ok {
-				target.ReverseForeignKeys = append(target.ReverseForeignKeys, ReverseForeignKey{
-					FromTable:        src.Name,
-					FromColumn:       fk.Column,
-					ReferencedColumn: fk.ReferencedColumn,
-					ConstraintName:   fk.Name,
-				})
+			refQualifier, refTable := db.SplitQualifiedTable(fk.ReferencedTable, dbName)
+			target, ok := byName[refTable]
+			if !ok {
+				continue
 			}
+			// Guard against attributing a cross-schema FK to a same-named table in another schema.
+			if caps.SupportsSchemas && target.Schema != "" && refQualifier != "" &&
+				!strings.EqualFold(refQualifier, dbName) && !strings.EqualFold(refQualifier, target.Schema) {
+				continue
+			}
+			target.ReverseForeignKeys = append(target.ReverseForeignKeys, ReverseForeignKey{
+				FromTable:        src.Name,
+				FromColumn:       fk.Column,
+				ReferencedColumn: fk.ReferencedColumn,
+				ConstraintName:   fk.Name,
+			})
 		}
 	}
 

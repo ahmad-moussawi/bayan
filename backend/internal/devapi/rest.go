@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -23,6 +25,7 @@ import (
 const (
 	defaultListLimit = 50
 	maxListLimit     = 500
+	maxPageNumber    = 1_000_000
 	maxBodyBytes     = 4 << 20 // 4 MiB
 )
 
@@ -34,7 +37,6 @@ var reservedQueryParams = map[string]bool{
 	"dir":      true,
 	"order":    true,
 	"fields":   true,
-	"schema":   true,
 }
 
 var queryOperatorMap = map[string]string{
@@ -53,14 +55,16 @@ var queryOperatorMap = map[string]string{
 }
 
 type restServer struct {
-	conn         db.Conn
-	readOnly     bool
-	apiKey       string
-	corsOrigins  []string
-	logger       *slog.Logger
-	getSnapshot  func() *SchemaSnapshot
-	getInfo      func() EndpointInfo
-	requestCount *atomic.Int64
+	conn             db.Conn
+	readOnly         bool
+	apiKey           string
+	corsOrigins      []string
+	allowNonLoopback bool
+	mountedOnly      bool
+	logger           *slog.Logger
+	getSnapshot      func() *SchemaSnapshot
+	getInfo          func() EndpointInfo
+	requestCount     *atomic.Int64
 }
 
 func (s *restServer) handler() http.Handler {
@@ -83,9 +87,33 @@ func (s *restServer) handler() http.Handler {
 	var h http.Handler = mux
 	h = s.authMiddleware(h)
 	h = s.corsMiddleware(h)
+	h = s.hostGuardMiddleware(h)
 	h = s.metricsAndLogMiddleware(h)
 	h = s.recoverMiddleware(h)
 	return h
+}
+
+func (s *restServer) hostGuardMiddleware(next http.Handler) http.Handler {
+	if s.mountedOnly || s.allowNonLoopback {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if host == "" {
+			writeJSONError(w, http.StatusForbidden, "forbidden_host", "host header is not permitted")
+			return
+		}
+		if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+			host = parsedHost
+		} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+		}
+		if !isLoopbackBindHost(host) {
+			writeJSONError(w, http.StatusForbidden, "forbidden_host", "host header is not permitted")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *restServer) recoverMiddleware(next http.Handler) http.Handler {
@@ -122,13 +150,19 @@ func (s *restServer) metricsAndLogMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *restServer) corsMiddleware(next http.Handler) http.Handler {
+	allowsWildcard := slices.Contains(s.corsOrigins, "*") || len(s.corsOrigins) == 0
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		allowOrigin := s.matchCORSOrigin(r.Header.Get("Origin"))
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if !allowsWildcard {
+			w.Header().Add("Vary", "Origin")
+		}
+		allowOrigin := s.matchCORSOrigin(origin)
+		if origin != "" && allowOrigin == "" && (r.Method == http.MethodOptions || isMutatingMethod(r.Method)) {
+			writeJSONError(w, http.StatusForbidden, "forbidden_origin", "origin is not permitted by CORS policy")
+			return
+		}
 		if allowOrigin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
-			if allowOrigin != "*" {
-				w.Header().Add("Vary", "Origin")
-			}
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
 			w.Header().Set("Access-Control-Max-Age", "600")
@@ -139,6 +173,15 @@ func (s *restServer) corsMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *restServer) matchCORSOrigin(origin string) string {
@@ -190,7 +233,9 @@ func (s *restServer) authMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *restServer) handleDiscovery(w http.ResponseWriter, _ *http.Request) {
+	info := s.getInfo()
 	snap := s.getSnapshot()
+	base := strings.TrimRight(info.BaseURL, "/")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":     "Bayan Dev REST API",
 		"database": snap.Database,
@@ -198,10 +243,10 @@ func (s *restServer) handleDiscovery(w http.ResponseWriter, _ *http.Request) {
 		"engine":   snap.Engine,
 		"readOnly": s.readOnly,
 		"links": map[string]string{
-			"health":  "/health",
-			"rest":    "/rest",
-			"openapi": "/openapi.json",
-			"docs":    "/docs",
+			"health":  base + "/health",
+			"rest":    base + "/rest",
+			"openapi": base + "/openapi.json",
+			"docs":    base + "/docs",
 		},
 		"tables": snap.Summaries(),
 	})
@@ -262,8 +307,8 @@ func (s *restServer) handleListRows(w http.ResponseWriter, r *http.Request) {
 	page := 1
 	if raw := strings.TrimSpace(q.Get("page")); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			writeJSONError(w, http.StatusBadRequest, "invalid_page", "page must be a positive integer")
+		if err != nil || n < 1 || n > maxPageNumber {
+			writeJSONError(w, http.StatusBadRequest, "invalid_page", fmt.Sprintf("page must be an integer between 1 and %d", maxPageNumber))
 			return
 		}
 		page = n
@@ -322,7 +367,7 @@ func (s *restServer) handleListRows(w http.ResponseWriter, r *http.Request) {
 	if limit > 0 && rowPage.TotalRows > 0 {
 		totalPages = int((rowPage.TotalRows + int64(limit) - 1) / int64(limit))
 	}
-	hasMore := int64(page*limit) < rowPage.TotalRows
+	hasMore := int64(page)*int64(limit) < rowPage.TotalRows
 	pk := res.PrimaryKey
 	if pk == nil {
 		pk = []string{}
@@ -394,7 +439,7 @@ func (s *restServer) handleCreateRow(w http.ResponseWriter, r *http.Request) {
 
 	values, err := decodeRowObject(w, r, res, true)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_body", err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -432,7 +477,7 @@ func (s *restServer) handleUpdateRow(w http.ResponseWriter, r *http.Request) {
 	}
 	changes, err := decodeRowObject(w, r, res, false)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_body", err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -440,6 +485,25 @@ func (s *restServer) handleUpdateRow(w http.ResponseWriter, r *http.Request) {
 	affected, err := s.conn.UpdateRow(ctx, snap.Database, res.Name, pkMap, changes)
 	if err != nil {
 		writeDBError(w, err)
+		return
+	}
+
+	if affected == 0 {
+		// Distinguish a missing row from an engine (e.g. MySQL) reporting 0 changed rows on a no-op update.
+		// Always check existence strictly against the ORIGINAL pkMap, never a modified PK from changes.
+		existing, fetchErr := s.fetchRowByKey(r.Context(), snap.Database, res, pkMap, nil, "")
+		if fetchErr != nil {
+			writeDBError(w, fetchErr)
+			return
+		}
+		if existing == nil {
+			writeJSONError(w, http.StatusNotFound, "row_not_found", "record not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"data":         existing,
+			"rowsAffected": affected,
+		})
 		return
 	}
 
@@ -706,6 +770,16 @@ func parsePrimaryKeyPath(res *TableResource, rawID string) (map[string]any, erro
 	return out, nil
 }
 
+var errUnsupportedMediaType = errors.New("Content-Type must be application/json")
+
+func writeDecodeError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errUnsupportedMediaType) {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", err.Error())
+		return
+	}
+	writeJSONError(w, http.StatusBadRequest, "invalid_body", err.Error())
+}
+
 func decodeRowObject(w http.ResponseWriter, r *http.Request, res *TableResource, allowEmpty bool) (map[string]any, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	body, err := io.ReadAll(r.Body)
@@ -717,6 +791,15 @@ func decodeRowObject(w http.ResponseWriter, r *http.Request, res *TableResource,
 			return map[string]any{}, nil
 		}
 		return nil, errors.New("request body must be a non-empty JSON object")
+	}
+
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		return nil, errUnsupportedMediaType
+	}
+	mediaType, _, parseErr := mime.ParseMediaType(ct)
+	if parseErr != nil || !strings.EqualFold(mediaType, "application/json") {
+		return nil, errUnsupportedMediaType
 	}
 
 	var obj map[string]any
@@ -798,13 +881,34 @@ func writeJSONError(w http.ResponseWriter, status int, code, message string) {
 }
 
 func writeDBError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, db.ErrReadOnly):
+	if errors.Is(err, db.ErrReadOnly) {
 		writeJSONError(w, http.StatusForbidden, "read_only", err.Error())
-	case errors.Is(err, db.ErrInvalidInput):
+		return
+	}
+	if errors.Is(err, db.ErrInvalidInput) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "unique constraint"),
+		strings.Contains(msg, "duplicate entry"),
+		strings.Contains(msg, "duplicate key"),
+		strings.Contains(msg, "23505"):
+		writeJSONError(w, http.StatusConflict, "conflict", "record conflicts with an existing unique constraint")
+	case strings.Contains(msg, "foreign key constraint"),
+		strings.Contains(msg, "not null constraint"),
+		strings.Contains(msg, "cannot be null"),
+		strings.Contains(msg, "check constraint"),
+		strings.Contains(msg, "invalid input syntax"),
+		strings.Contains(msg, "datatype mismatch"),
+		strings.Contains(msg, "23503"),
+		strings.Contains(msg, "23502"),
+		strings.Contains(msg, "23514"),
+		strings.Contains(msg, "22p02"):
+		writeJSONError(w, http.StatusBadRequest, "constraint_violation", err.Error())
 	default:
-		writeJSONError(w, http.StatusInternalServerError, "db_error", err.Error())
+		writeJSONError(w, http.StatusInternalServerError, "db_error", "database operation failed")
 	}
 }
 

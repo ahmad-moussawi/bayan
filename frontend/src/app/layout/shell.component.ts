@@ -834,6 +834,7 @@ export class ShellComponent {
             // Same connection reconnected with a new session ID: preserve open workspace tabs.
             this.syncedSessionId.set(sess.id);
             this.connectionStore.setActiveConnectionId(sess.connectionId ?? null);
+            this.devApiService?.reset();
             if (this.schemaStore.databases().length === 0) {
               void this.schemaStore.loadDatabases(sess.database || undefined);
             }

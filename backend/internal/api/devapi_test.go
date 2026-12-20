@@ -345,4 +345,44 @@ func TestDevAPIServerModeMountedEndpoints(t *testing.T) {
 	if afterRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after logout, got %d", afterRec.Code)
 	}
+
+	// Non-existent mounted ID without trailing slash returns 404 (not 307 redirect)
+	missRec := httptest.NewRecorder()
+	h.ServeHTTP(missRec, httptest.NewRequest(http.MethodGet, "/dev-api/does-not-exist", nil))
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for nonexistent bare /dev-api/id, got %d", missRec.Code)
+	}
+
+	// Spoofed X-Forwarded-Host must NOT poison BaseURL
+	conn2, err := drv.Open(context.Background(), db.ConnectionConfig{
+		Engine:   db.EngineSQLite,
+		Database: dbPath,
+		ReadOnly: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess2, err := sessions.Create(session.Meta{Engine: "sqlite", Database: "main", ReadOnly: true}, conn2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoofReq := httptest.NewRequest(http.MethodPost, "/api/v1/dev-api/endpoints", strings.NewReader(`{"database":"main"}`))
+	spoofReq.Host = "real.example.com"
+	spoofReq.Header.Set("X-Forwarded-Host", "evil.example.com")
+	spoofReq.Header.Set("X-Forwarded-Proto", "https")
+	spoofReq.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sess2.ID})
+	spoofReq.Header.Set(csrfHeaderName, sess2.CSRFToken)
+	spoofReq.Header.Set("Content-Type", "application/json")
+	spoofRec := httptest.NewRecorder()
+	h.ServeHTTP(spoofRec, spoofReq)
+	if spoofRec.Code != http.StatusCreated {
+		t.Fatalf("POST spoof start failed: %d %s", spoofRec.Code, spoofRec.Body.String())
+	}
+	var ep2 devapi.EndpointInfo
+	if err := json.Unmarshal(spoofRec.Body.Bytes(), &ep2); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(ep2.BaseURL, "http://real.example.com/dev-api/") {
+		t.Fatalf("expected BaseURL to ignore untrusted X-Forwarded-*, got %q", ep2.BaseURL)
+	}
 }

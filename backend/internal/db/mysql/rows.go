@@ -937,9 +937,17 @@ func (c *Conn) InsertRowReturning(ctx context.Context, database, table string, v
 	if err != nil {
 		return nil, err
 	}
-	sqlStr, args, err := buildInsertSQL(schema, values)
-	if err != nil {
-		return nil, err
+	var (
+		sqlStr string
+		args   []any
+	)
+	if len(values) == 0 {
+		sqlStr = fmt.Sprintf("INSERT INTO %s () VALUES ()", qualifiedTable(schema.Database, schema.Name))
+	} else {
+		sqlStr, args, err = buildInsertSQL(schema, values)
+		if err != nil {
+			return nil, err
+		}
 	}
 	res, err := c.db.ExecContext(ctx, sqlStr, args...)
 	if err != nil {
@@ -959,10 +967,17 @@ func (c *Conn) InsertRowReturning(ctx context.Context, database, table string, v
 		return copyValues(), nil
 	}
 
+	colMeta := make(map[string]db.ColumnInfo, len(schema.Columns))
+	for _, col := range schema.Columns {
+		colMeta[col.Name] = col
+	}
+
 	lookupKey := make(map[string]any, len(pkCols))
 	if len(pkCols) == 1 {
 		pkCol := pkCols[0]
-		if v, ok := values[pkCol]; ok && v != nil {
+		v, ok := values[pkCol]
+		isZeroAutoInc := colMeta[pkCol].AutoIncrement && isZeroNumber(v)
+		if ok && v != nil && !isZeroAutoInc {
 			lookupKey[pkCol] = v
 		} else if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
 			lookupKey[pkCol] = id
@@ -981,7 +996,7 @@ func (c *Conn) InsertRowReturning(ctx context.Context, database, table string, v
 
 	whereSQL, whereArgs, _, err := buildKeyPredicate(schema, lookupKey)
 	if err != nil {
-		return copyValues(), nil
+		return nil, fmt.Errorf("mysql: build returning row predicate: %w", err)
 	}
 	selectSQL := fmt.Sprintf("SELECT * FROM %s WHERE %s LIMIT 1",
 		qualifiedTable(schema.Database, schema.Name),
@@ -989,27 +1004,58 @@ func (c *Conn) InsertRowReturning(ctx context.Context, database, table string, v
 	)
 	rows, err := c.db.QueryContext(ctx, selectSQL, whereArgs...)
 	if err != nil {
-		return copyValues(), nil
+		return nil, fmt.Errorf("mysql: fetch inserted row: %w", err)
 	}
 	defer rows.Close()
 
 	colTypes, err := rows.ColumnTypes()
 	if err != nil {
-		return copyValues(), nil
+		return nil, fmt.Errorf("mysql: inserted row column types: %w", err)
 	}
 	cols := buildResultColumns(colTypes)
 	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("mysql: iterate inserted row: %w", err)
+		}
 		return copyValues(), nil
 	}
 	rowVals, err := scanRowValues(rows, cols)
 	if err != nil {
-		return copyValues(), nil
+		return nil, fmt.Errorf("mysql: scan inserted row: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("mysql: iterate inserted row: %w", err)
 	}
 	out := make(map[string]any, len(cols))
 	for i, col := range cols {
 		out[col.Name] = rowVals[i]
 	}
 	return out, nil
+}
+
+func isZeroNumber(v any) bool {
+	switch n := v.(type) {
+	case int:
+		return n == 0
+	case int32:
+		return n == 0
+	case int64:
+		return n == 0
+	case uint:
+		return n == 0
+	case uint32:
+		return n == 0
+	case uint64:
+		return n == 0
+	case float32:
+		return n == 0
+	case float64:
+		return n == 0
+	case string:
+		return strings.TrimSpace(n) == "0"
+	default:
+		return false
+	}
 }
 
 func (c *Conn) UpdateRow(ctx context.Context, database, table string, key map[string]any, changes map[string]any) (int64, error) {
