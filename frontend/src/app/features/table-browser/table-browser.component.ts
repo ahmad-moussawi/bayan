@@ -1446,7 +1446,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
           <div class="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
             <button
               type="button"
-              (click)="subView.set('data')"
+              (click)="switchSubView('data')"
               [class.bg-[var(--bg-panel)]]="subView() === 'data'"
               [class.font-semibold]="subView() === 'data'"
               [class.shadow-[var(--shadow-xs)]]="subView() === 'data'"
@@ -1458,7 +1458,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             </button>
             <button
               type="button"
-              (click)="subView.set('structure')"
+              (click)="switchSubView('structure')"
               [class.bg-[var(--bg-panel)]]="subView() === 'structure'"
               [class.font-semibold]="subView() === 'structure'"
               [class.shadow-[var(--shadow-xs)]]="subView() === 'structure'"
@@ -1470,7 +1470,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             </button>
             <button
               type="button"
-              (click)="subView.set('operations')"
+              (click)="switchSubView('operations')"
               [class.bg-[var(--bg-panel)]]="subView() === 'operations'"
               [class.font-semibold]="subView() === 'operations'"
               [class.shadow-[var(--shadow-xs)]]="subView() === 'operations'"
@@ -2429,7 +2429,7 @@ export class TableBrowserComponent {
       }
       this.lastSavePopoverSeq = req.seq;
       untracked(() => {
-        this.subView.set('data');
+        this.switchSubView('data');
         this.openSavedFiltersPopover();
       });
     });
@@ -3228,9 +3228,17 @@ export class TableBrowserComponent {
     this.activeSavedFilterId.set(updated.id);
   }
 
+  switchSubView(view: 'data' | 'structure' | 'operations'): void {
+    this.subView.set(view);
+    const id = this.tabId();
+    if (id) {
+      this.workspace.updateTableSubView(id, view);
+    }
+  }
+
   applySavedFilter(filter: SavedTableFilter): void {
     this.applySavedFilterState(filter);
-    this.subView.set('data');
+    this.switchSubView('data');
     this.savedFiltersOpen.set(false);
     this.page.set(1);
     this.selectedRowIndices.set(new Set());

@@ -745,4 +745,86 @@ describe('DevApiTabComponent', () => {
     await fixture.whenStable();
     expect(fixture.componentInstance.logs().length).toBe(0);
   });
+
+  it('waits for loadEndpoints on reload before closing a deep-linked dashboard and loads logs once ready', async () => {
+    const ep = mockEndpoint({ id: 'ep-reload', database: 'shop' });
+    const endpointsSig = signal<DevApiEndpoint[]>([]);
+    let resolveLoad!: (eps: DevApiEndpoint[]) => void;
+    const loadPromise = new Promise<DevApiEndpoint[]>((res) => {
+      resolveLoad = res;
+    });
+    const getLogsSpy = vi.fn().mockResolvedValue([
+      { id: 1, timestamp: '2026-12-20T19:00:00Z', protocol: 'rest', method: 'GET', path: '/rest/products', status: 200, durationMs: 2, bytes: 42 },
+    ]);
+
+    await TestBed.configureTestingModule({
+      imports: [DevApiTabComponent],
+      providers: [
+        {
+          provide: AuthService,
+          useValue: {
+            session: signal({
+              id: 's1',
+              label: 'Local Shop',
+              engine: 'sqlite',
+              username: '',
+              database: 'shop',
+              readOnly: false,
+              serverVersion: '3.49',
+              capabilities: {
+                engine: 'sqlite',
+                hierarchy: 'db-table',
+                supportsUsers: false,
+                supportsProcessList: false,
+                supportsRoutines: false,
+                supportsExplain: true,
+                supportsSchemas: false,
+                tableOps: {},
+                exportOptions: {},
+              },
+            }),
+          },
+        },
+        {
+          provide: DevApiService,
+          useValue: {
+            endpoints: endpointsSig,
+            loading: signal(true),
+            error: signal(null),
+            activeCount: signal(0),
+            loadEndpoints: vi.fn().mockReturnValue(loadPromise),
+            startEndpoint: vi.fn(),
+            updateEndpoint: vi.fn(),
+            getLogs: getLogsSpy,
+            clearLogs: vi.fn(),
+            refreshEndpoint: vi.fn(),
+            stopEndpoint: vi.fn(),
+          },
+        },
+        {
+          provide: DbApiService,
+          useValue: { listObjects: vi.fn().mockResolvedValue({ database: 'shop', objects: [], columns: {} }) },
+        },
+      ],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(DevApiTabComponent);
+    fixture.componentRef.setInput('initialEndpointId', 'ep-reload');
+    fixture.componentRef.setInput('initialDashboardTab', 'logs');
+    fixture.detectChanges();
+    await Promise.resolve();
+
+    // Still loading: must keep deep-linked endpoint selected instead of closing it.
+    expect(fixture.componentInstance.selectedEndpointId()).toBe('ep-reload');
+    expect(fixture.componentInstance.dashboardTab()).toBe('logs');
+
+    // Finish loading with the endpoint present.
+    endpointsSig.set([ep]);
+    resolveLoad([ep]);
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.selectedEndpointId()).toBe('ep-reload');
+    expect(getLogsSpy).toHaveBeenCalledWith('ep-reload', 100);
+  });
 });

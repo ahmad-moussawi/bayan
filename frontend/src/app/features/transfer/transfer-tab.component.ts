@@ -16,6 +16,7 @@ import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { ConfigService } from '../../core/services/config.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
+import { WorkspaceService } from '../../core/services/workspace.service';
 import { formatBytes, formatDuration } from '../../shared/format.utils';
 
 @Component({
@@ -31,7 +32,7 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
           <div class="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
             <button
               type="button"
-              (click)="mode.set('export')"
+              (click)="setMode('export')"
               [class.bg-[var(--bg-panel)]]="mode() === 'export'"
               [class.font-semibold]="mode() === 'export'"
               [class.shadow-[var(--shadow-xs)]]="mode() === 'export'"
@@ -41,7 +42,7 @@ import { formatBytes, formatDuration } from '../../shared/format.utils';
             </button>
             <button
               type="button"
-              (click)="mode.set('import')"
+              (click)="setMode('import')"
               [class.bg-[var(--bg-panel)]]="mode() === 'import'"
               [class.font-semibold]="mode() === 'import'"
               [class.shadow-[var(--shadow-xs)]]="mode() === 'import'"
@@ -595,12 +596,14 @@ export class TransferTabComponent {
   private readonly configService = inject(ConfigService);
   private readonly destroyRef = inject(DestroyRef);
   readonly schemaStore = inject(SchemaStoreService);
+  private readonly workspace = inject(WorkspaceService, { optional: true });
   private destroyed = false;
 
   readonly initialDatabase = input<string | undefined>(undefined);
   readonly initialSchema = input<string | undefined>(undefined);
   readonly initialTable = input<string | undefined>(undefined);
   readonly initialTables = input<string[] | undefined>(undefined);
+  readonly initialMode = input<'export' | 'import' | undefined>(undefined);
 
   readonly mode = signal<'export' | 'import'>('export');
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
@@ -708,6 +711,14 @@ export class TransferTabComponent {
       this.stopExportTimer();
     });
     effect(() => {
+      const target = this.initialMode();
+      untracked(() => {
+        if (target && target !== this.mode()) {
+          this.mode.set(target);
+        }
+      });
+    });
+    effect(() => {
       const eng = this.auth.session()?.engine;
       if (eng && this.engineDefaulted !== eng) {
         this.engineDefaulted = eng;
@@ -740,12 +751,17 @@ export class TransferTabComponent {
           this.importTable = normalized;
         }
         if (tbls && tbls.length > 0) {
-          this.mode.set('export');
+          this.setMode('export');
           this.exportFormat.set('sql');
           this.selectedSqlTables.set(new Set(tbls.map(stripSchema)));
         }
       });
     });
+  }
+
+  setMode(next: 'export' | 'import'): void {
+    this.mode.set(next);
+    this.workspace?.updateTransferMode(next);
   }
 
   schemasFor(db: string) {

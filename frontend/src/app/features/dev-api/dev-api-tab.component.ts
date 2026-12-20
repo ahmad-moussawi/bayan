@@ -39,6 +39,7 @@ import { ConfigService } from '../../core/services/config.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { DevApiService } from '../../core/services/dev-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
+import { WorkspaceService } from '../../core/services/workspace.service';
 
 interface WailsWindow {
   runtime?: {
@@ -1346,11 +1347,14 @@ export class DevApiTabComponent {
   private readonly configService = inject(ConfigService, { optional: true });
   private readonly dbApi = inject(DbApiService);
   private readonly schemaStore = inject(SchemaStoreService);
+  private readonly workspace = inject(WorkspaceService, { optional: true });
   private readonly clipboard = inject(Clipboard);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly initialDatabase = input<string | undefined>(undefined);
   readonly initialSchema = input<string | undefined>(undefined);
+  readonly initialEndpointId = input<string | undefined>(undefined);
+  readonly initialDashboardTab = input<'overview' | 'tables' | 'logs' | undefined>(undefined);
 
   readonly selectedDatabase = signal('');
   readonly selectedSchema = signal('');
@@ -1375,6 +1379,8 @@ export class DevApiTabComponent {
   readonly logFilter = signal<'all' | 'rest' | 'graphql' | 'errors'>('all');
   readonly logsAutoRefresh = signal(true);
   readonly expandedLogId = signal<number | null>(null);
+  private readonly endpointsLoaded = signal(false);
+  private lastLogsEndpointId: string | null = null;
 
   readonly logFilterOptions: { id: 'all' | 'rest' | 'graphql' | 'errors'; label: string }[] = [
     { id: 'all', label: 'All' },
@@ -1549,8 +1555,62 @@ export class DevApiTabComponent {
     });
 
     effect(() => {
+      const initEpId = this.initialEndpointId();
+      const initDashTab = this.initialDashboardTab();
+      untracked(() => {
+        if (initEpId) {
+          if (initEpId !== this.selectedEndpointId()) {
+            this.logsReqSeq++;
+            this.stopLogsPolling();
+            this.selectedEndpointId.set(initEpId);
+            this.tableFilter.set('');
+            this.logs.set([]);
+            this.logsLoading.set(false);
+            this.expandedLogId.set(null);
+            this.lastLogsEndpointId = null;
+            this.dashboardTab.set(initDashTab ?? 'overview');
+          } else if (initDashTab && initDashTab !== this.dashboardTab()) {
+            this.dashboardTab.set(initDashTab);
+            if (initDashTab === 'logs') {
+              this.lastLogsEndpointId = initEpId;
+              void this.loadLogs(initEpId);
+              this.syncLogsPolling();
+            } else {
+              this.lastLogsEndpointId = null;
+              this.stopLogsPolling();
+            }
+          }
+        } else if (this.selectedEndpointId() !== null) {
+          this.logsReqSeq++;
+          this.stopLogsPolling();
+          this.selectedEndpointId.set(null);
+          this.logs.set([]);
+          this.logsLoading.set(false);
+          this.expandedLogId.set(null);
+          this.lastLogsEndpointId = null;
+        }
+      });
+    });
+
+    effect(() => {
+      const ep = this.selectedEndpoint();
+      const tab = this.dashboardTab();
+      untracked(() => {
+        if (ep && tab === 'logs' && this.lastLogsEndpointId !== ep.id) {
+          this.lastLogsEndpointId = ep.id;
+          void this.loadLogs(ep.id);
+          this.syncLogsPolling();
+        } else if (!ep || tab !== 'logs') {
+          this.lastLogsEndpointId = null;
+        }
+      });
+    });
+
+    effect(() => {
       const id = this.selectedEndpointId();
-      if (id && !this.devApi.endpoints().some((e) => e.id === id)) {
+      const loaded = this.endpointsLoaded();
+      const loading = this.devApi.loading();
+      if (id && loaded && !loading && !this.devApi.endpoints().some((e) => e.id === id)) {
         untracked(() => this.closeEndpointDashboard());
       }
     });
@@ -1578,7 +1638,7 @@ export class DevApiTabComponent {
       }
     });
 
-    void this.devApi.loadEndpoints();
+    void this.devApi.loadEndpoints().finally(() => this.endpointsLoaded.set(true));
   }
 
   onDatabaseChange(db: string): void {
@@ -1715,7 +1775,9 @@ export class DevApiTabComponent {
     this.logs.set([]);
     this.logsLoading.set(false);
     this.expandedLogId.set(null);
+    this.lastLogsEndpointId = null;
     this.stopLogsPolling();
+    this.workspace?.updateDevApiState(id, 'overview');
   }
 
   closeEndpointDashboard(): void {
@@ -1725,15 +1787,20 @@ export class DevApiTabComponent {
     this.logs.set([]);
     this.logsLoading.set(false);
     this.expandedLogId.set(null);
+    this.lastLogsEndpointId = null;
+    this.workspace?.updateDevApiState(undefined, undefined);
   }
 
   setDashboardTab(tab: 'overview' | 'tables' | 'logs'): void {
     this.dashboardTab.set(tab);
     const id = this.selectedEndpointId();
+    this.workspace?.updateDevApiState(id ?? undefined, id ? tab : undefined);
     if (tab === 'logs' && id) {
+      this.lastLogsEndpointId = id;
       void this.loadLogs(id);
       this.syncLogsPolling();
     } else {
+      this.lastLogsEndpointId = null;
       this.stopLogsPolling();
     }
   }

@@ -7,6 +7,7 @@ import {
   computed,
   effect,
   inject,
+  input,
   signal,
   untracked,
   viewChild,
@@ -21,6 +22,7 @@ import {
 import { AuthService, extractApiError } from '../../core/services/auth.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
+import { WorkspaceService } from '../../core/services/workspace.service';
 
 const PRIVILEGE_LIST = [
   'ALL PRIVILEGES',
@@ -619,6 +621,9 @@ export class AdminTabComponent {
   private readonly auth = inject(AuthService);
   private readonly destroyRef = inject(DestroyRef);
   readonly schemaStore = inject(SchemaStoreService);
+  private readonly workspace = inject(WorkspaceService, { optional: true });
+
+  readonly initialSubView = input<'metrics' | 'processes' | 'users' | 'variables' | undefined>(undefined);
 
   private readonly createUserDialogRef = viewChild<ElementRef<HTMLDialogElement>>('createUserDialog');
   private readonly dropUserDialogRef = viewChild<ElementRef<HTMLDialogElement>>('dropUserDialog');
@@ -682,6 +687,15 @@ export class AdminTabComponent {
   constructor() {
     void this.loadStatus();
     effect(() => {
+      const target = this.initialSubView();
+      untracked(() => {
+        if (target && target !== this.subView()) {
+          this.subView.set(target);
+          void this.refreshActive();
+        }
+      });
+    });
+    effect(() => {
       const pg = this.isPostgres();
       const activeDb = this.schemaStore.activeDatabase();
       const firstDb = this.schemaStore.databases()[0]?.name ?? '';
@@ -699,6 +713,7 @@ export class AdminTabComponent {
 
   switchView(view: 'metrics' | 'processes' | 'users' | 'variables'): void {
     this.subView.set(view);
+    this.workspace?.updateAdminSubView(view);
     void this.refreshActive();
   }
 

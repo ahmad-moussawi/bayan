@@ -84,6 +84,8 @@ describe('ShellComponent (SQLite session display & filtering)', () => {
   const clearLostSpy = vi.fn(() => connectionLostSig.set(null));
 
   beforeEach(async () => {
+    localStorage.clear();
+    sessionStorage.clear();
     connectionLostSig.set(null);
     reconnectingSig.set(false);
     reconnectSpy.mockClear();
@@ -178,6 +180,11 @@ describe('ShellComponent (SQLite session display & filtering)', () => {
         },
       ],
     }).compileComponents();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
   });
 
   it('formats SQLite labels cleanly without @ prefix or fallback host:port and hides ad-hoc SQLite in server mode', () => {

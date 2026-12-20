@@ -1,13 +1,17 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { WorkspaceService } from './workspace.service';
+import { ConfigService } from './config.service';
+import { WorkspaceService, removePersistedWorkspace } from './workspace.service';
 
 describe('WorkspaceService', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   afterEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   it('starts with no fixed overview tab, allows closing all tabs, and resets cleanly on disconnect', () => {
@@ -181,5 +185,88 @@ describe('WorkspaceService', () => {
     tab = workspace.tabs().find((t) => t.id === 'dev-api');
     expect(tab?.database).toBe('analytics');
     expect(tab?.schema).toBeUndefined();
+  });
+
+  it('persists workspace tabs per connection in localStorage and does not clobber on disconnect', () => {
+    TestBed.configureTestingModule({});
+    const workspace = TestBed.inject(WorkspaceService);
+
+    expect(workspace.activateSession('conn:a')).toBe(false);
+    workspace.openTableTab('app', 'orders', 'structure', 'public');
+    workspace.addSqlTab('app', 'SELECT 42;', 'public');
+    workspace.openDevApiTab('app', 'public', 'ep-1', 'logs');
+    workspace.openTransferTab('app', undefined, undefined, undefined, 'import');
+    workspace.openAdminTab('users');
+    workspace.leftPanelOpen.set(false);
+    TestBed.tick();
+
+    // Disconnecting must not wipe persisted state.
+    workspace.resetOnDisconnect();
+    expect(workspace.tabs()).toEqual([]);
+
+    // Re-activating restores tabs, sub-views, counters, and panel state.
+    expect(workspace.activateSession('conn:a')).toBe(true);
+    expect(workspace.leftPanelOpen()).toBe(false);
+    expect(workspace.activeTab()?.kind).toBe('admin');
+    expect(workspace.activeTab()?.adminSubView).toBe('users');
+    expect(workspace.tabs().find((t) => t.kind === 'table')?.initialSubView).toBe('structure');
+    expect(workspace.tabs().find((t) => t.kind === 'sql')?.sql).toBe('SELECT 42;');
+    expect(workspace.tabs().find((t) => t.kind === 'dev-api')?.devApiEndpointId).toBe('ep-1');
+    expect(workspace.tabs().find((t) => t.kind === 'dev-api')?.devApiDashboardTab).toBe('logs');
+    expect(workspace.tabs().find((t) => t.kind === 'transfer')?.transferMode).toBe('import');
+
+    // New SQL tab increments past restored sql-1.
+    workspace.addSqlTab('app', 'SELECT 2;');
+    expect(workspace.activeTabId()).toBe('sql-2');
+
+    // Reopening dev-api without endpoint args preserves existing dashboard state.
+    workspace.openDevApiTab('analytics');
+    expect(workspace.tabs().find((t) => t.kind === 'dev-api')?.devApiEndpointId).toBe('ep-1');
+
+    // Explicit clear via removePersistedWorkspace removes it cleanly.
+    removePersistedWorkspace('conn:a');
+    expect(workspace.activateSession('conn:a')).toBe(false);
+    expect(workspace.tabs()).toEqual([]);
+  });
+
+  it('uses sessionStorage in server mode and supports openOrFocusSqlTab and sub-view updaters', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: ConfigService,
+          useValue: {
+            config: signal({
+              mode: 'server',
+              readOnly: false,
+              version: '0.1',
+              connectionsStorage: 'browser',
+              keychainAvailable: false,
+              supportedEngines: ['mysql'],
+              servers: [],
+            }),
+          },
+        },
+      ],
+    });
+    const workspace = TestBed.inject(WorkspaceService);
+
+    workspace.activateSession('conn:srv');
+    workspace.openOrFocusSqlTab('sql-5', 'app', 'public');
+    expect(workspace.activeTabId()).toBe('sql-5');
+    workspace.addSqlTab('app');
+    expect(workspace.activeTabId()).toBe('sql-6');
+
+    workspace.openTableTab('app', 'users');
+    const tblId = workspace.activeTabId()!;
+    workspace.updateTableSubView(tblId, 'operations');
+    expect(workspace.activeTab()?.initialSubView).toBe('operations');
+    TestBed.tick();
+
+    expect(localStorage.getItem('bayan:workspace:v1')).toBeNull();
+    expect(sessionStorage.getItem('bayan:workspace:v1')).toContain('sql-5');
+    expect(sessionStorage.getItem('bayan:workspace:v1')).toContain('operations');
+
+    workspace.clearServerModePersistedWorkspace();
+    expect(sessionStorage.getItem('bayan:workspace:v1')).toBeNull();
   });
 });

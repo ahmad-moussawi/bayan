@@ -18,6 +18,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterOutlet } from '@angular/router';
 import {
   LucideArrowLeftRight,
   LucideChevronDown,
@@ -55,6 +56,7 @@ import {
 import { SchemaStoreService } from '../core/services/schema-store.service';
 import { ThemeService } from '../core/services/theme.service';
 import { WorkspaceService } from '../core/services/workspace.service';
+import { WorkspaceRouteSyncService } from '../core/routing/workspace-route-sync.service';
 import { DbEngineIconComponent } from '../shared/db-engine-icon.component';
 import { AdminTabComponent } from '../features/admin/admin-tab.component';
 import { ConnectionManagerDialogComponent } from '../features/connections/connection-manager-dialog.component';
@@ -84,6 +86,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
     CdkOverlayOrigin,
     CdkConnectedOverlay,
     FormsModule,
+    RouterOutlet,
     SchemaExplorerComponent,
     ServerOverviewComponent,
     DatabaseOverviewComponent,
@@ -630,9 +633,11 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
 
               <!-- Tab Panels -->
               <div class="min-h-0 flex-1 overflow-hidden">
-                @if (workspace.tabs().length === 0) {
+                @if (workspace.tabs().length === 0 || !workspace.activeTabId()) {
                   <app-server-overview />
-                } @else {
+                }
+                @if (workspace.tabs().length > 0) {
+                  <div [class.hidden]="!workspace.activeTabId()" class="h-full overflow-hidden">
                   @for (tab of workspace.tabs(); track tab.id) {
                     <div
                       ngTabPanel
@@ -681,13 +686,16 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                             [initialSchema]="tab.schema"
                             [initialTable]="tab.table"
                             [initialTables]="tab.tables"
+                            [initialMode]="tab.transferMode"
                           />
                         } @else if (tab.kind === 'admin') {
-                          <app-admin-tab />
+                          <app-admin-tab [initialSubView]="tab.adminSubView" />
                         } @else if (tab.kind === 'dev-api') {
                           <app-dev-api-tab
                             [initialDatabase]="tab.database"
                             [initialSchema]="tab.schema"
+                            [initialEndpointId]="tab.devApiEndpointId"
+                            [initialDashboardTab]="tab.devApiDashboardTab"
                           />
                         } @else {
                           <app-sql-tab
@@ -702,6 +710,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                       </ng-template>
                     </div>
                   }
+                  </div>
                 }
               </div>
             </div>
@@ -735,6 +744,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
         }
       }
       <app-connection-manager-dialog />
+      <router-outlet />
     </div>
   `,
 })
@@ -746,6 +756,7 @@ export class ShellComponent {
   readonly schemaStore = inject(SchemaStoreService);
   readonly themeService = inject(ThemeService);
   readonly workspace = inject(WorkspaceService);
+  private readonly routeSync = inject(WorkspaceRouteSyncService);
 
   private readonly paletteRef = viewChild<CommandPaletteComponent>('palette');
   private readonly connFilterInputRef = viewChild<ElementRef<HTMLInputElement>>('connFilterInput');
@@ -818,6 +829,7 @@ export class ShellComponent {
             this.workspaceMountKey.set(null);
             this.schemaStore.reset();
             this.devApiService?.reset();
+            this.routeSync.onDisconnected(false);
             this.workspace.resetOnDisconnect();
             this.connectionStore.setActiveConnectionId(null);
           }
@@ -839,8 +851,9 @@ export class ShellComponent {
               void this.schemaStore.loadDatabases(sess.database || undefined);
             }
           } else {
+            const isInitialLoad = this.syncedPersistenceKey === null;
             this.devApiService?.reset();
-            this.workspace.resetOnDisconnect();
+            this.workspace.activateSession(nextKey);
             this.syncedPersistenceKey = nextKey;
             this.workspaceMountKey.set(sess.id);
             this.connectionStore.setActiveConnectionId(sess.connectionId ?? null);
@@ -850,6 +863,10 @@ export class ShellComponent {
               sess.database || undefined
             );
             this.syncedSessionId.set(sess.id);
+            this.routeSync.onSessionActivated({
+              isInitialLoad,
+              serverName: this.activeServerName(),
+            });
           }
         }
       });
@@ -1088,11 +1105,13 @@ export class ShellComponent {
     await this.authService.logout();
     if (this.configService.config()?.mode === 'server') {
       this.schemaStore.clearServerModePersistedDatabases();
+      this.workspace.clearServerModePersistedWorkspace();
     }
     if (!this.authService.connected()) {
       this.connectionStore.setActiveConnectionId(null);
       this.schemaStore.reset();
       this.devApiService?.reset();
+      this.routeSync.onDisconnected(true);
       this.workspace.resetOnDisconnect();
     }
   }
