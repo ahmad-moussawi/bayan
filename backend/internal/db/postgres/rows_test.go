@@ -222,3 +222,55 @@ func TestBuildWhereIncludeNullAndColumnValuesSQL(t *testing.T) {
 		t.Fatalf("lkSQL=%q lkArgs=%#v", lkSQL, lkArgs)
 	}
 }
+
+func TestValidateRawSelectAndBuildSQL(t *testing.T) {
+	schema := &db.TableSchema{
+		Database: "appdb",
+		Schema:   "public",
+		Name:     "invoices",
+		Columns: []db.ColumnInfo{
+			{Name: "id", Type: "bigint", Key: "PRI"},
+			{Name: "status", Type: "text"},
+			{Name: "meta", Type: "jsonb"},
+		},
+	}
+
+	cleaned, err := validateRawSelect(`SELECT id, meta->>'plan' AS plan, E'a\'b' AS tag`)
+	if err != nil || cleaned != `id, meta->>'plan' AS plan, E'a\'b' AS tag` {
+		t.Fatalf("validateRawSelect valid = (%q, %v)", cleaned, err)
+	}
+
+	for _, bad := range []string{
+		"SELECT",
+		"id; DROP TABLE invoices",
+		"id -- comment",
+		"id /* block */",
+		"id FROM pg_tables",
+		"id WHERE true",
+		"id UNION SELECT 1",
+		"id INTO temp_t",
+		"id COPY invoices TO '/tmp/x'",
+		"$tag$unclosed",
+	} {
+		if _, err := validateRawSelect(bad); err == nil {
+			t.Errorf("expected validateRawSelect(%q) to fail", bad)
+		}
+	}
+
+	countSQL, dataSQL, _, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:      1,
+		PageSize:  20,
+		RawSelect: "DISTINCT ON (status) id, status",
+	})
+	if err != nil {
+		t.Fatalf("buildSelectRowsSQL distinct on err: %v", err)
+	}
+	wantCount := `SELECT COUNT(*) FROM (SELECT DISTINCT ON (status) id, status FROM "public"."invoices") AS _bayan_cnt`
+	if countSQL != wantCount {
+		t.Fatalf("countSQL = %q, want %q", countSQL, wantCount)
+	}
+	wantData := `SELECT DISTINCT ON (status) id, status FROM "public"."invoices" LIMIT 20 OFFSET 0`
+	if dataSQL != wantData {
+		t.Fatalf("dataSQL = %q, want %q", dataSQL, wantData)
+	}
+}

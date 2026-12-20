@@ -109,6 +109,156 @@ func validateRawWhere(raw string) (string, error) {
 	return trimmed, nil
 }
 
+func isSQLiteIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func validateRawSelect(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", fmt.Errorf("%w: SELECT clause contains invalid characters", db.ErrInvalidInput)
+	}
+	if len(trimmed) >= 6 && strings.EqualFold(trimmed[:6], "SELECT") &&
+		(len(trimmed) == 6 || trimmed[6] == ' ' || trimmed[6] == '\t' || trimmed[6] == '\n' || trimmed[6] == '\r') {
+		trimmed = strings.TrimSpace(trimmed[6:])
+		if trimmed == "" {
+			return "", fmt.Errorf("%w: SELECT clause is incomplete", db.ErrInvalidInput)
+		}
+	}
+
+	inSingle := false
+	inDouble := false
+	inBacktick := false
+	inBracket := false
+	depth := 0
+	n := len(trimmed)
+	for i := 0; i < n; {
+		ch := trimmed[i]
+		if inSingle {
+			if ch == '\'' {
+				if i+1 < n && trimmed[i+1] == '\'' {
+					i += 2
+					continue
+				}
+				inSingle = false
+			}
+			i++
+			continue
+		}
+		if inDouble {
+			if ch == '"' {
+				if i+1 < n && trimmed[i+1] == '"' {
+					i += 2
+					continue
+				}
+				inDouble = false
+			}
+			i++
+			continue
+		}
+		if inBacktick {
+			if ch == '`' {
+				if i+1 < n && trimmed[i+1] == '`' {
+					i += 2
+					continue
+				}
+				inBacktick = false
+			}
+			i++
+			continue
+		}
+		if inBracket {
+			if ch == ']' {
+				inBracket = false
+			}
+			i++
+			continue
+		}
+
+		switch ch {
+		case '\'':
+			inSingle = true
+			i++
+			continue
+		case '"':
+			inDouble = true
+			i++
+			continue
+		case '`':
+			inBacktick = true
+			i++
+			continue
+		case '[':
+			inBracket = true
+			i++
+			continue
+		case '(':
+			depth++
+			i++
+			continue
+		case ')':
+			depth--
+			if depth < 0 {
+				return "", fmt.Errorf("%w: unbalanced parentheses in SELECT clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		case ';':
+			return "", fmt.Errorf("%w: semicolons are not permitted in SELECT clause", db.ErrInvalidInput)
+		case '-':
+			if i+1 < n && trimmed[i+1] == '-' {
+				return "", fmt.Errorf("%w: SQL line comments are not permitted in SELECT clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		case '/':
+			if i+1 < n && trimmed[i+1] == '*' {
+				return "", fmt.Errorf("%w: block comments are not permitted in SELECT clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		case '*':
+			if i+1 < n && trimmed[i+1] == '/' {
+				return "", fmt.Errorf("%w: block comments are not permitted in SELECT clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		}
+
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
+			qualified := i > 0 && trimmed[i-1] == '.'
+			start := i
+			for i < n && isSQLiteIdentChar(trimmed[i]) {
+				i++
+			}
+			if !qualified {
+				word := strings.ToUpper(trimmed[start:i])
+				switch word {
+				case "INTO":
+					return "", fmt.Errorf("%w: %s is not permitted in SELECT clause", db.ErrInvalidInput, word)
+				case "FROM", "WHERE", "UNION", "ORDER", "GROUP", "HAVING", "LIMIT", "OFFSET", "JOIN", "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "PRAGMA", "ATTACH", "DETACH":
+					if depth == 0 {
+						return "", fmt.Errorf("%w: top-level %s clause is not permitted in SELECT clause", db.ErrInvalidInput, word)
+					}
+				}
+			}
+			continue
+		}
+
+		i++
+	}
+	if inSingle || inDouble || inBacktick || inBracket {
+		return "", fmt.Errorf("%w: unterminated string or identifier in SELECT clause", db.ErrInvalidInput)
+	}
+	if depth != 0 {
+		return "", fmt.Errorf("%w: unbalanced parentheses in SELECT clause", db.ErrInvalidInput)
+	}
+	return trimmed, nil
+}
+
 func buildSingleSQLitePredicate(qCol, op, value string) (string, any, error) {
 	switch op {
 	case "", "=":
@@ -280,6 +430,11 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 	}
 	offset := (page - 1) * pageSize
 
+	cleanedSelect, err := validateRawSelect(req.RawSelect)
+	if err != nil {
+		return nil, err
+	}
+
 	whereSQL, whereArgs, err := buildWhereClause(schema, req.Filters, req.RawWhere)
 	if err != nil {
 		return nil, err
@@ -305,13 +460,20 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 	}
 
 	rel := qualifiedRelation(schema.Database, schema.Name)
-	countQ := "SELECT COUNT(*) FROM " + rel
-	dataQ := fmt.Sprintf("SELECT %s FROM %s", strings.Join(colNames, ", "), rel)
-	if whereSQL != "" {
-		countQ += " WHERE " + whereSQL
-		dataQ += " WHERE " + whereSQL
+	selectExpr := strings.Join(colNames, ", ")
+	if cleanedSelect != "" {
+		selectExpr = cleanedSelect
 	}
-	dataQ += orderSQL + fmt.Sprintf(" LIMIT %d OFFSET %d", pageSize, offset)
+	whereClause := ""
+	if whereSQL != "" {
+		whereClause = " WHERE " + whereSQL
+	}
+
+	countQ := "SELECT COUNT(*) FROM " + rel + whereClause
+	if cleanedSelect != "" && db.HasTopLevelDistinct(cleanedSelect) {
+		countQ = fmt.Sprintf("SELECT COUNT(*) FROM (SELECT %s FROM %s%s) AS _bayan_cnt", cleanedSelect, rel, whereClause)
+	}
+	dataQ := fmt.Sprintf("SELECT %s FROM %s%s%s LIMIT %d OFFSET %d", selectExpr, rel, whereClause, orderSQL, pageSize, offset)
 
 	var totalRows int64
 	if err := c.db.QueryRowContext(ctx, countQ, whereArgs...).Scan(&totalRows); err != nil {
@@ -324,17 +486,42 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 	}
 	defer rows.Close()
 
-	resCols := make([]db.ResultColumn, len(schema.Columns))
-	for i, col := range schema.Columns {
-		upperT := strings.ToUpper(col.Type)
-		resCols[i] = db.ResultColumn{
-			Name:     col.Name,
-			Type:     col.Type,
-			IsBinary: strings.Contains(upperT, "BLOB"),
+	var resCols []db.ResultColumn
+	var pkCols []string
+	if cleanedSelect != "" {
+		colTypes, ctErr := rows.ColumnTypes()
+		if ctErr != nil {
+			return nil, fmt.Errorf("sqlite: column types: %w", ctErr)
 		}
+		resCols = make([]db.ResultColumn, len(colTypes))
+		for i, ct := range colTypes {
+			dbType := strings.TrimSpace(ct.DatabaseTypeName())
+			if dbType == "" {
+				if meta, ok := colSet[ct.Name()]; ok {
+					dbType = meta.Type
+				}
+			}
+			upperT := strings.ToUpper(dbType)
+			resCols[i] = db.ResultColumn{
+				Name:     ct.Name(),
+				Type:     dbType,
+				IsBinary: strings.Contains(upperT, "BLOB"),
+			}
+		}
+		pkCols = nil
+	} else {
+		resCols = make([]db.ResultColumn, len(schema.Columns))
+		for i, col := range schema.Columns {
+			upperT := strings.ToUpper(col.Type)
+			resCols[i] = db.ResultColumn{
+				Name:     col.Name,
+				Type:     col.Type,
+				IsBinary: strings.Contains(upperT, "BLOB"),
+			}
+		}
+		pkCols = extractPrimaryKeyColumns(schema)
 	}
 
-	pkCols := extractPrimaryKeyColumns(schema)
 	outRows := make([][]any, 0, pageSize)
 	vals := make([]any, len(resCols))
 	dest := make([]any, len(resCols))
@@ -354,6 +541,10 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("sqlite: query rows: %w", err)
+	}
+
+	if cleanedSelect != "" && page == 1 && len(outRows) < pageSize && int64(len(outRows)) != totalRows {
+		totalRows = int64(len(outRows))
 	}
 
 	return &db.RowPage{

@@ -72,6 +72,7 @@ func handleQueryRows() http.HandlerFunc {
 			SortColumn: q.Get("sort"),
 			SortDir:    q.Get("dir"),
 			Filters:    filters,
+			RawSelect:  strings.TrimSpace(q.Get("rawSelect")),
 			RawWhere:   strings.TrimSpace(q.Get("rawWhere")),
 		})
 		if err != nil {

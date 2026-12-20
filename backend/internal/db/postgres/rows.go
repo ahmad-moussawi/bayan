@@ -224,6 +224,141 @@ func validateRawWhere(raw string) (string, error) {
 	return cleaned, nil
 }
 
+func validateRawSelect(raw string) (string, error) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(cleaned, 0) {
+		return "", fmt.Errorf("%w: SELECT clause contains invalid characters", db.ErrInvalidInput)
+	}
+	if len(cleaned) >= 6 && strings.EqualFold(cleaned[:6], "SELECT") &&
+		(len(cleaned) == 6 || unicode.IsSpace(rune(cleaned[6]))) {
+		cleaned = strings.TrimSpace(cleaned[6:])
+		if cleaned == "" {
+			return "", fmt.Errorf("%w: SELECT clause is incomplete", db.ErrInvalidInput)
+		}
+	}
+
+	var quote byte
+	var singleEscape bool
+	var dollarTag string
+	depth := 0
+	n := len(cleaned)
+	for i := 0; i < n; {
+		ch := cleaned[i]
+		if dollarTag != "" {
+			if strings.HasPrefix(cleaned[i:], dollarTag) {
+				i += len(dollarTag)
+				dollarTag = ""
+				continue
+			}
+			i++
+			continue
+		}
+		if quote != 0 {
+			if singleEscape && ch == '\\' && i+1 < n {
+				i += 2
+				continue
+			}
+			if ch == quote {
+				if i+1 < n && cleaned[i+1] == quote {
+					i += 2
+					continue
+				}
+				quote = 0
+				singleEscape = false
+			}
+			i++
+			continue
+		}
+
+		if (ch == 'E' || ch == 'e') && i+1 < n && cleaned[i+1] == '\'' && (i == 0 || !isRawWhereIdentChar(cleaned[i-1])) {
+			quote = '\''
+			singleEscape = true
+			i += 2
+			continue
+		}
+
+		switch ch {
+		case '\'', '"':
+			quote = ch
+			singleEscape = false
+			i++
+			continue
+		case '$':
+			if tag, ok := matchDollarTag(cleaned[i:]); ok {
+				dollarTag = tag
+				i += len(tag)
+				continue
+			}
+			i++
+			continue
+		case '(':
+			depth++
+			i++
+			continue
+		case ')':
+			depth--
+			if depth < 0 {
+				return "", fmt.Errorf("%w: unbalanced parentheses in SELECT clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		case ';':
+			return "", fmt.Errorf("%w: semicolons are not allowed in SELECT clause", db.ErrInvalidInput)
+		case '-':
+			if i+1 < n && cleaned[i+1] == '-' {
+				return "", fmt.Errorf("%w: comments are not allowed in SELECT clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		case '/':
+			if i+1 < n && cleaned[i+1] == '*' {
+				return "", fmt.Errorf("%w: block comments are not allowed in SELECT clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		case '*':
+			if i+1 < n && cleaned[i+1] == '/' {
+				return "", fmt.Errorf("%w: block comments are not allowed in SELECT clause", db.ErrInvalidInput)
+			}
+			i++
+			continue
+		}
+
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
+			qualified := i > 0 && cleaned[i-1] == '.'
+			start := i
+			for i < n && isRawWhereIdentChar(cleaned[i]) {
+				i++
+			}
+			if !qualified {
+				word := strings.ToUpper(cleaned[start:i])
+				switch word {
+				case "INTO", "OUTFILE", "DUMPFILE":
+					return "", fmt.Errorf("%w: %s is not allowed in SELECT clause", db.ErrInvalidInput, word)
+				case "FROM", "WHERE", "UNION", "ORDER", "GROUP", "HAVING", "LIMIT", "OFFSET", "FOR", "LOCK", "JOIN", "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "TRUNCATE", "COPY", "CALL", "EXECUTE":
+					if depth == 0 {
+						return "", fmt.Errorf("%w: top-level %s clause is not allowed in SELECT clause", db.ErrInvalidInput, word)
+					}
+				}
+			}
+			continue
+		}
+
+		i++
+	}
+
+	if quote != 0 || dollarTag != "" {
+		return "", fmt.Errorf("%w: unclosed quote in SELECT clause", db.ErrInvalidInput)
+	}
+	if depth != 0 {
+		return "", fmt.Errorf("%w: unbalanced parentheses in SELECT clause", db.ErrInvalidInput)
+	}
+	return cleaned, nil
+}
+
 func buildWhereClause(schema *db.TableSchema, filters []db.RowFilter, rawWhere string) (string, []any, error) {
 	cleanedRaw, err := validateRawWhere(rawWhere)
 	if err != nil {
@@ -327,13 +462,26 @@ func normalizePagination(page, pageSize int) (int, int) {
 func buildSelectRowsSQL(schema *db.TableSchema, req db.RowQueryRequest) (countSQL string, dataSQL string, args []any, page int, pageSize int, err error) {
 	page, pageSize = normalizePagination(req.Page, req.PageSize)
 
+	cleanedSelect, err := validateRawSelect(req.RawSelect)
+	if err != nil {
+		return "", "", nil, 0, 0, err
+	}
+
 	whereSQL, whereArgs, err := buildWhereClause(schema, req.Filters, req.RawWhere)
 	if err != nil {
 		return "", "", nil, 0, 0, err
 	}
 
 	tbl := qualifiedRelation(schema.Schema, schema.Name)
-	countSQL = "SELECT COUNT(*) FROM " + tbl + whereSQL
+	selectExpr := "*"
+	if cleanedSelect != "" {
+		selectExpr = cleanedSelect
+	}
+	if cleanedSelect != "" && db.HasTopLevelDistinct(cleanedSelect) {
+		countSQL = fmt.Sprintf("SELECT COUNT(*) FROM (SELECT %s FROM %s%s) AS _bayan_cnt", cleanedSelect, tbl, whereSQL)
+	} else {
+		countSQL = "SELECT COUNT(*) FROM " + tbl + whereSQL
+	}
 
 	orderSQL := ""
 	if sortCol := strings.TrimSpace(req.SortColumn); sortCol != "" {
@@ -349,7 +497,7 @@ func buildSelectRowsSQL(schema *db.TableSchema, req db.RowQueryRequest) (countSQ
 	}
 
 	offset := (page - 1) * pageSize
-	dataSQL = fmt.Sprintf("SELECT * FROM %s%s%s LIMIT %d OFFSET %d", tbl, whereSQL, orderSQL, pageSize, offset)
+	dataSQL = fmt.Sprintf("SELECT %s FROM %s%s%s LIMIT %d OFFSET %d", selectExpr, tbl, whereSQL, orderSQL, pageSize, offset)
 	return countSQL, dataSQL, whereArgs, page, pageSize, nil
 }
 
@@ -719,13 +867,22 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 		return nil, fmt.Errorf("postgres: iterate rows: %w", err)
 	}
 
+	var pkCols []string
+	if strings.TrimSpace(req.RawSelect) != "" {
+		if page == 1 && len(data) < pageSize && int64(len(data)) != totalRows {
+			totalRows = int64(len(data))
+		}
+	} else {
+		pkCols = primaryKeyColumns(schema)
+	}
+
 	return &db.RowPage{
 		Columns:    cols,
 		Rows:       data,
 		TotalRows:  totalRows,
 		Page:       page,
 		PageSize:   pageSize,
-		PrimaryKey: primaryKeyColumns(schema),
+		PrimaryKey: pkCols,
 	}, nil
 }
 

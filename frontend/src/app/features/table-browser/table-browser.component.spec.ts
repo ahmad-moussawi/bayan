@@ -47,6 +47,15 @@ describe('TableBrowserComponent', () => {
   let updateRowSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
+    if (typeof Range !== 'undefined' && !Range.prototype.getClientRects) {
+      Range.prototype.getClientRects = () =>
+        ({
+          length: 0,
+          item: () => null,
+          [Symbol.iterator]: () => [][Symbol.iterator](),
+        }) as unknown as DOMRectList;
+    }
+
     queryRowsSpy = vi.fn().mockImplementation(async () => createMockRows());
     updateRowSpy = vi.fn().mockResolvedValue({ rowsAffected: 1 });
 
@@ -198,10 +207,10 @@ describe('TableBrowserComponent', () => {
     (hostEl.querySelector('[data-testid="breadcrumb-raw-where-btn"]') as HTMLButtonElement).click();
     fixture.detectChanges();
 
-    const rawWhereInput = hostEl.querySelector('[data-testid="raw-where-input"]') as HTMLInputElement;
-    expect(rawWhereInput).toBeTruthy();
-    rawWhereInput.value = 'id > 5 or id < 100';
-    rawWhereInput.dispatchEvent(new Event('input'));
+    const rawWhereEditor = hostEl.querySelector('[data-testid="raw-where-input"]') as HTMLElement;
+    expect(rawWhereEditor).toBeTruthy();
+    const filterBarComp = comp.filterBarRef()!;
+    filterBarComp.rawWhereDraft.set('id > 5 or id < 100');
     fixture.detectChanges();
 
     (hostEl.querySelector('[data-testid="raw-where-apply"]') as HTMLButtonElement).click();
@@ -776,5 +785,104 @@ describe('TableBrowserComponent', () => {
       fixture.detectChanges();
       expect(fixture.componentInstance.fkHints()['owner_id']?.['20']).toBe('Alice');
     });
+  });
+
+  it('toggles between Grid and JSON view modes and reflects staged edits in JSON view', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    expect(hostEl.querySelector('[data-testid="table-view-mode-toggle"]')).toBeTruthy();
+    expect(hostEl.querySelector('table')).toBeTruthy();
+    expect(hostEl.querySelector('app-json-result-viewer')).toBeNull();
+
+    // Stage an inline edit on row 0, col 2 ('note') before switching to JSON
+    comp.pendingEdits.set({
+      '0:2': {
+        rowIndex: 0,
+        colIndex: 2,
+        columnName: 'note',
+        origValue: 'first',
+        newValue: 'updated note',
+      },
+    });
+    fixture.detectChanges();
+
+    const jsonBtn = hostEl.querySelector('[data-testid="table-view-json-btn"]') as HTMLButtonElement;
+    const gridBtn = hostEl.querySelector('[data-testid="table-view-grid-btn"]') as HTMLButtonElement;
+    jsonBtn.click();
+    fixture.detectChanges();
+
+    expect(jsonBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(hostEl.querySelector('table')).toBeNull();
+    const viewer = hostEl.querySelector('app-json-result-viewer');
+    expect(viewer).toBeTruthy();
+    expect(viewer?.textContent).toContain('"updated note"');
+    expect(viewer?.textContent).toContain('"status": "active"');
+
+    // Toggle back to Grid
+    gridBtn.click();
+    fixture.detectChanges();
+    expect(gridBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(hostEl.querySelector('table')).toBeTruthy();
+    expect(hostEl.querySelector('app-json-result-viewer')).toBeNull();
+  });
+
+  it('supports raw SQL SELECT projection in read-only mode and restores editing when cleared', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    queryRowsSpy.mockImplementation(async (_db: string, _tbl: string, opts: { rawSelect?: string }) => {
+      if (opts.rawSelect) {
+        return {
+          columns: [
+            { name: 'id', type: 'bigint' },
+            { name: 'upper_status', type: 'varchar' },
+          ],
+          rows: [[1, 'ACTIVE']],
+          totalRows: 1,
+          page: 1,
+          pageSize: 50,
+          primaryKey: [],
+        };
+      }
+      return createMockRows();
+    });
+
+    (hostEl.querySelector('[data-testid="breadcrumb-raw-select-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(hostEl.querySelector('[data-testid="raw-select-input"]')).toBeTruthy();
+    comp.filterBarRef()!.rawSelectDraft.set('id, UPPER(status) AS upper_status');
+    fixture.detectChanges();
+
+    (hostEl.querySelector('[data-testid="raw-select-apply"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.hasRawSelect()).toBe(true);
+    });
+
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        page: 1,
+        rawSelect: 'id, UPPER(status) AS upper_status',
+      })
+    );
+    expect(hostEl.querySelector('[data-testid="custom-select-badge"]')).toBeTruthy();
+    expect(hostEl.querySelector('input[aria-label="Select all rows on page"]')).toBeNull();
+    expect(hostEl.querySelector('[data-testid="col-filter-btn-upper_status"]')).toBeNull();
+    expect(hostEl.querySelector('[data-testid="col-filter-btn-id"]')).toBeTruthy();
+
+    // Clear raw SELECT restores editable mode
+    (hostEl.querySelector('button[aria-label="Clear SQL SELECT clause"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.hasRawSelect()).toBe(false);
+    });
+    expect(hostEl.querySelector('[data-testid="custom-select-badge"]')).toBeNull();
+    expect(hostEl.querySelector('input[aria-label="Select all rows on page"]')).toBeTruthy();
   });
 });

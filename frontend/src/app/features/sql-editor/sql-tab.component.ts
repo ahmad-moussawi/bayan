@@ -20,9 +20,13 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  LucideBraces,
   LucideHistory,
+  LucideListVideo,
   LucidePlay,
+  LucideRefreshCw,
   LucideSquare,
+  LucideTable,
   LucideX,
 } from '@lucide/angular';
 import {
@@ -31,26 +35,39 @@ import {
   ResultColumn,
   StatementResult,
 } from '../../core/models/database.model';
-import { AuthService, extractApiError } from '../../core/services/auth.service';
+import {
+  AuthService,
+  extractApiError,
+  isConnectionDroppedError,
+  isConnectionDroppedMessage,
+} from '../../core/services/auth.service';
+import { ConnectionStoreService, buildLoginRequest } from '../../core/services/connection-store.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { QueryLibraryService } from '../../core/services/query-library.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { ThemeService } from '../../core/services/theme.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
+import { JsonResultViewerComponent } from '../../shared/json-result-viewer.component';
 import { SqlEditorComponent } from './sql-editor.component';
+import { countSqlStatements } from './sql-statement.utils';
 
 @Component({
   selector: 'app-sql-tab',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     SqlEditorComponent,
+    JsonResultViewerComponent,
     CdkScrollable,
     CdkVirtualScrollViewport,
     CdkFixedSizeVirtualScroll,
     CdkVirtualForOf,
     FormsModule,
+    LucideBraces,
     LucidePlay,
+    LucideListVideo,
+    LucideRefreshCw,
     LucideSquare,
+    LucideTable,
     LucideHistory,
     LucideX,
   ],
@@ -89,17 +106,33 @@ import { SqlEditorComponent } from './sql-editor.component';
 
           <button
             type="button"
-            (click)="run(sql())"
+            data-testid="sql-run-btn"
+            (click)="runCurrent()"
             [disabled]="running()"
+            title="Run query at cursor or selected SQL (Cmd/Ctrl+Enter)"
             class="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
           >
             <svg lucidePlay [size]="12"></svg>
-            <span>{{ running() ? 'Running...' : 'Run Query' }}</span>
+            <span>{{ running() ? 'Running...' : hasEditorSelection() ? 'Run Selection' : 'Run Query' }}</span>
           </button>
+
+          @if (statementCount() > 1 && !hasEditorSelection()) {
+            <button
+              type="button"
+              data-testid="sql-run-all-btn"
+              (click)="run(sql())"
+              [disabled]="running()"
+              title="Run all statements in editor (Cmd/Ctrl+Shift+Enter)"
+              class="inline-flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85 disabled:opacity-50"
+            >
+              <svg lucideListVideo [size]="12"></svg>
+              <span>Run All</span>
+            </button>
+          }
 
           <button
             type="button"
-            (click)="explain(sql())"
+            (click)="explainCurrent()"
             [disabled]="running()"
             class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:opacity-85 disabled:opacity-50"
           >
@@ -156,6 +189,8 @@ import { SqlEditorComponent } from './sql-editor.component';
             [schema]="editorSchema()"
             (valueChange)="sqlChange.emit($event)"
             (runQuery)="run($event)"
+            (runAllQuery)="run($event)"
+            (hasSelectionChange)="hasEditorSelection.set($event)"
           />
         </div>
 
@@ -298,7 +333,21 @@ import { SqlEditorComponent } from './sql-editor.component';
         class="flex shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] shadow-[var(--shadow-xs)]"
       >
         @if (error(); as err) {
-          <div class="p-3 text-xs text-red-600 dark:text-red-400">{{ err }}</div>
+          <div class="flex flex-wrap items-center justify-between gap-2 p-3 text-xs text-red-600 dark:text-red-400">
+            <span class="min-w-0 break-words">{{ err }}</span>
+            @if (isConnectionError(err)) {
+              <button
+                type="button"
+                data-testid="sql-reconnect-btn"
+                (click)="reconnect()"
+                [disabled]="auth.reconnecting?.() ?? false"
+                class="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+              >
+                <svg lucideRefreshCw [size]="11" [class.animate-spin]="auth.reconnecting?.() ?? false"></svg>
+                <span>{{ (auth.reconnecting?.() ?? false) ? 'Reconnecting...' : 'Reconnect' }}</span>
+              </button>
+            }
+          </div>
         } @else if (explainResult(); as exp) {
           <div class="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs">
             <span class="font-semibold">EXPLAIN Plan</span>
@@ -356,43 +405,108 @@ import { SqlEditorComponent } from './sql-editor.component';
           </div>
         } @else if (response(); as res) {
           <!-- Statement Tabs -->
-          <div class="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-xs">
-            @for (stmtRes of res.results; track stmtRes.index) {
-              <button
-                type="button"
-                (click)="selectedResultIndex.set(stmtRes.index)"
-                [class.bg-[var(--bg-panel)]]="selectedResultIndex() === stmtRes.index"
-                [class.font-semibold]="selectedResultIndex() === stmtRes.index"
-                [class.shadow-[var(--shadow-xs)]]="selectedResultIndex() === stmtRes.index"
-                class="flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1"
-              >
-                <span>Result {{ stmtRes.index + 1 }}</span>
-                @if (stmtRes.error) {
-                  <span class="text-red-600 dark:text-red-400">(error)</span>
-                } @else if (stmtRes.columns) {
-                  <span class="text-[var(--text-muted)]">({{ stmtRes.rows?.length ?? 0 }} rows)</span>
-                } @else {
-                  <span class="text-[var(--text-muted)]">({{ stmtRes.rowsAffected ?? 0 }} affected)</span>
-                }
-              </button>
+          <div class="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-xs">
+            <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+              @for (stmtRes of res.results; track stmtRes.index) {
+                <button
+                  type="button"
+                  (click)="selectedResultIndex.set(stmtRes.index)"
+                  [class.bg-[var(--bg-panel)]]="selectedResultIndex() === stmtRes.index"
+                  [class.font-semibold]="selectedResultIndex() === stmtRes.index"
+                  [class.shadow-[var(--shadow-xs)]]="selectedResultIndex() === stmtRes.index"
+                  class="flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1"
+                >
+                  <span>Result {{ stmtRes.index + 1 }}</span>
+                  @if (stmtRes.error) {
+                    <span class="text-red-600 dark:text-red-400">(error)</span>
+                  } @else if (stmtRes.columns) {
+                    <span class="text-[var(--text-muted)]">({{ stmtRes.rows?.length ?? 0 }} rows)</span>
+                  } @else {
+                    <span class="text-[var(--text-muted)]">({{ stmtRes.rowsAffected ?? 0 }} affected)</span>
+                  }
+                </button>
+              }
+            </div>
+
+            @if (activeResult(); as activeForToggle) {
+              @if (!activeForToggle.error && activeForToggle.columns && activeForToggle.columns.length > 0) {
+                <div
+                  role="group"
+                  aria-label="Result view mode"
+                  data-testid="sql-result-view-mode-toggle"
+                  class="inline-flex h-6 shrink-0 items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+                >
+                  <button
+                    type="button"
+                    data-testid="sql-result-view-grid-btn"
+                    (click)="resultViewMode.set('grid')"
+                    [attr.aria-pressed]="resultViewMode() === 'grid'"
+                    [class.bg-[var(--bg-panel)]]="resultViewMode() === 'grid'"
+                    [class.text-[var(--text-primary)]]="resultViewMode() === 'grid'"
+                    [class.font-semibold]="resultViewMode() === 'grid'"
+                    [class.shadow-[var(--shadow-xs)]]="resultViewMode() === 'grid'"
+                    [class.text-[var(--text-muted)]]="resultViewMode() !== 'grid'"
+                    title="Grid view"
+                    class="inline-flex h-5 items-center gap-1 rounded-sm px-1.5 text-[11px] hover:text-[var(--text-primary)]"
+                  >
+                    <svg lucideTable [size]="11"></svg>
+                    <span>Grid</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sql-result-view-json-btn"
+                    (click)="resultViewMode.set('json')"
+                    [attr.aria-pressed]="resultViewMode() === 'json'"
+                    [class.bg-[var(--bg-panel)]]="resultViewMode() === 'json'"
+                    [class.text-[var(--accent)]]="resultViewMode() === 'json'"
+                    [class.font-semibold]="resultViewMode() === 'json'"
+                    [class.shadow-[var(--shadow-xs)]]="resultViewMode() === 'json'"
+                    [class.text-[var(--text-muted)]]="resultViewMode() !== 'json'"
+                    title="JSON view"
+                    class="inline-flex h-5 items-center gap-1 rounded-sm px-1.5 text-[11px] hover:text-[var(--text-primary)]"
+                  >
+                    <svg lucideBraces [size]="11"></svg>
+                    <span>JSON</span>
+                  </button>
+                </div>
+              }
             }
           </div>
 
           @if (activeResult(); as active) {
             @if (active.error) {
-              <div class="p-3 font-mono text-xs text-red-600 dark:text-red-400">
-                {{ active.error }}
+              <div class="flex flex-wrap items-center justify-between gap-2 p-3 font-mono text-xs text-red-600 dark:text-red-400">
+                <span class="min-w-0 break-words">{{ active.error }}</span>
+                @if (isConnectionError(active.error)) {
+                  <button
+                    type="button"
+                    data-testid="sql-reconnect-btn"
+                    (click)="reconnect()"
+                    [disabled]="auth.reconnecting?.() ?? false"
+                    class="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2.5 font-sans text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+                  >
+                    <svg lucideRefreshCw [size]="11" [class.animate-spin]="auth.reconnecting?.() ?? false"></svg>
+                    <span>{{ (auth.reconnecting?.() ?? false) ? 'Reconnecting...' : 'Reconnect' }}</span>
+                  </button>
+                }
               </div>
             } @else if (active.columns && active.columns.length > 0) {
               @if (active.truncated) {
-                <div class="border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-700 dark:text-amber-300">
+                <div class="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-700 dark:text-amber-300">
                   Results truncated to {{ active.rows?.length ?? 0 }} rows. Add a LIMIT clause to narrow results.
                 </div>
               }
-              <div
-                #resultHeader
-                class="shrink-0 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] shadow-[0_1px_0_var(--border-subtle)]"
-              >
+              @if (resultViewMode() === 'json') {
+                <app-json-result-viewer
+                  [columns]="active.columns"
+                  [rows]="active.rows ?? []"
+                  emptyMessage="Query returned 0 rows."
+                />
+              } @else {
+                <div
+                  #resultHeader
+                  class="shrink-0 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] shadow-[0_1px_0_var(--border-subtle)]"
+                >
                 <div
                   [style.width.px]="resultTableWidth()"
                   class="flex text-left text-xs font-semibold"
@@ -438,6 +552,7 @@ import { SqlEditorComponent } from './sql-editor.component';
                   }
                 </div>
               </cdk-virtual-scroll-viewport>
+              }
             } @else {
               <div class="p-3 text-xs text-[var(--text-muted)]">
                 Statement executed in {{ active.durationMs }} ms. Rows affected: <strong>{{ active.rowsAffected ?? 0 }}</strong>.
@@ -456,13 +571,15 @@ import { SqlEditorComponent } from './sql-editor.component';
 })
 export class SqlTabComponent {
   private readonly api = inject(DbApiService);
-  private readonly auth = inject(AuthService);
+  readonly auth = inject(AuthService);
+  private readonly connectionStore = inject(ConnectionStoreService, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
   readonly schemaStore = inject(SchemaStoreService);
   readonly themeService = inject(ThemeService);
   readonly queryLibrary = inject(QueryLibraryService);
   readonly workspace = inject(WorkspaceService);
 
+  private readonly editorRef = viewChild(SqlEditorComponent);
   private readonly splitContainerRef = viewChild<ElementRef<HTMLDivElement>>('splitContainer');
   private readonly resultHeaderRef = viewChild<ElementRef<HTMLDivElement>>('resultHeader');
   private readonly resultViewportRef = viewChild<CdkVirtualScrollViewport>('resultViewport');
@@ -484,12 +601,16 @@ export class SqlTabComponent {
   readonly response = signal<ExecuteQueryResponse | null>(null);
   readonly explainResult = signal<ExplainResult | null>(null);
   readonly selectedResultIndex = signal(0);
+  readonly resultViewMode = signal<'grid' | 'json'>('grid');
   readonly selectedDb = signal('');
   readonly selectedSchema = signal('');
   readonly libraryOpen = signal(false);
   readonly libraryTab = signal<'history' | 'snippets'>('history');
+  readonly hasEditorSelection = signal(false);
   newSnippetName = '';
   private activeQueryId: string | null = null;
+
+  readonly statementCount = computed(() => countSqlStatements(this.sql(), this.dialect()));
 
   readonly dialect = computed<'mysql' | 'mariadb' | 'postgres' | 'sqlite'>(() => {
     const eng = this.auth.session()?.engine;
@@ -566,6 +687,7 @@ export class SqlTabComponent {
       this.workspace.sqlResultHeight();
       this.selectedResultIndex();
       this.response();
+      this.resultViewMode();
       queueMicrotask(() => {
         this.resultViewportRef()?.checkViewportSize();
       });
@@ -684,6 +806,48 @@ export class SqlTabComponent {
 
   private autoSelectedSchemaForDb: string | null = null;
 
+  runCurrent(): void {
+    const text = this.editorRef()?.getExecutableSql() ?? this.sql();
+    void this.run(text);
+  }
+
+  explainCurrent(): void {
+    const text = this.editorRef()?.getExecutableSql() ?? this.sql();
+    void this.explain(text);
+  }
+
+  isConnectionError(msg: string): boolean {
+    return isConnectionDroppedMessage(msg);
+  }
+
+  async reconnect(): Promise<void> {
+    if (typeof this.auth.reconnect !== 'function') {
+      return;
+    }
+    const sess = this.auth.session();
+    let fallbackReq = undefined;
+    if (sess?.connectionId && this.connectionStore) {
+      const saved = this.connectionStore.getById(sess.connectionId);
+      if (saved) {
+        const sshQuick =
+          !saved.ssh?.enabled ||
+          saved.ssh.authMethod === 'key_file' ||
+          saved.ssh.authMethod === 'agent' ||
+          saved.ssh.hasSavedSecret === true;
+        const hasPassword = saved.hasSavedPassword === true || saved.rememberPassword === true;
+        if (saved.engine === 'sqlite' || (sshQuick && hasPassword)) {
+          fallbackReq = buildLoginRequest(saved);
+        }
+      }
+    }
+    const res = await this.auth.reconnect(fallbackReq);
+    if (res === 'reconnected') {
+      this.error.set(null);
+    } else if (res === 'needs_credentials') {
+      this.connectionStore?.requestOpenManager(sess?.connectionId);
+    }
+  }
+
   async run(sqlText: string): Promise<void> {
     if (!sqlText.trim() || this.running()) {
       return;
@@ -719,6 +883,9 @@ export class SqlTabComponent {
     } catch (err: unknown) {
       const msg = extractApiError(err, 'Query execution failed');
       this.error.set(msg);
+      if (isConnectionDroppedError(err)) {
+        this.auth.markConnectionLost?.(msg);
+      }
       this.queryLibrary.recordHistory({
         database: this.selectedDb() || undefined,
         sql: sqlText,

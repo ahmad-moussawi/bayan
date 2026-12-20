@@ -126,6 +126,7 @@ export class SchemaStoreService {
   readonly openDbDialogSeq = signal(0);
   readonly createDbDialogSeq = signal(0);
   readonly dropDbDialogSeq = signal(0);
+  readonly dropDbTargetRequest = signal<string | null>(null);
 
   requestOpenDbDialog(): void {
     this.openDbDialogSeq.update((n) => n + 1);
@@ -135,7 +136,8 @@ export class SchemaStoreService {
     this.createDbDialogSeq.update((n) => n + 1);
   }
 
-  requestDropDbDialog(): void {
+  requestDropDbDialog(targetDb?: string): void {
+    this.dropDbTargetRequest.set(targetDb ?? null);
     this.dropDbDialogSeq.update((n) => n + 1);
   }
 

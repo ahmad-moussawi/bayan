@@ -110,4 +110,49 @@ describe('SqlEditorComponent', () => {
       expect(emitted).toEqual(['SELECT now();']);
     });
   });
+
+  it('runs only the statement at cursor on Ctrl+Enter, runs selection when selected, and emits runAllQuery on Ctrl+Shift+Enter', async () => {
+    const fixture = TestBed.createComponent(SqlEditorComponent);
+    const script = 'SELECT 1;\nSELECT 2;';
+    fixture.componentRef.setInput('value', script);
+    const emitted: string[] = [];
+    const emittedAll: string[] = [];
+    const selectionStates: boolean[] = [];
+    fixture.componentInstance.runQuery.subscribe((sql) => emitted.push(sql));
+    fixture.componentInstance.runAllQuery.subscribe((sql) => emittedAll.push(sql));
+    fixture.componentInstance.hasSelectionChange.subscribe((has) => selectionStates.push(has));
+
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const contentEl = fixture.nativeElement.querySelector('.cm-content') as HTMLElement;
+    // Default cursor is at offset 0 (first statement)
+    contentEl.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+    );
+    await vi.waitFor(() => {
+      expect(emitted).toEqual(['SELECT 1;']);
+    });
+
+    // Ctrl+Shift+Enter always emits the full script
+    contentEl.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    await vi.waitFor(() => {
+      expect(emittedAll).toEqual([script]);
+    });
+
+    // Selecting all causes getExecutableSql() / Ctrl+Enter to run the full selection
+    const view = (fixture.componentInstance as unknown as { view: { dispatch: (tr: unknown) => void } }).view;
+    view.dispatch({ selection: { anchor: 0, head: script.length } });
+    fixture.detectChanges();
+    expect(selectionStates[selectionStates.length - 1]).toBe(true);
+    expect(fixture.componentInstance.getExecutableSql()).toBe(script);
+  });
 });

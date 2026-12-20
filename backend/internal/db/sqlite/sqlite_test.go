@@ -886,4 +886,83 @@ func TestQueryColumnValuesAndFKLookup(t *testing.T) {
 	}
 }
 
+func TestSQLiteQueryRowsRawSelect(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "rawselect.db")
+	c := openTestSQLite(t, dbPath, true, false)
+	defer c.Close()
+
+	_, err := c.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL: `CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT NOT NULL, amount INTEGER NOT NULL);
+		INSERT INTO orders (id, status, amount) VALUES (1, 'paid', 100), (2, 'paid', 200), (3, 'open', 50);`,
+	}, nil)
+	if err != nil {
+		t.Fatalf("seed orders: %v", err)
+	}
+
+	// Custom projection + alias clears PrimaryKey and populates dynamic columns.
+	page, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database:  "main",
+		Table:     "orders",
+		Page:      1,
+		PageSize:  10,
+		RawSelect: "SELECT id, UPPER(status) AS upper_status",
+		RawWhere:  "amount >= 100",
+	})
+	if err != nil {
+		t.Fatalf("QueryRows rawSelect: %v", err)
+	}
+	if len(page.PrimaryKey) != 0 {
+		t.Fatalf("expected nil PrimaryKey with rawSelect, got %v", page.PrimaryKey)
+	}
+	if len(page.Columns) != 2 || page.Columns[0].Name != "id" || page.Columns[1].Name != "upper_status" {
+		t.Fatalf("unexpected columns: %+v", page.Columns)
+	}
+	if page.TotalRows != 2 || len(page.Rows) != 2 || page.Rows[0][1] != "PAID" {
+		t.Fatalf("unexpected rows/total: total=%d rows=%+v", page.TotalRows, page.Rows)
+	}
+
+	// DISTINCT wraps COUNT(*).
+	dist, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database:  "main",
+		Table:     "orders",
+		Page:      1,
+		PageSize:  10,
+		RawSelect: "DISTINCT status",
+	})
+	if err != nil {
+		t.Fatalf("QueryRows distinct: %v", err)
+	}
+	if dist.TotalRows != 2 || len(dist.Rows) != 2 {
+		t.Fatalf("distinct total=%d rows=%+v", dist.TotalRows, dist.Rows)
+	}
+
+	// Aggregate clamps TotalRows to actual row count on page 1.
+	agg, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database:  "main",
+		Table:     "orders",
+		Page:      1,
+		PageSize:  10,
+		RawSelect: "COUNT(*) AS cnt, SUM(amount) AS total_amount",
+	})
+	if err != nil {
+		t.Fatalf("QueryRows agg: %v", err)
+	}
+	if agg.TotalRows != 1 || len(agg.Rows) != 1 || agg.Rows[0][0] != int64(3) || agg.Rows[0][1] != int64(350) {
+		t.Fatalf("agg total=%d rows=%#v", agg.TotalRows, agg.Rows)
+	}
+
+	// Top-level FROM or semicolon rejected.
+	for _, bad := range []string{"id FROM orders", "id; DROP TABLE orders", "id -- comment", "SELECT"} {
+		if _, err := c.QueryRows(ctx, db.RowQueryRequest{
+			Database:  "main",
+			Table:     "orders",
+			RawSelect: bad,
+		}); err == nil {
+			t.Errorf("expected error for rawSelect=%q", bad)
+		}
+	}
+}
+
 func ptrString(s string) *string { return &s }

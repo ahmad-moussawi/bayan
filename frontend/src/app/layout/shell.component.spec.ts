@@ -78,7 +78,46 @@ describe('ShellComponent (SQLite session display & filtering)', () => {
     },
   ]);
 
+  const connectionLostSig = signal<string | null>(null);
+  const reconnectingSig = signal(false);
+  const reconnectSpy = vi.fn().mockResolvedValue('reconnected');
+  const clearLostSpy = vi.fn(() => connectionLostSig.set(null));
+
   beforeEach(async () => {
+    connectionLostSig.set(null);
+    reconnectingSig.set(false);
+    reconnectSpy.mockClear();
+    clearLostSpy.mockClear();
+    sessionSig.set({
+      id: 'sess-sqlite',
+      label: 'sample.sqlite',
+      engine: 'sqlite',
+      username: '',
+      database: '/data/sample.sqlite',
+      readOnly: false,
+      sshEnabled: false,
+      serverVersion: 'SQLite 3.47.0',
+      capabilities: {
+        engine: 'sqlite',
+        hierarchy: 'db-table',
+        identifierQuote: '"',
+        defaultPort: 0,
+        supportsUsers: false,
+        supportsProcessList: false,
+        supportsRoutines: false,
+        supportsExplain: true,
+        supportsShowDDL: true,
+      },
+    });
+    configSig.set({
+      mode: 'local',
+      readOnly: false,
+      version: '0.1',
+      connectionsStorage: 'file',
+      keychainAvailable: true,
+      supportedEngines: ['mysql', 'mariadb', 'postgres', 'sqlite'],
+      servers: [],
+    });
     if (!HTMLDialogElement.prototype.showModal) {
       HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
         this.open = true;
@@ -102,6 +141,11 @@ describe('ShellComponent (SQLite session display & filtering)', () => {
             connected: signal(true),
             session: sessionSig,
             error: signal(null),
+            connectionLost: connectionLostSig,
+            reconnecting: reconnectingSig,
+            reconnectSeq: signal(0),
+            reconnect: reconnectSpy,
+            clearConnectionLost: clearLostSpy,
             login: vi.fn().mockResolvedValue(true),
             logout: vi.fn().mockResolvedValue(undefined),
             testConnection: vi.fn(),
@@ -156,5 +200,43 @@ describe('ShellComponent (SQLite session display & filtering)', () => {
     configSig.set({ ...configSig(), mode: 'server' });
     fixture.detectChanges();
     expect(comp.filteredSavedConnections().map((c) => c.id)).toEqual(['c-pg']);
+  });
+
+  it('removes redundant top-bar quick buttons, shows connection-lost reconnect banner, and preserves tabs on same-connection reconnect', async () => {
+    const fixture = TestBed.createComponent(ShellComponent);
+    const comp = fixture.componentInstance;
+    fixture.detectChanges();
+
+    const hostEl: HTMLElement = fixture.nativeElement;
+    const header = hostEl.querySelector('header') as HTMLElement;
+    expect(header.querySelector('[title="New SQL Query"]')).toBeNull();
+    expect(header.querySelector('[aria-label="Import and Export"]')).toBeNull();
+    expect(header.querySelector('[aria-label="Server Admin and Metrics"]')).toBeNull();
+
+    // Open a SQL tab with unsaved SQL
+    comp.workspace.addSqlTab('main', 'SELECT 42;');
+    const mountKeyBefore = comp.workspaceMountKey();
+    fixture.detectChanges();
+
+    // Simulate connection drop
+    connectionLostSig.set('MySQL server has gone away');
+    fixture.detectChanges();
+
+    const banner = hostEl.querySelector('[data-testid="connection-lost-banner"]') as HTMLElement;
+    expect(banner).toBeTruthy();
+    expect(banner.textContent).toContain('Connection lost');
+    expect(header.textContent).toContain('Disconnected');
+
+    const reconnectBtn = hostEl.querySelector('[data-testid="reconnect-btn"]') as HTMLButtonElement;
+    reconnectBtn.click();
+    await fixture.whenStable();
+    expect(reconnectSpy).toHaveBeenCalledTimes(1);
+
+    // Simulate backend minting a new session ID for the same SQLite database path
+    sessionSig.set({ ...sessionSig()!, id: 'sess-sqlite-reconnected' });
+    fixture.detectChanges();
+
+    expect(comp.workspaceMountKey()).toBe(mountKeyBefore);
+    expect(comp.workspace.tabs().some((t) => t.kind === 'sql' && t.sql === 'SELECT 42;')).toBe(true);
   });
 });

@@ -435,3 +435,72 @@ func TestBuildWhereIncludeNullAndColumnValuesSQL(t *testing.T) {
 		t.Fatalf("lkArgs = %#v", lkArgs)
 	}
 }
+
+func TestValidateRawSelectAndBuildSQL(t *testing.T) {
+	schema := &db.TableSchema{
+		Database: "app",
+		Name:     "orders",
+		Columns: []db.ColumnInfo{
+			{Name: "id", Type: "bigint", Key: "PRI"},
+			{Name: "status", Type: "varchar(32)"},
+			{Name: "created_at", Type: "datetime"},
+		},
+	}
+
+	// Leading SELECT keyword is stripped; EXTRACT(... FROM ...) inside parens is allowed.
+	cleaned, err := validateRawSelect("SELECT id, EXTRACT(YEAR FROM created_at) AS yr")
+	if err != nil || cleaned != "id, EXTRACT(YEAR FROM created_at) AS yr" {
+		t.Fatalf("validateRawSelect valid = (%q, %v)", cleaned, err)
+	}
+
+	for _, bad := range []string{
+		"SELECT",
+		"id; DROP TABLE orders",
+		"id -- comment",
+		"id /* block */",
+		"id FROM other_table",
+		"id WHERE 1=1",
+		"id UNION SELECT 1",
+		"id LIMIT 1",
+		"id INTO OUTFILE '/tmp/x'",
+		"'unclosed",
+		"COUNT(id",
+	} {
+		if _, err := validateRawSelect(bad); err == nil {
+			t.Errorf("expected validateRawSelect(%q) to fail", bad)
+		}
+	}
+
+	// Normal custom SELECT keeps simple COUNT(*) and custom data projection.
+	countSQL, dataSQL, _, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:      1,
+		PageSize:  25,
+		RawSelect: "id, UPPER(status) AS upper_status",
+	})
+	if err != nil {
+		t.Fatalf("buildSelectRowsSQL custom err: %v", err)
+	}
+	if countSQL != "SELECT COUNT(*) FROM `app`.`orders`" {
+		t.Fatalf("countSQL = %q", countSQL)
+	}
+	if dataSQL != "SELECT id, UPPER(status) AS upper_status FROM `app`.`orders` LIMIT 25 OFFSET 0" {
+		t.Fatalf("dataSQL = %q", dataSQL)
+	}
+
+	// DISTINCT wraps COUNT(*).
+	distCount, distData, _, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:      1,
+		PageSize:  25,
+		RawSelect: "DISTINCT status",
+		RawWhere:  "id > 0",
+	})
+	if err != nil {
+		t.Fatalf("buildSelectRowsSQL distinct err: %v", err)
+	}
+	if distCount != "SELECT COUNT(*) FROM (SELECT DISTINCT status FROM `app`.`orders` WHERE (id > 0)) AS _bayan_cnt" {
+		t.Fatalf("distCount = %q", distCount)
+	}
+	if distData != "SELECT DISTINCT status FROM `app`.`orders` WHERE (id > 0) LIMIT 25 OFFSET 0" {
+		t.Fatalf("distData = %q", distData)
+	}
+}

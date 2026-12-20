@@ -260,6 +260,7 @@ export class DbApiService {
       sortColumn?: string;
       sortDir?: 'asc' | 'desc' | '';
       filters?: RowFilter[];
+      rawSelect?: string;
       rawWhere?: string;
     }
   ): Promise<RowPage> {
@@ -278,6 +279,9 @@ export class DbApiService {
     }
     if (opts.filters && opts.filters.length > 0) {
       params = params.set('filters', JSON.stringify(opts.filters));
+    }
+    if (opts.rawSelect && opts.rawSelect.trim() !== '') {
+      params = params.set('rawSelect', opts.rawSelect.trim());
     }
     if (opts.rawWhere && opts.rawWhere.trim() !== '') {
       params = params.set('rawWhere', opts.rawWhere.trim());

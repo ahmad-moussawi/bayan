@@ -171,22 +171,22 @@ const DEFAULT_SYSTEM_DATABASES = [
           }
         </div>
 
-        <div class="flex items-center justify-between pt-1">
-          <span class="text-[11px] text-[var(--text-muted)]">
-            {{ selectedDbs().size }} selected · double-click a database to open immediately
+        <div class="flex items-center justify-between gap-3 pt-1">
+          <span class="min-w-0 flex-1 text-[11px] text-[var(--text-muted)]">
+            {{ selectedDbs().size }} selected · double-click to open
           </span>
-          <div class="flex items-center gap-2">
+          <div class="flex shrink-0 items-center gap-2">
             <button
               type="button"
               (click)="closeOpenDbDialog()"
-              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
+              class="whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium"
             >
               Cancel
             </button>
             <button
               type="button"
               (click)="applyOpenSelection()"
-              class="rounded-md bg-[var(--accent)] px-3.5 py-1.5 font-semibold text-white hover:opacity-90 dark:text-slate-950"
+              class="whitespace-nowrap rounded-md bg-[var(--accent)] px-3.5 py-1.5 font-semibold text-white hover:opacity-90 dark:text-slate-950"
             >
               Open Selected
             </button>
@@ -644,13 +644,19 @@ export class DatabaseDialogsComponent {
     if (this.schemaStore.databases().length === 0) {
       await this.schemaStore.loadDatabases();
     }
+    const requestedTarget = this.schemaStore.dropDbTargetRequest?.() ?? null;
+    if (this.schemaStore.dropDbTargetRequest) {
+      this.schemaStore.dropDbTargetRequest.set(null);
+    }
     const active = this.schemaStore.activeDatabase();
     const nonSys = this.nonSystemDatabases();
     const sys = this.systemDatabases();
     const initialTarget =
-      active && !sys.has(active.toLowerCase())
-        ? active
-        : (nonSys[0]?.name ?? '');
+      requestedTarget && !sys.has(requestedTarget.toLowerCase())
+        ? requestedTarget
+        : active && !sys.has(active.toLowerCase())
+          ? active
+          : (nonSys[0]?.name ?? '');
 
     this.dropDbConfirmName = '';
     this.dropDbForce.set(false);

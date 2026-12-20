@@ -532,6 +532,7 @@ type RowQueryRequest struct {
 	SortColumn string      `json:"sortColumn,omitempty"`
 	SortDir    string      `json:"sortDir,omitempty"`
 	Filters    []RowFilter `json:"filters,omitempty"`
+	RawSelect  string      `json:"rawSelect,omitempty"`
 	RawWhere   string      `json:"rawWhere,omitempty"`
 }
 

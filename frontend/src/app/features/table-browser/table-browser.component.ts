@@ -22,15 +22,18 @@ import { FormsModule } from '@angular/forms';
 import {
   LucideArrowDown,
   LucideArrowUp,
+  LucideBraces,
   LucideChevronLeft,
   LucideChevronRight,
   LucideCode,
+  LucideColumns3,
   LucideListFilter,
   LucidePlus,
   LucideRedo2,
   LucideRefreshCw,
   LucideRotateCcw,
   LucideSave,
+  LucideTable,
   LucideTrash2,
   LucideUndo2,
 } from '@lucide/angular';
@@ -43,9 +46,15 @@ import {
   RowPage,
   TableSchema,
 } from '../../core/models/database.model';
-import { AuthService, extractApiError } from '../../core/services/auth.service';
+import {
+  AuthService,
+  extractApiError,
+  isConnectionDroppedMessage,
+} from '../../core/services/auth.service';
+import { ConnectionStoreService, buildLoginRequest } from '../../core/services/connection-store.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
+import { ThemeService } from '../../core/services/theme.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
 import {
   CellEditorKind,
@@ -61,6 +70,7 @@ import {
 } from './cell-editor.utils';
 import { ColumnFilterPopoverComponent } from './column-filter-popover.component';
 import { RowInspectorComponent } from './row-inspector.component';
+import { JsonResultViewerComponent } from '../../shared/json-result-viewer.component';
 import { WorkspaceBreadcrumbComponent } from '../../shared/workspace-breadcrumb.component';
 import { TableFilterBarComponent } from './table-filter-bar.component';
 import { TableOperationsComponent } from './table-operations.component';
@@ -102,6 +112,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
     CdkConnectedOverlay,
     FormsModule,
     WorkspaceBreadcrumbComponent,
+    JsonResultViewerComponent,
     RowInspectorComponent,
     ColumnFilterPopoverComponent,
     TableFilterBarComponent,
@@ -111,10 +122,13 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
     LucideTrash2,
     LucideArrowUp,
     LucideArrowDown,
+    LucideBraces,
     LucideChevronLeft,
     LucideChevronRight,
     LucideCode,
+    LucideColumns3,
     LucideListFilter,
+    LucideTable,
     LucideUndo2,
     LucideRedo2,
     LucideSave,
@@ -130,6 +144,46 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
       >
         @if (subView() === 'data') {
           <div breadcrumb-actions class="flex items-center gap-1.5">
+            <div
+              role="group"
+              aria-label="Data view mode"
+              data-testid="table-view-mode-toggle"
+              class="inline-flex h-6 items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
+            >
+              <button
+                type="button"
+                data-testid="table-view-grid-btn"
+                (click)="setDataViewMode('grid')"
+                [attr.aria-pressed]="dataViewMode() === 'grid'"
+                [class.bg-[var(--bg-panel)]]="dataViewMode() === 'grid'"
+                [class.text-[var(--text-primary)]]="dataViewMode() === 'grid'"
+                [class.font-semibold]="dataViewMode() === 'grid'"
+                [class.shadow-[var(--shadow-xs)]]="dataViewMode() === 'grid'"
+                [class.text-[var(--text-muted)]]="dataViewMode() !== 'grid'"
+                title="Grid view"
+                class="inline-flex h-5 items-center gap-1 rounded-sm px-1.5 text-[11px] hover:text-[var(--text-primary)]"
+              >
+                <svg lucideTable [size]="11"></svg>
+                <span>Grid</span>
+              </button>
+              <button
+                type="button"
+                data-testid="table-view-json-btn"
+                (click)="setDataViewMode('json')"
+                [attr.aria-pressed]="dataViewMode() === 'json'"
+                [class.bg-[var(--bg-panel)]]="dataViewMode() === 'json'"
+                [class.text-[var(--accent)]]="dataViewMode() === 'json'"
+                [class.font-semibold]="dataViewMode() === 'json'"
+                [class.shadow-[var(--shadow-xs)]]="dataViewMode() === 'json'"
+                [class.text-[var(--text-muted)]]="dataViewMode() !== 'json'"
+                title="JSON view"
+                class="inline-flex h-5 items-center gap-1 rounded-sm px-1.5 text-[11px] hover:text-[var(--text-primary)]"
+              >
+                <svg lucideBraces [size]="11"></svg>
+                <span>JSON</span>
+              </button>
+            </div>
+
             <button
               type="button"
               cdkOverlayOrigin
@@ -152,6 +206,21 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
 
             <button
               type="button"
+              data-testid="breadcrumb-raw-select-btn"
+              (click)="toggleRawSelectBar()"
+              [attr.aria-pressed]="activeRawSelect().trim().length > 0 || (filterBarRef()?.rawSelectOpen() ?? false)"
+              [class.border-[var(--accent)]]="activeRawSelect().trim().length > 0 || (filterBarRef()?.rawSelectOpen() ?? false)"
+              [class.bg-[var(--accent)]/10]="activeRawSelect().trim().length > 0 || (filterBarRef()?.rawSelectOpen() ?? false)"
+              [class.text-[var(--accent)]]="activeRawSelect().trim().length > 0 || (filterBarRef()?.rawSelectOpen() ?? false)"
+              title="Customize projected columns with raw SQL SELECT clause"
+              class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 font-mono text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            >
+              <svg lucideColumns3 [size]="12"></svg>
+              <span>SELECT</span>
+            </button>
+
+            <button
+              type="button"
               data-testid="breadcrumb-raw-where-btn"
               (click)="toggleRawWhereBar()"
               [attr.aria-pressed]="activeRawWhere().trim().length > 0 || (filterBarRef()?.rawWhereOpen() ?? false)"
@@ -168,45 +237,74 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
         }
       </app-workspace-breadcrumb>
       @if (error(); as err) {
-        <div class="border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-          {{ err }}
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+          <span class="min-w-0 break-words">{{ err }}</span>
+          @if (isConnectionError(err)) {
+            <button
+              type="button"
+              data-testid="table-reconnect-btn"
+              (click)="reconnectAndRetry()"
+              [disabled]="auth.reconnecting?.() ?? false"
+              class="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+            >
+              <svg lucideRefreshCw [size]="11" [class.animate-spin]="auth.reconnecting?.() ?? false"></svg>
+              <span>{{ (auth.reconnecting?.() ?? false) ? 'Reconnecting...' : 'Reconnect' }}</span>
+            </button>
+          }
         </div>
       }
 
       <div class="flex min-h-0 flex-1 overflow-hidden">
         <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
           @if (subView() === 'data') {
-            <!-- Collapsible Filter Chips + Raw SQL WHERE Row -->
+            <!-- Collapsible Filter Chips + Raw SQL SELECT / WHERE Row -->
             <app-table-filter-bar
               #filterBar
               [columns]="schema()?.columns ?? []"
               [filters]="activeFilters()"
+              [rawSelect]="activeRawSelect()"
               [rawWhere]="activeRawWhere()"
+              [tableName]="table()"
+              [dialect]="dialect()"
+              [editorSchema]="editorSchema()"
+              [dark]="themeService.isDark()"
               [pageColumns]="pageColumns()"
               [pageRows]="displayRows()"
               [fkHints]="fkHints()"
               [triggerOrigin]="filterTriggerRef()"
               (filtersChange)="onFiltersChange($event)"
+              (rawSelectChange)="onRawSelectChange($event)"
               (rawWhereChange)="onRawWhereChange($event)"
             />
 
-            <!-- Excel-like Fixed Column Data Grid -->
-            <div cdkScrollable class="min-h-0 flex-1 overflow-auto bg-[var(--bg-app)]">
-              @if (loading() && !rowPage()) {
-                <div class="p-6 text-xs text-[var(--text-muted)]">Loading rows...</div>
-              } @else if (rowPage(); as pageData) {
-                <table [style.width.px]="totalTableWidth()" class="table-fixed border-collapse text-left text-xs">
+            <!-- Excel-like Fixed Column Data Grid / JSON View -->
+            @if (loading() && !rowPage()) {
+              <div class="min-h-0 flex-1 overflow-auto bg-[var(--bg-app)] p-6 text-xs text-[var(--text-muted)]">
+                Loading rows...
+              </div>
+            } @else if (rowPage(); as pageData) {
+              @if (dataViewMode() === 'json') {
+                <app-json-result-viewer
+                  [columns]="pageData.columns"
+                  [rows]="displayRows()"
+                  [selectedRowIndex]="inspectedRowIndex()"
+                  emptyMessage="No rows found."
+                  (rowSelect)="onJsonRowSelect($event)"
+                />
+              } @else {
+                <div cdkScrollable class="min-h-0 flex-1 overflow-auto bg-[var(--bg-app)]">
+                  <table [style.width.px]="totalTableWidth()" class="table-fixed border-collapse text-left text-xs">
                   <colgroup>
-                    @if (!isReadOnly()) {
+                    @if (!isDataReadOnly()) {
                       <col style="width: 36px" />
                     }
-                    @for (col of pageData.columns; track col.name) {
+                    @for (col of pageData.columns; track $index) {
                       <col [style.width.px]="getColumnWidth(col)" />
                     }
                   </colgroup>
                   <thead class="sticky top-0 z-10 bg-[var(--bg-subtle)] shadow-[0_2px_6px_-2px_rgb(15_23_42/0.16),0_1px_0_var(--border-strong)]">
                     <tr>
-                      @if (!isReadOnly()) {
+                      @if (!isDataReadOnly()) {
                         <th class="border-r border-[var(--border-subtle)] px-2 py-2 text-center">
                           <input
                             type="checkbox"
@@ -216,7 +314,8 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                           />
                         </th>
                       }
-                      @for (col of pageData.columns; track col.name) {
+                      @for (col of pageData.columns; track $index) {
+                        @let sortable = isSchemaColumn(col.name);
                         @let colHasFilter = hasColumnFilter(col.name);
                         @let colPopoverOpen = openColumnFilter() === col.name;
                         <th
@@ -224,22 +323,31 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                           class="group relative overflow-hidden border-r border-[var(--border-subtle)] px-2 py-2 font-semibold select-none"
                         >
                           <div class="flex w-full min-w-0 items-center gap-1 pr-1.5">
-                            <button
-                              type="button"
-                              (click)="toggleSort(col.name)"
-                              class="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-[var(--accent)]"
-                            >
-                              <span class="truncate">{{ col.name }}</span>
-                              <span class="min-w-0 shrink truncate text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
-                              @if (sortColumn() === col.name) {
-                                @if (sortDir() === 'asc') {
-                                  <svg lucideArrowUp [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
-                                } @else {
-                                  <svg lucideArrowDown [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                            @if (sortable) {
+                              <button
+                                type="button"
+                                (click)="toggleSort(col.name)"
+                                class="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-[var(--accent)]"
+                              >
+                                <span class="truncate">{{ col.name }}</span>
+                                <span class="min-w-0 shrink truncate text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
+                                @if (sortColumn() === col.name) {
+                                  @if (sortDir() === 'asc') {
+                                    <svg lucideArrowUp [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                                  } @else {
+                                    <svg lucideArrowDown [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
+                                  }
                                 }
-                              }
-                            </button>
-                            @if (!col.isBinary) {
+                              </button>
+                            } @else {
+                              <div class="flex min-w-0 flex-1 items-center gap-1 text-left">
+                                <span class="truncate">{{ col.name }}</span>
+                                @if (col.type) {
+                                  <span class="min-w-0 shrink truncate text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
+                                }
+                              </div>
+                            }
+                            @if (!col.isBinary && sortable) {
                               <button
                                 type="button"
                                 cdkOverlayOrigin
@@ -272,7 +380,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                     @if (pageData.rows.length === 0) {
                       <tr>
                         <td
-                          [attr.colspan]="pageData.columns.length + (isReadOnly() ? 0 : 1)"
+                          [attr.colspan]="pageData.columns.length + (isDataReadOnly() ? 0 : 1)"
                           class="p-6 text-center text-[var(--text-muted)]"
                         >
                           No rows found.
@@ -284,7 +392,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                           [class.bg-[var(--accent)]/8]="inspectedRowIndex() === rowIdx"
                           class="h-7 cursor-pointer bg-[var(--bg-panel)] even:bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-elevated)]/70"
                         >
-                          @if (!isReadOnly()) {
+                          @if (!isDataReadOnly()) {
                             <td
                               (click)="$event.stopPropagation()"
                               class="h-7 border-r border-[var(--border-subtle)] px-2 py-0 text-center align-middle"
@@ -470,8 +578,9 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                     }
                   </tbody>
                 </table>
+                </div>
               }
-            </div>
+            }
 
             <!-- Excel-style Column Filter Overlay -->
             @if (openColumnFilter(); as activeCol) {
@@ -506,7 +615,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             }
 
             <!-- Pending Changes Sticky Batch Bar -->
-            @if (!isReadOnly() && pendingCount() > 0) {
+            @if (!isDataReadOnly() && pendingCount() > 0) {
               <div class="flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs">
                 <div class="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-300">
                   <span>
@@ -784,7 +893,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             [rowNumber]="inspectedRow() ? inspectedRow()!.rowIndex + 1 : 0"
             [totalPageRows]="rowPage()?.rows?.length ?? 0"
             [primaryKey]="rowPage()?.primaryKey ?? []"
-            [readOnly]="isReadOnly()"
+            [readOnly]="isDataReadOnly()"
             [saving]="saving()"
             [width]="workspace.rightPanelWidth()"
             (closePanel)="workspace.rightPanelOpen.set(false)"
@@ -853,7 +962,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
             <span>Refresh</span>
           </button>
 
-          @if (subView() === 'data' && !isReadOnly()) {
+          @if (subView() === 'data' && !isDataReadOnly()) {
             <button
               type="button"
               (click)="openInsertDialog()"
@@ -873,6 +982,13 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                 <span>Delete ({{ selectedCount() }})</span>
               </button>
             }
+          } @else if (subView() === 'data' && hasRawSelect()) {
+            <span
+              data-testid="custom-select-badge"
+              class="inline-flex items-center rounded border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+            >
+              Custom SELECT · Read-only
+            </span>
           }
         </div>
 
@@ -887,7 +1003,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
           @if (subView() === 'data' && rowPage(); as pageData) {
             <span class="h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true"></span>
             <span
-              [title]="!isReadOnly() ? 'Type / F2 / Dbl-click: Edit · Enter: Stage · ⌘S: Commit · ⌘Z: Undo · Esc: Cancel · Alt+0: NULL' : ''"
+              [title]="!isDataReadOnly() ? 'Type / F2 / Dbl-click: Edit · Enter: Stage · ⌘S: Commit · ⌘Z: Undo · Esc: Cancel · Alt+0: NULL' : ''"
               class="whitespace-nowrap"
             >
               Showing <strong class="text-[var(--text-primary)]">{{ rangeStart() }}–{{ rangeEnd() }}</strong>
@@ -1361,11 +1477,13 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
 })
 export class TableBrowserComponent {
   private readonly api = inject(DbApiService);
-  private readonly auth = inject(AuthService);
+  readonly auth = inject(AuthService);
+  private readonly connectionStore = inject(ConnectionStoreService, { optional: true });
   private readonly clipboard = inject(Clipboard);
   private readonly destroyRef = inject(DestroyRef);
   private readonly hostEl = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly schemaStore = inject(SchemaStoreService);
+  readonly themeService = inject(ThemeService);
   readonly workspace = inject(WorkspaceService);
 
   readonly tabId = input<string | undefined>(undefined);
@@ -1399,6 +1517,7 @@ export class TableBrowserComponent {
   readonly filterTriggerRef = viewChild<CdkOverlayOrigin>('filterTrigger');
 
   readonly subView = signal<'data' | 'structure' | 'operations'>('data');
+  readonly dataViewMode = signal<'grid' | 'json'>('grid');
   readonly schema = signal<TableSchema | null>(null);
   readonly rowPage = signal<RowPage | null>(null);
   readonly loading = signal(false);
@@ -1411,6 +1530,7 @@ export class TableBrowserComponent {
   readonly sortColumn = signal('');
   readonly sortDir = signal<'asc' | 'desc' | ''>('');
   readonly activeFilters = signal<RowFilter[]>([]);
+  readonly activeRawSelect = signal('');
   readonly activeRawWhere = signal('');
   readonly openColumnFilter = signal<string | null>(null);
   readonly openColumnFilterOrigin = signal<CdkOverlayOrigin | null>(null);
@@ -1464,6 +1584,21 @@ export class TableBrowserComponent {
   private pendingDropAlter: AlterTableRequest | null = null;
 
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
+  readonly hasRawSelect = computed(() => this.activeRawSelect().trim().length > 0);
+  readonly isDataReadOnly = computed(() => this.isReadOnly() || this.hasRawSelect());
+  readonly schemaColumnSet = computed(
+    () => new Set((this.schema()?.columns ?? []).map((c) => c.name))
+  );
+  readonly dialect = computed<'mysql' | 'mariadb' | 'postgres' | 'sqlite'>(() => {
+    const eng = this.auth.session()?.engine;
+    if (eng === 'postgres') return 'postgres';
+    if (eng === 'mariadb') return 'mariadb';
+    if (eng === 'sqlite') return 'sqlite';
+    return 'mysql';
+  });
+  readonly editorSchema = computed(() =>
+    this.schemaStore.getEditorSchema?.(this.database()) ?? {}
+  );
   readonly isPostgres = computed(
     () => this.auth.session()?.capabilities?.engine === 'postgres'
   );
@@ -1481,7 +1616,7 @@ export class TableBrowserComponent {
   readonly pageColumns = computed(() => this.rowPage()?.columns ?? []);
   readonly totalTableWidth = computed(() => {
     const cols = this.rowPage()?.columns ?? [];
-    const checkboxWidth = this.isReadOnly() ? 0 : 36;
+    const checkboxWidth = this.isDataReadOnly() ? 0 : 36;
     return checkboxWidth + cols.reduce((sum, col) => sum + this.getColumnWidth(col), 0);
   });
   readonly pendingCount = computed(() => Object.keys(this.pendingEdits()).length);
@@ -1553,6 +1688,7 @@ export class TableBrowserComponent {
   private destroyed = false;
   private fkTableEpoch = 0;
   private fkColSeq: Record<string, number> = {};
+  private lastReconnectSeq = 0;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
@@ -1572,6 +1708,7 @@ export class TableBrowserComponent {
         this.sortColumn.set('');
         this.sortDir.set('');
         this.activeFilters.set([]);
+        this.activeRawSelect.set('');
         this.activeRawWhere.set('');
         this.openColumnFilter.set(null);
         this.openColumnFilterOrigin.set(null);
@@ -1608,6 +1745,18 @@ export class TableBrowserComponent {
           this.inspectedRowIndex.set(0);
         }
       });
+    });
+
+    effect(() => {
+      const seq = this.auth.reconnectSeq?.() ?? 0;
+      if (seq > this.lastReconnectSeq) {
+        this.lastReconnectSeq = seq;
+        untracked(() => {
+          if (this.error()) {
+            void this.refresh();
+          }
+        });
+      }
     });
 
     effect(() => {
@@ -1711,6 +1860,52 @@ export class TableBrowserComponent {
     });
   }
 
+  setDataViewMode(mode: 'grid' | 'json'): void {
+    if (mode === 'json') {
+      if (this.editingCell()) {
+        this.stageActiveInlineEdit();
+      }
+      this.closeColumnFilter();
+    }
+    this.dataViewMode.set(mode);
+  }
+
+  onJsonRowSelect(rowIdx: number): void {
+    this.inspectedRowIndex.set(rowIdx);
+  }
+
+  isConnectionError(msg: string): boolean {
+    return isConnectionDroppedMessage(msg);
+  }
+
+  async reconnectAndRetry(): Promise<void> {
+    if (typeof this.auth.reconnect !== 'function') {
+      return;
+    }
+    const sess = this.auth.session();
+    let fallbackReq = undefined;
+    if (sess?.connectionId && this.connectionStore) {
+      const saved = this.connectionStore.getById(sess.connectionId);
+      if (saved) {
+        const sshQuick =
+          !saved.ssh?.enabled ||
+          saved.ssh.authMethod === 'key_file' ||
+          saved.ssh.authMethod === 'agent' ||
+          saved.ssh.hasSavedSecret === true;
+        const hasPassword = saved.hasSavedPassword === true || saved.rememberPassword === true;
+        if (saved.engine === 'sqlite' || (sshQuick && hasPassword)) {
+          fallbackReq = buildLoginRequest(saved);
+        }
+      }
+    }
+    const res = await this.auth.reconnect(fallbackReq);
+    if (res === 'reconnected') {
+      await this.refresh();
+    } else if (res === 'needs_credentials') {
+      this.connectionStore?.requestOpenManager(sess?.connectionId);
+    }
+  }
+
   async refresh(): Promise<void> {
     await this.loadAll(this.database(), this.table(), this.schemaName() || undefined);
   }
@@ -1728,6 +1923,7 @@ export class TableBrowserComponent {
           sortColumn: this.sortColumn(),
           sortDir: this.sortDir(),
           filters: this.activeFilters(),
+          rawSelect: this.activeRawSelect(),
           rawWhere: this.activeRawWhere(),
         }),
       ]);
@@ -1762,6 +1958,7 @@ export class TableBrowserComponent {
         sortColumn: this.sortColumn(),
         sortDir: this.sortDir(),
         filters: this.activeFilters(),
+        rawSelect: this.activeRawSelect(),
         rawWhere: this.activeRawWhere(),
       });
       this.rowPage.set(rowsRes);
@@ -1782,7 +1979,14 @@ export class TableBrowserComponent {
     }
   }
 
+  isSchemaColumn(colName: string): boolean {
+    return this.schemaColumnSet().has(colName);
+  }
+
   toggleSort(colName: string): void {
+    if (!this.isSchemaColumn(colName)) {
+      return;
+    }
     if (this.sortColumn() !== colName) {
       this.sortColumn.set(colName);
       this.sortDir.set('asc');
@@ -1802,6 +2006,16 @@ export class TableBrowserComponent {
     void this.loadRowsOnly();
   }
 
+  onRawSelectChange(rawSelect: string): void {
+    this.activeRawSelect.set(rawSelect);
+    this.page.set(1);
+    this.selectedRowIndices.set(new Set());
+    this.editingCell.set(null);
+    this.activeCell.set(null);
+    this.clearPendingState();
+    void this.loadRowsOnly();
+  }
+
   onRawWhereChange(rawWhere: string): void {
     this.activeRawWhere.set(rawWhere);
     this.page.set(1);
@@ -1811,6 +2025,11 @@ export class TableBrowserComponent {
   toggleFilterPopover(): void {
     this.closeColumnFilter();
     this.filterBarRef()?.toggleAddPopover();
+  }
+
+  toggleRawSelectBar(): void {
+    this.closeColumnFilter();
+    this.filterBarRef()?.toggleRawSelect();
   }
 
   toggleRawWhereBar(): void {
@@ -1874,7 +2093,7 @@ export class TableBrowserComponent {
 
   getCellTooltip(colMeta: ResultColumn, cell: unknown): string {
     const base =
-      !this.isReadOnly() && !colMeta.isBinary
+      !this.isDataReadOnly() && !colMeta.isBinary
         ? 'Type, press F2/Enter, or double-click to edit inline'
         : 'Click to inspect row';
     const hint = this.getCellFKHint(colMeta.name, cell);
@@ -2114,7 +2333,7 @@ export class TableBrowserComponent {
 
   onHostKeydown(event: KeyboardEvent): void {
     const mod = event.metaKey || event.ctrlKey;
-    if (!mod || this.isReadOnly() || this.subView() !== 'data') {
+    if (!mod || this.isDataReadOnly() || this.subView() !== 'data') {
       return;
     }
     const key = event.key.toLowerCase();
@@ -2316,7 +2535,7 @@ export class TableBrowserComponent {
   }
 
   onCellPaste(event: ClipboardEvent, rowIdx: number, colIdx: number): void {
-    if (this.isReadOnly() || this.isEditingCell(rowIdx, colIdx)) {
+    if (this.isDataReadOnly() || this.isEditingCell(rowIdx, colIdx)) {
       return;
     }
     const pageData = this.rowPage();
@@ -2384,7 +2603,7 @@ export class TableBrowserComponent {
     this.inspectedRowIndex.set(rowIdx);
     const pageData = this.rowPage();
     const col = pageData?.columns[colIdx];
-    if (!pageData || !col || this.isReadOnly() || col.isBinary) {
+    if (!pageData || !col || this.isDataReadOnly() || col.isBinary) {
       return;
     }
     if (event) {

@@ -16,6 +16,7 @@ import { Compartment, EditorState, Prec } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
+import { extractRunnableSql } from './sql-statement.utils';
 
 const lightEditorTheme = EditorView.theme(
   {
@@ -66,18 +67,34 @@ export class SqlEditorComponent {
   readonly dialect = input<'mysql' | 'mariadb' | 'postgres' | 'sqlite'>('mysql');
   readonly valueChange = output<string>();
   readonly runQuery = output<string>();
+  readonly runAllQuery = output<string>();
+  readonly hasSelectionChange = output<boolean>();
 
   private readonly themeCompartment = new Compartment();
   private readonly sqlCompartment = new Compartment();
   private view: EditorView | null = null;
   private updatingFromEditor = false;
+  private lastHasSelection = false;
+
+  getExecutableSql(): string {
+    if (!this.view) {
+      return extractRunnableSql(this.value(), 0, 0, this.dialect());
+    }
+    const sel = this.view.state.selection.main;
+    return extractRunnableSql(this.view.state.doc.toString(), sel.from, sel.to, this.dialect());
+  }
 
   constructor() {
     afterNextRender(() => {
       const container = this.host().nativeElement;
 
-      const runQueryBinding = (editorView: EditorView) => {
-        this.runQuery.emit(editorView.state.doc.toString());
+      const runQueryBinding = () => {
+        this.runQuery.emit(this.getExecutableSql());
+        return true;
+      };
+
+      const runAllQueryBinding = (editorView: EditorView) => {
+        this.runAllQuery.emit(editorView.state.doc.toString());
         return true;
       };
 
@@ -86,6 +103,9 @@ export class SqlEditorComponent {
         extensions: [
           Prec.highest(
             keymap.of([
+              { key: 'Mod-Shift-Enter', preventDefault: true, run: runAllQueryBinding },
+              { key: 'Ctrl-Shift-Enter', preventDefault: true, run: runAllQueryBinding },
+              { key: 'Meta-Shift-Enter', preventDefault: true, run: runAllQueryBinding },
               { key: 'Mod-Enter', preventDefault: true, run: runQueryBinding },
               { key: 'Ctrl-Enter', preventDefault: true, run: runQueryBinding },
               { key: 'Meta-Enter', preventDefault: true, run: runQueryBinding },
@@ -107,6 +127,16 @@ export class SqlEditorComponent {
               this.updatingFromEditor = true;
               this.valueChange.emit(update.state.doc.toString());
               this.updatingFromEditor = false;
+            }
+            if (update.selectionSet || update.docChanged) {
+              const sel = update.state.selection.main;
+              const hasSel =
+                sel.from !== sel.to &&
+                update.state.doc.sliceString(sel.from, sel.to).trim().length > 0;
+              if (hasSel !== this.lastHasSelection) {
+                this.lastHasSelection = hasSel;
+                this.hasSelectionChange.emit(hasSel);
+              }
             }
           }),
         ],

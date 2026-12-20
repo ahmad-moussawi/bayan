@@ -29,6 +29,7 @@ import {
   ResultColumn,
   RowFilter,
 } from '../../core/models/database.model';
+import { SqlClauseInputComponent } from '../../shared/sql-clause-input.component';
 
 interface FilterOperatorDef {
   op: string;
@@ -142,6 +143,7 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
     FormsModule,
     CdkOverlayOrigin,
     CdkConnectedOverlay,
+    SqlClauseInputComponent,
     LucideCode,
     LucidePlus,
     LucideX,
@@ -416,6 +418,53 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
         </div>
       }
 
+        <!-- Inline Raw SQL SELECT Editor -->
+        @if (rawSelectOpen() || rawSelect().trim().length > 0) {
+          <div
+            data-testid="raw-select-editor"
+            class="flex min-w-64 flex-1 items-center gap-1.5 rounded-md border bg-[var(--bg-panel)] px-2 py-1 text-xs shadow-xs"
+            [class.border-[var(--accent)]]="rawSelect().trim().length > 0"
+            [class.border-[var(--border-strong)]]="rawSelect().trim().length === 0"
+          >
+            <span class="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[var(--accent)]">
+              SELECT
+            </span>
+            <app-sql-clause-input
+              #rawSelectInput
+              data-testid="raw-select-input"
+              [value]="rawSelectDraft()"
+              [dialect]="dialect()"
+              [tableName]="tableName()"
+              [columns]="columns()"
+              [editorSchema]="editorSchema()"
+              [dark]="dark()"
+              placeholderText="e.g. id, UPPER(status) AS status"
+              ariaLabel="Raw SQL SELECT clause"
+              (valueChange)="rawSelectDraft.set($event)"
+              (submitClause)="applyRawSelect()"
+              (escapeClause)="onRawSelectEscape()"
+            />
+            <button
+              type="button"
+              data-testid="raw-select-apply"
+              (click)="applyRawSelect()"
+              [disabled]="rawSelectDraft().trim() === rawSelect().trim() && rawSelectDraft().trim() !== ''"
+              class="inline-flex h-5 shrink-0 items-center rounded bg-[var(--accent)] px-2 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40 dark:text-slate-950"
+            >
+              Apply
+            </button>
+            <button
+              type="button"
+              (click)="clearRawSelect()"
+              title="Clear SQL SELECT clause"
+              aria-label="Clear SQL SELECT clause"
+              class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+            >
+              <svg lucideX [size]="12"></svg>
+            </button>
+          </div>
+        }
+
         <!-- Inline Raw SQL WHERE Editor -->
         @if (rawWhereOpen() || rawWhere().trim().length > 0) {
           <div
@@ -427,18 +476,20 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
             <span class="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[var(--accent)]">
               WHERE
             </span>
-            <input
+            <app-sql-clause-input
               #rawWhereInput
               data-testid="raw-where-input"
-              [ngModel]="rawWhereDraft()"
-              (ngModelChange)="rawWhereDraft.set($event)"
-              (keydown.enter)="applyRawWhere()"
-              (keydown.escape)="onRawWhereEscape()"
-              name="rawWhereInput"
-              type="text"
-              placeholder="e.g. id > 5 or id < 100"
-              aria-label="Raw SQL WHERE clause"
-              class="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+              [value]="rawWhereDraft()"
+              [dialect]="dialect()"
+              [tableName]="tableName()"
+              [columns]="columns()"
+              [editorSchema]="editorSchema()"
+              [dark]="dark()"
+              placeholderText="e.g. id > 5 OR id < 100"
+              ariaLabel="Raw SQL WHERE clause"
+              (valueChange)="rawWhereDraft.set($event)"
+              (submitClause)="applyRawWhere()"
+              (escapeClause)="onRawWhereEscape()"
             />
             <button
               type="button"
@@ -461,7 +512,7 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
           </div>
         }
 
-        @if (filters().length > 0 || rawWhere().trim().length > 0) {
+        @if (filters().length > 0 || rawSelect().trim().length > 0 || rawWhere().trim().length > 0) {
           <button
             type="button"
             (click)="clearAll()"
@@ -698,34 +749,48 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
 export class TableFilterBarComponent {
   readonly columns = input.required<ColumnInfo[]>();
   readonly filters = input.required<RowFilter[]>();
+  readonly rawSelect = input<string>('');
   readonly rawWhere = input<string>('');
+  readonly tableName = input<string>('');
+  readonly dialect = input<'mysql' | 'mariadb' | 'postgres' | 'sqlite'>('mysql');
+  readonly editorSchema = input<Record<string, readonly string[]>>({});
+  readonly dark = input<boolean>(false);
   readonly pageColumns = input<ResultColumn[]>([]);
   readonly pageRows = input<unknown[][]>([]);
   readonly fkHints = input<Record<string, Record<string, string>>>({});
   readonly triggerOrigin = input<CdkOverlayOrigin | undefined>(undefined);
 
   readonly filtersChange = output<RowFilter[]>();
+  readonly rawSelectChange = output<string>();
   readonly rawWhereChange = output<string>();
 
   private readonly colSearchInputRef = viewChild<ElementRef<HTMLInputElement>>('colSearchInput');
   private readonly addValueInputRef = viewChild<ElementRef<HTMLInputElement>>('addValueInput');
   private readonly chipValueInputRef = viewChild<ElementRef<HTMLInputElement>>('chipValueInput');
-  private readonly rawWhereInputRef = viewChild<ElementRef<HTMLInputElement>>('rawWhereInput');
+  private readonly rawSelectInputRef = viewChild<SqlClauseInputComponent>('rawSelectInput');
+  private readonly rawWhereInputRef = viewChild<SqlClauseInputComponent>('rawWhereInput');
 
   readonly operatorCatalog = FILTER_OPERATORS;
   readonly positions = DROPDOWN_POSITIONS;
 
-  // Raw SQL WHERE bar state
+  // Raw SQL SELECT / WHERE bar state
+  readonly rawSelectOpen = signal(false);
+  readonly rawSelectDraft = signal('');
   readonly rawWhereOpen = signal(false);
   readonly rawWhereDraft = signal('');
   readonly hasVisibleRow = computed(
     () =>
       this.filters().length > 0 ||
+      this.rawSelectOpen() ||
+      this.rawSelect().trim().length > 0 ||
       this.rawWhereOpen() ||
       this.rawWhere().trim().length > 0
   );
 
   constructor() {
+    effect(() => {
+      this.rawSelectDraft.set(this.rawSelect());
+    });
     effect(() => {
       this.rawWhereDraft.set(this.rawWhere());
     });
@@ -883,10 +948,52 @@ export class TableFilterBarComponent {
     this.addPopoverOpen.set(false);
   }
 
+  openRawSelect(): void {
+    this.closeAllPopovers();
+    this.rawSelectOpen.set(true);
+    setTimeout(() => this.rawSelectInputRef()?.focus(), 0);
+  }
+
+  toggleRawSelect(): void {
+    if (this.rawSelectOpen() && this.rawSelect().trim() === '' && this.rawSelectDraft().trim() === '') {
+      this.rawSelectOpen.set(false);
+      return;
+    }
+    this.openRawSelect();
+  }
+
+  applyRawSelect(): void {
+    const trimmed = this.rawSelectDraft().trim();
+    this.rawSelectDraft.set(trimmed);
+    if (!trimmed) {
+      this.clearRawSelect();
+      return;
+    }
+    this.rawSelectOpen.set(true);
+    this.rawSelectChange.emit(trimmed);
+  }
+
+  clearRawSelect(): void {
+    const hadActive = this.rawSelect().trim() !== '';
+    this.rawSelectDraft.set('');
+    this.rawSelectOpen.set(false);
+    if (hadActive) {
+      this.rawSelectChange.emit('');
+    }
+  }
+
+  onRawSelectEscape(): void {
+    if (this.rawSelect().trim() === '' && this.rawSelectDraft().trim() === '') {
+      this.rawSelectOpen.set(false);
+    } else {
+      this.rawSelectDraft.set(this.rawSelect());
+    }
+  }
+
   openRawWhere(): void {
     this.closeAllPopovers();
     this.rawWhereOpen.set(true);
-    setTimeout(() => this.rawWhereInputRef()?.nativeElement.focus(), 0);
+    setTimeout(() => this.rawWhereInputRef()?.focus(), 0);
   }
 
   toggleRawWhere(): void {
@@ -932,6 +1039,8 @@ export class TableFilterBarComponent {
 
   resetUiState(): void {
     this.closeAllPopovers();
+    this.rawSelectOpen.set(false);
+    this.rawSelectDraft.set('');
     this.rawWhereOpen.set(false);
     this.rawWhereDraft.set('');
   }
@@ -1316,6 +1425,7 @@ export class TableFilterBarComponent {
     if (this.filters().length > 0) {
       this.filtersChange.emit([]);
     }
+    this.clearRawSelect();
     this.clearRawWhere();
   }
 

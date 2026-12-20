@@ -29,9 +29,10 @@ import {
   LucidePanelLeft,
   LucidePanelRight,
   LucidePlug,
-  LucidePlus,
+  LucideRefreshCw,
   LucideSearch,
   LucideShield,
+  LucideWifiOff,
   LucideX,
 } from '@lucide/angular';
 import {
@@ -96,11 +97,12 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
     LucidePanelLeft,
     LucidePanelRight,
     LucidePlug,
+    LucideRefreshCw,
     LucideSearch,
     LucideArrowLeftRight,
     LucideShield,
     LucideLogOut,
-    LucidePlus,
+    LucideWifiOff,
     LucideX,
     LucideChevronDown,
     LucideCircleAlert,
@@ -121,7 +123,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
             [title]="'Bayan' + (configService.config()?.version ? ' v' + configService.config()!.version : '')"
             class="flex shrink-0 items-center gap-1.5"
           >
-            <span class="inline-flex h-6 w-6 items-center justify-center rounded bg-[var(--accent)] text-white dark:text-slate-950">
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded bg-gradient-to-br from-indigo-500 via-blue-500 to-cyan-500 text-white shadow-xs">
               <svg
                 class="h-4 w-4"
                 viewBox="0 0 24 24"
@@ -160,11 +162,23 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
               title="Switch connection & actions (Cmd/Ctrl+Shift+K)"
               class="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-xs hover:bg-[var(--bg-elevated)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
             >
-              <span [class]="'h-2 w-2 shrink-0 rounded-full ' + connColorClass(activeSessionColor())"></span>
+              <span
+                [class]="
+                  'h-2 w-2 shrink-0 rounded-full ' +
+                  (connectionLostMessage()
+                    ? 'animate-pulse bg-rose-500'
+                    : connColorClass(activeSessionColor()))
+                "
+              ></span>
               <app-db-engine-icon [engine]="sess.engine" [size]="14" class="shrink-0" />
               <span class="max-w-36 truncate font-mono text-[11px] font-medium xl:max-w-44">
                 {{ sessionDisplayLabel(sess) }}
               </span>
+              @if (connectionLostMessage()) {
+                <span class="inline-flex shrink-0 items-center rounded bg-rose-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                  Disconnected
+                </span>
+              }
               @if (schemaStore.activeDatabase()) {
                 <span class="hidden max-w-24 truncate font-mono text-[11px] text-[var(--text-muted)] xl:inline">
                   / {{ schemaStore.activeDatabase() }}
@@ -457,41 +471,6 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
               <svg lucideSearch [size]="14"></svg>
             </button>
 
-            <button
-              type="button"
-              ngToolbarWidget
-              (click)="workspace.addSqlTab(schemaStore.activeDatabase() || undefined)"
-              title="New SQL Query"
-              class="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-xs font-medium hover:bg-[var(--bg-elevated)]"
-            >
-              <svg lucidePlus [size]="13"></svg>
-              <span class="hidden sm:inline">SQL</span>
-            </button>
-
-            <button
-              type="button"
-              ngToolbarWidget
-              (click)="workspace.openTransferTab(schemaStore.activeDatabase() || undefined)"
-              title="Import / Export"
-              aria-label="Import and Export"
-              class="hidden h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-elevated)] sm:inline-flex"
-            >
-              <svg lucideArrowLeftRight [size]="14"></svg>
-            </button>
-
-            <button
-              type="button"
-              ngToolbarWidget
-              (click)="workspace.openAdminTab()"
-              title="Server Admin & Metrics"
-              aria-label="Server Admin and Metrics"
-              class="hidden h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-elevated)] sm:inline-flex"
-            >
-              <svg lucideShield [size]="14"></svg>
-            </button>
-
-            <span class="h-4 w-px bg-[var(--border-subtle)]" aria-hidden="true"></span>
-
             <!-- Adjacent Panel Toggle Pair -->
             <div
               role="group"
@@ -532,6 +511,49 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
           </div>
         }
       </header>
+
+      @if (authService.connected() && connectionLostMessage(); as lostMsg) {
+        <div
+          role="alert"
+          data-testid="connection-lost-banner"
+          class="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/35 bg-rose-500/12 px-3 py-1.5 text-xs text-rose-800 dark:text-rose-200"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <svg lucideWifiOff [size]="14" class="shrink-0 text-rose-600 dark:text-rose-400"></svg>
+            <span class="shrink-0 font-semibold">Connection lost</span>
+            <span class="min-w-0 truncate font-mono text-[11px] opacity-90" [title]="lostMsg">
+              {{ lostMsg }}
+            </span>
+          </div>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="reconnect-btn"
+              (click)="reconnectNow()"
+              [disabled]="authService.reconnecting?.() ?? false"
+              class="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded bg-rose-600 px-2.5 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              <svg lucideRefreshCw [size]="11" [class.animate-spin]="authService.reconnecting?.() ?? false"></svg>
+              <span>{{ (authService.reconnecting?.() ?? false) ? 'Reconnecting...' : 'Reconnect' }}</span>
+            </button>
+            <button
+              type="button"
+              (click)="openConnectionManager(authService.session()?.connectionId)"
+              class="h-6 whitespace-nowrap rounded border border-rose-500/35 bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+            >
+              Edit Connection
+            </button>
+            <button
+              type="button"
+              (click)="authService.clearConnectionLost?.()"
+              aria-label="Dismiss connection lost banner"
+              class="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-rose-500/15"
+            >
+              <svg lucideX [size]="13"></svg>
+            </button>
+          </div>
+        </div>
+      }
 
       <!-- Body -->
       @if (authService.checking()) {
@@ -687,12 +709,16 @@ export class ShellComponent {
   private readonly paletteRef = viewChild<CommandPaletteComponent>('palette');
   private readonly connFilterInputRef = viewChild<ElementRef<HTMLInputElement>>('connFilterInput');
   private readonly syncedSessionId = signal<string | null>(null);
+  private syncedPersistenceKey: string | null = null;
+  readonly workspaceMountKey = signal<string | null>(null);
   private hasAutoOpenedModal = false;
 
   readonly workspaceSessionIds = computed(() => {
-    const id = this.syncedSessionId();
-    return id ? [id] : [];
+    const key = this.workspaceMountKey();
+    return key ? [key] : [];
   });
+
+  readonly connectionLostMessage = computed(() => this.authService.connectionLost?.() ?? null);
 
   readonly connMenuOpen = signal(false);
   readonly connSearch = signal('');
@@ -747,6 +773,8 @@ export class ShellComponent {
         if (!sess) {
           if (this.syncedSessionId() !== null) {
             this.syncedSessionId.set(null);
+            this.syncedPersistenceKey = null;
+            this.workspaceMountKey.set(null);
             this.schemaStore.reset();
             this.workspace.resetOnDisconnect();
             this.connectionStore.setActiveConnectionId(null);
@@ -759,14 +787,26 @@ export class ShellComponent {
         }
 
         if (sess.id !== this.syncedSessionId()) {
-          this.workspace.resetOnDisconnect();
-          this.connectionStore.setActiveConnectionId(sess.connectionId ?? null);
-          void this.schemaStore.activateSession(
-            sess.id,
-            sessionPersistenceKey(sess),
-            sess.database || undefined
-          );
-          this.syncedSessionId.set(sess.id);
+          const nextKey = sessionPersistenceKey(sess);
+          if (this.syncedPersistenceKey !== null && nextKey === this.syncedPersistenceKey) {
+            // Same connection reconnected with a new session ID: preserve open workspace tabs.
+            this.syncedSessionId.set(sess.id);
+            this.connectionStore.setActiveConnectionId(sess.connectionId ?? null);
+            if (this.schemaStore.databases().length === 0) {
+              void this.schemaStore.loadDatabases(sess.database || undefined);
+            }
+          } else {
+            this.workspace.resetOnDisconnect();
+            this.syncedPersistenceKey = nextKey;
+            this.workspaceMountKey.set(sess.id);
+            this.connectionStore.setActiveConnectionId(sess.connectionId ?? null);
+            void this.schemaStore.activateSession(
+              sess.id,
+              nextKey,
+              sess.database || undefined
+            );
+            this.syncedSessionId.set(sess.id);
+          }
         }
       });
     });
@@ -974,6 +1014,29 @@ export class ShellComponent {
 
   openPalette(): void {
     this.paletteRef()?.open();
+  }
+
+  async reconnectNow(): Promise<void> {
+    const sess = this.authService.session();
+    let fallbackReq = undefined;
+    if (sess?.connectionId) {
+      const saved = this.connectionStore.getById(sess.connectionId);
+      if (saved) {
+        const sshQuick =
+          !saved.ssh?.enabled ||
+          saved.ssh.authMethod === 'key_file' ||
+          saved.ssh.authMethod === 'agent' ||
+          saved.ssh.hasSavedSecret === true;
+        const hasPassword = saved.hasSavedPassword === true || saved.rememberPassword === true;
+        if (saved.engine === 'sqlite' || (sshQuick && hasPassword)) {
+          fallbackReq = buildLoginRequest(saved);
+        }
+      }
+    }
+    const result = await this.authService.reconnect(fallbackReq);
+    if (result === 'needs_credentials') {
+      this.connectionStore.requestOpenManager(sess?.connectionId);
+    }
   }
 
   async disconnect(): Promise<void> {

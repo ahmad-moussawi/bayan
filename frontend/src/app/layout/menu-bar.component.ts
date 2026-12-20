@@ -427,8 +427,12 @@ import { WorkspaceService } from '../core/services/workspace.service';
               <kbd class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono">Cmd / Ctrl + K</kbd>
             </li>
             <li class="flex justify-between gap-4">
-              <span class="text-[var(--text-muted)]">Run SQL Query</span>
+              <span class="text-[var(--text-muted)]">Run Query at Cursor / Selection</span>
               <kbd class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono">Cmd / Ctrl + Enter</kbd>
+            </li>
+            <li class="flex justify-between gap-4">
+              <span class="text-[var(--text-muted)]">Run All Queries</span>
+              <kbd class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono">Cmd / Ctrl + Shift + Enter</kbd>
             </li>
             <li class="flex justify-between gap-4">
               <span class="text-[var(--text-muted)]">Inspect Row (Vertical)</span>

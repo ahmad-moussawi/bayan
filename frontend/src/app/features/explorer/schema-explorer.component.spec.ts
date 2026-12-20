@@ -200,6 +200,60 @@ describe('SchemaExplorerComponent', () => {
       expect(activeTab?.sql).toContain('FROM `app`.`orders`');
     });
   });
+
+  it('opens a database context menu on right-click with overview, SQL, refresh, transfer, and drop actions', async () => {
+    const fixture = TestBed.createComponent(SchemaExplorerComponent);
+    const workspace = TestBed.inject(WorkspaceService);
+    const schemaStore = TestBed.inject(SchemaStoreService);
+    const refreshSpy = vi.spyOn(schemaStore, 'refreshDatabase').mockResolvedValue(undefined);
+    const dropSpy = vi.spyOn(schemaStore, 'requestDropDbDialog');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const hostEl: HTMLElement = fixture.nativeElement;
+    const dbRow = hostEl.querySelector('[data-tree-db="app"]') as HTMLElement;
+    expect(dbRow).toBeTruthy();
+
+    dbRow.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 90 })
+    );
+    fixture.detectChanges();
+
+    const dbMenu = hostEl.querySelector('[data-testid="db-context-menu"]') as HTMLElement;
+    expect(dbMenu).toBeTruthy();
+    expect(dbMenu.textContent).toContain('Tables & Sizes');
+    expect(dbMenu.textContent).toContain('New SQL Query');
+    expect(dbMenu.textContent).toContain('Create Table...');
+    expect(dbMenu.textContent).toContain('Refresh Database');
+    expect(dbMenu.textContent).toContain('Import / Export...');
+    expect(dbMenu.textContent).toContain('Copy Name');
+    expect(dbMenu.textContent).toContain('Drop Database...');
+
+    const clickItem = (label: string) => {
+      const btn = Array.from(
+        hostEl.querySelectorAll('[data-testid="db-context-menu"] [role="menuitem"]')
+      ).find((el) => el.textContent?.includes(label)) as HTMLButtonElement;
+      expect(btn).toBeTruthy();
+      btn.click();
+      fixture.detectChanges();
+    };
+
+    clickItem('New SQL Query');
+    expect(workspace.tabs().some((t) => t.kind === 'sql' && t.database === 'app')).toBe(true);
+
+    // Re-open via "..." button and trigger Refresh Database
+    const menuBtn = hostEl.querySelector('[data-testid="db-menu-btn-app"]') as HTMLButtonElement;
+    menuBtn.click();
+    fixture.detectChanges();
+    clickItem('Refresh Database');
+    expect(refreshSpy).toHaveBeenCalledWith('app');
+
+    // Re-open and trigger Drop Database (pre-targeting 'app')
+    menuBtn.click();
+    fixture.detectChanges();
+    clickItem('Drop Database...');
+    expect(dropSpy).toHaveBeenCalledWith('app');
+  });
 });
 
 describe('SchemaExplorerComponent (PostgreSQL 3-level)', () => {

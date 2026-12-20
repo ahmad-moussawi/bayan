@@ -6,40 +6,43 @@
 :root {
   color-scheme: light dark;
 
-  --bg-app-light: #eef2f7;
-  --bg-app-dark: #070b14;
+  --bg-app-light: #f3f6fc;
+  --bg-app-dark: #090e1c;
   --bg-panel-light: #ffffff;
-  --bg-panel-dark: #11192b;
-  --bg-subtle-light: #f4f7fb;
-  --bg-subtle-dark: #151f33;
-  --bg-elevated-light: #e4eaf3;
-  --bg-elevated-dark: #1c2840;
-  --border-subtle-light: #cbd5e1;
-  --border-subtle-dark: #2c3b57;
-  --border-strong-light: #94a3b8;
-  --border-strong-dark: #435678;
+  --bg-panel-dark: #11182d;
+  --bg-subtle-light: #f8faff;
+  --bg-subtle-dark: #16213d;
+  --bg-elevated-light: #e8efff;
+  --bg-elevated-dark: #202f54;
+  --bg-row-alt-light: #f5f8ff;
+  --bg-row-alt-dark: #141e36;
+  --border-subtle-light: #d4dff2;
+  --border-subtle-dark: #2b3f6b;
+  --border-strong-light: #97add6;
+  --border-strong-dark: #456099;
   --text-primary-light: #0f172a;
-  --text-primary-dark: #f1f5f9;
+  --text-primary-dark: #f8fafc;
   --text-muted-light: #475569;
-  --text-muted-dark: #9fb0c9;
-  --accent-light: #2563eb;
+  --text-muted-dark: #9eb2d4;
+  --accent-light: #4f46e5;
   --accent-dark: #38bdf8;
-  --scrollbar-track-light: #eef2f7;
-  --scrollbar-track-dark: #0b1120;
-  --scrollbar-thumb-light: #b6c3d4;
-  --scrollbar-thumb-dark: #334566;
-  --chrome-strip-bg-light: #dde5f0;
-  --chrome-strip-bg-dark: #090e1a;
-  --chrome-tab-bg-light: #e8eef6;
-  --chrome-tab-bg-dark: #0d1424;
-  --chrome-tab-hover-bg-light: #f4f7fb;
-  --chrome-tab-hover-bg-dark: #141e33;
+  --scrollbar-track-light: #eef2fb;
+  --scrollbar-track-dark: #0b1224;
+  --scrollbar-thumb-light: #b2c1e0;
+  --scrollbar-thumb-dark: #364d7d;
+  --chrome-strip-bg-light: #e1e9fa;
+  --chrome-strip-bg-dark: #0b1224;
+  --chrome-tab-bg-light: #edf2fd;
+  --chrome-tab-bg-dark: #131d36;
+  --chrome-tab-hover-bg-light: #f7faff;
+  --chrome-tab-hover-bg-dark: #1c2a4d;
 
   /* Light defaults */
   --bg-app: var(--bg-app-light);
   --bg-panel: var(--bg-panel-light);
   --bg-subtle: var(--bg-subtle-light);
   --bg-elevated: var(--bg-elevated-light);
+  --bg-row-alt: var(--bg-row-alt-light);
   --border-subtle: var(--border-subtle-light);
   --border-strong: var(--border-strong-light);
   --text-primary: var(--text-primary-light);
@@ -66,6 +69,7 @@
     --bg-panel: var(--bg-panel-dark);
     --bg-subtle: var(--bg-subtle-dark);
     --bg-elevated: var(--bg-elevated-dark);
+    --bg-row-alt: var(--bg-row-alt-dark);
     --border-subtle: var(--border-subtle-dark);
     --border-strong: var(--border-strong-dark);
     --text-primary: var(--text-primary-dark);
@@ -94,6 +98,7 @@
     --bg-panel: var(--bg-panel-dark);
     --bg-subtle: var(--bg-subtle-dark);
     --bg-elevated: var(--bg-elevated-dark);
+    --bg-row-alt: var(--bg-row-alt-dark);
     --border-subtle: var(--border-subtle-dark);
     --border-strong: var(--border-strong-dark);
     --text-primary: var(--text-primary-dark);
@@ -121,6 +126,7 @@
     --bg-panel: var(--bg-panel-light);
     --bg-subtle: var(--bg-subtle-light);
     --bg-elevated: var(--bg-elevated-light);
+    --bg-row-alt: var(--bg-row-alt-light);
     --border-subtle: var(--border-subtle-light);
     --border-strong: var(--border-strong-light);
     --text-primary: var(--text-primary-light);
@@ -147,6 +153,7 @@
     --bg-panel: light-dark(var(--bg-panel-light), var(--bg-panel-dark));
     --bg-subtle: light-dark(var(--bg-subtle-light), var(--bg-subtle-dark));
     --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
+    --bg-row-alt: light-dark(var(--bg-row-alt-light), var(--bg-row-alt-dark));
     --border-subtle: light-dark(var(--border-subtle-light), var(--border-subtle-dark));
     --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
     --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
@@ -295,7 +302,7 @@ dialog::backdrop {
   .chrome-tab[aria-selected="true"] {
     z-index: 10;
     --chrome-tab-bg: var(--bg-panel);
-    --chrome-tab-border: var(--border-strong);
+    --chrome-tab-border: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
     color: var(--text-primary);
   }
 
@@ -308,4 +315,49 @@ dialog::backdrop {
     height: 31px;
     padding: 0 18px;
   }
+}
+
+/* CodeMirror autocomplete tooltip (mounted in document.body to escape overflow-hidden parents) */
+.cm-tooltip.cm-tooltip-autocomplete {
+  z-index: 60;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.5rem;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-popover);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+}
+
+.cm-tooltip.cm-tooltip-autocomplete > ul {
+  max-height: 14rem;
+  margin: 0;
+  padding: 0.25rem;
+}
+
+.cm-tooltip.cm-tooltip-autocomplete > ul > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border-radius: 0.3rem;
+  padding: 0.25rem 0.5rem;
+  color: var(--text-primary);
+}
+
+.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-elevated));
+  color: var(--text-primary);
+}
+
+.cm-tooltip.cm-tooltip-autocomplete .cm-completionLabel {
+  color: inherit;
+}
+
+.cm-tooltip.cm-tooltip-autocomplete .cm-completionDetail {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-style: normal;
 }

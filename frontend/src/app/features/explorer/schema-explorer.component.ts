@@ -16,6 +16,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  LucideArrowLeftRight,
   LucideChevronDown,
   LucideChevronRight,
   LucideCode,
@@ -23,12 +24,14 @@ import {
   LucideCopy,
   LucideDatabase,
   LucideDownload,
+  LucideEllipsisVertical,
   LucideEraser,
   LucideEye,
   LucideFileCode,
   LucideFolder,
   LucideFolderOpen,
   LucideLayers,
+  LucidePlus,
   LucideRefreshCw,
   LucideSettings2,
   LucideTable,
@@ -45,7 +48,12 @@ import {
   SchemaInfo,
   TableSchema,
 } from '../../core/models/database.model';
-import { AuthService, extractApiError } from '../../core/services/auth.service';
+import {
+  AuthService,
+  extractApiError,
+  isConnectionDroppedMessage,
+} from '../../core/services/auth.service';
+import { ConnectionStoreService, buildLoginRequest } from '../../core/services/connection-store.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
 import { WorkspaceService } from '../../core/services/workspace.service';
@@ -76,6 +84,12 @@ export interface ExplorerContextMenuState {
   y: number;
 }
 
+export interface DatabaseContextMenuState {
+  database: string;
+  x: number;
+  y: number;
+}
+
 @Component({
   selector: 'app-schema-explorer',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -87,6 +101,7 @@ export interface ExplorerContextMenuState {
     NgTemplateOutlet,
     FormsModule,
     TableBatchDialogComponent,
+    LucideArrowLeftRight,
     LucideChevronDown,
     LucideChevronRight,
     LucideCode,
@@ -94,12 +109,14 @@ export interface ExplorerContextMenuState {
     LucideCopy,
     LucideDatabase,
     LucideDownload,
+    LucideEllipsisVertical,
     LucideEraser,
     LucideEye,
     LucideFileCode,
     LucideFolder,
     LucideFolderOpen,
     LucideLayers,
+    LucidePlus,
     LucideRefreshCw,
     LucideSettings2,
     LucideTable,
@@ -237,8 +254,20 @@ export interface ExplorerContextMenuState {
       }
 
       @if (schemaStore.error(); as err) {
-        <div class="m-2.5 rounded-md border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-700 dark:text-red-300">
-          {{ err }}
+        <div class="m-2.5 flex flex-col gap-2 rounded-md border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-700 dark:text-red-300">
+          <span class="min-w-0 break-words">{{ err }}</span>
+          @if (isConnectionError(err)) {
+            <button
+              type="button"
+              data-testid="explorer-reconnect-btn"
+              (click)="reconnect()"
+              [disabled]="auth.reconnecting?.() ?? false"
+              class="inline-flex h-6 w-fit items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
+            >
+              <svg lucideRefreshCw [size]="11" [class.animate-spin]="auth.reconnecting?.() ?? false"></svg>
+              <span>{{ (auth.reconnecting?.() ?? false) ? 'Reconnecting...' : 'Reconnect' }}</span>
+            </button>
+          }
         </div>
       }
 
@@ -283,7 +312,11 @@ export interface ExplorerContextMenuState {
                 (expandedChange)="onDbExpanded(db.name, $event)"
                 class="rounded-md"
               >
-                <div class="group flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-[var(--bg-elevated)]">
+                <div
+                  [attr.data-tree-db]="db.name"
+                  (contextmenu)="onDatabaseContextMenu($event, db.name)"
+                  class="group flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-[var(--bg-elevated)]"
+                >
                   <button
                     type="button"
                     (click)="toggleDatabase(db.name)"
@@ -297,48 +330,19 @@ export interface ExplorerContextMenuState {
                         <svg lucideChevronRight [size]="13"></svg>
                       }
                     </span>
-                    <svg lucideDatabase [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+                    <svg lucideDatabase [size]="13" class="shrink-0 text-[var(--accent)]"></svg>
                     <span class="truncate">{{ db.name }}</span>
                   </button>
-                  <div class="flex shrink-0 items-center gap-1 opacity-0 group-hover:opacity-100">
+                  <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
                     <button
                       type="button"
-                      data-testid="open-db-overview-btn"
-                      (click)="openDatabaseOverview($event, db.name)"
-                      title="View all tables & sizes"
-                      [attr.aria-label]="'View tables and sizes for ' + db.name"
-                      class="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                      [attr.data-testid]="'db-menu-btn-' + db.name"
+                      (click)="openDatabaseMenuFromButton($event, db.name)"
+                      [title]="'Database actions for ' + db.name"
+                      [attr.aria-label]="'Database actions for ' + db.name"
+                      class="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
                     >
-                      Tables
-                    </button>
-                    @if (!isReadOnly() && !isSystemDb(db.name)) {
-                      @if (isThreeLevelHierarchy()) {
-                        <button
-                          type="button"
-                          (click)="openCreateSchema($event, db.name)"
-                          title="Create schema in this database"
-                          class="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
-                        >
-                          +Schema
-                        </button>
-                      } @else {
-                        <button
-                          type="button"
-                          (click)="openCreateTable($event, db.name)"
-                          title="Create table in this database"
-                          class="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
-                        >
-                          +TBL
-                        </button>
-                      }
-                    }
-                    <button
-                      type="button"
-                      (click)="openSqlForDb($event, db.name)"
-                      title="New SQL query in this database"
-                      class="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
-                    >
-                      +SQL
+                      <svg lucideEllipsisVertical [size]="12"></svg>
                     </button>
                     <button
                       type="button"
@@ -520,6 +524,128 @@ export interface ExplorerContextMenuState {
         }
       </div>
     </div>
+
+    <!-- Database Context Menu -->
+    @if (dbContextMenu(); as dbMenu) {
+      <div
+        role="menu"
+        aria-label="Database context menu"
+        data-testid="db-context-menu"
+        [style.left.px]="dbMenu.x"
+        [style.top.px]="dbMenu.y"
+        class="fixed z-50 w-56 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)] select-none"
+      >
+        <div class="flex items-center justify-between gap-2 px-3 py-1">
+          <span class="truncate font-mono text-[11px] font-semibold">{{ dbMenu.database }}</span>
+          @if (isSystemDb(dbMenu.database)) {
+            <span class="shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[9px] font-semibold uppercase text-[var(--text-muted)]">sys</span>
+          }
+        </div>
+        <div class="my-1 border-t border-[var(--border-subtle)]"></div>
+        <button
+          type="button"
+          role="menuitem"
+          (click)="openDatabaseOverviewFromMenu(dbMenu.database)"
+          class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+        >
+          <svg lucideTable [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+          <span>Tables &amp; Sizes</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          (click)="openSqlFromDbMenu(dbMenu.database)"
+          class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+        >
+          <svg lucideTerminal [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+          <span>New SQL Query</span>
+        </button>
+
+        <div class="my-1 border-t border-[var(--border-subtle)]"></div>
+        @if (isThreeLevelHierarchy()) {
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="isReadOnly() || isSystemDb(dbMenu.database)"
+            (click)="createSchemaFromDbMenu(dbMenu.database)"
+            class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+          >
+            <svg lucidePlus [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+            <span>Create Schema...</span>
+          </button>
+        } @else {
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="isReadOnly() || isSystemDb(dbMenu.database)"
+            (click)="createTableFromDbMenu(dbMenu.database)"
+            class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+          >
+            <svg lucidePlus [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+            <span>Create Table...</span>
+          </button>
+        }
+        <button
+          type="button"
+          role="menuitem"
+          (click)="refreshDatabaseFromMenu(dbMenu.database)"
+          class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+        >
+          <svg lucideRefreshCw [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+          <span>Refresh Database</span>
+        </button>
+
+        <div class="my-1 border-t border-[var(--border-subtle)]"></div>
+        <button
+          type="button"
+          role="menuitem"
+          (click)="openTransferFromDbMenu(dbMenu.database)"
+          class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+        >
+          <svg lucideArrowLeftRight [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+          <span>Import / Export...</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          (click)="copyDatabaseName(dbMenu.database, false)"
+          class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+        >
+          <svg lucideCopy [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+          <span>Copy Name</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          (click)="copyDatabaseName(dbMenu.database, true)"
+          class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+        >
+          <svg lucideCopy [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+          <span>Copy Quoted Name</span>
+        </button>
+
+        <div class="my-1 border-t border-[var(--border-subtle)]"></div>
+        <button
+          type="button"
+          role="menuitem"
+          (click)="closeDatabaseFromMenu(dbMenu.database)"
+          class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+        >
+          <svg lucideX [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+          <span>Close from Explorer</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          [disabled]="isReadOnly() || isSystemDb(dbMenu.database)"
+          (click)="dropDatabaseFromMenu(dbMenu.database)"
+          class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-600 hover:bg-red-500/10 disabled:text-[var(--text-primary)] disabled:opacity-40 dark:text-red-400"
+        >
+          <svg lucideTrash2 [size]="13" class="shrink-0"></svg>
+          <span>Drop Database...</span>
+        </button>
+      </div>
+    }
 
     <!-- Table Context Menu -->
     @if (contextMenu(); as menu) {
@@ -891,7 +1017,8 @@ export class SchemaExplorerComponent {
   readonly schemaStore = inject(SchemaStoreService);
   private readonly api = inject(DbApiService);
   private readonly workspace = inject(WorkspaceService);
-  private readonly auth = inject(AuthService);
+  readonly auth = inject(AuthService);
+  private readonly connectionStore = inject(ConnectionStoreService, { optional: true });
   private readonly clipboard = inject(Clipboard);
   private readonly hostEl = inject(ElementRef<HTMLElement>);
 
@@ -907,6 +1034,7 @@ export class SchemaExplorerComponent {
   readonly selectedTableKeys = signal<{ database: string; schema?: string; tables: string[] } | null>(null);
   private lastAnchorTable: { database: string; schema?: string; table: string } | null = null;
   readonly contextMenu = signal<ExplorerContextMenuState | null>(null);
+  readonly dbContextMenu = signal<DatabaseContextMenuState | null>(null);
   readonly actionNotice = signal<{ kind: 'success' | 'error'; message: string } | null>(null);
 
   readonly createSchemaDb = signal('');
@@ -1073,21 +1201,26 @@ export class SchemaExplorerComponent {
 
   @HostListener('document:pointerdown', ['$event'])
   onDocumentPointerDown(event: PointerEvent): void {
-    const menu = this.contextMenu();
-    if (!menu) {
-      return;
-    }
     const target = event.target as Element | null;
-    const menuEl = this.hostEl.nativeElement.querySelector('[data-testid="explorer-context-menu"]');
-    if (!target || !menuEl || !menuEl.contains(target)) {
-      this.contextMenu.set(null);
+    if (this.contextMenu()) {
+      const menuEl = this.hostEl.nativeElement.querySelector('[data-testid="explorer-context-menu"]');
+      if (!target || !menuEl || !menuEl.contains(target)) {
+        this.contextMenu.set(null);
+      }
+    }
+    if (this.dbContextMenu()) {
+      const dbMenuEl = this.hostEl.nativeElement.querySelector('[data-testid="db-context-menu"]');
+      if (!target || !dbMenuEl || !dbMenuEl.contains(target)) {
+        this.dbContextMenu.set(null);
+      }
     }
   }
 
   @HostListener('document:keydown.escape')
   onEscape(): void {
-    if (this.contextMenu()) {
+    if (this.contextMenu() || this.dbContextMenu()) {
       this.contextMenu.set(null);
+      this.dbContextMenu.set(null);
       return;
     }
     if (this.selectedTableKeys()) {
@@ -1098,6 +1231,7 @@ export class SchemaExplorerComponent {
   @HostListener('window:blur')
   onWindowBlur(): void {
     this.contextMenu.set(null);
+    this.dbContextMenu.set(null);
   }
 
   isSystemDb(name: string): boolean {
@@ -1320,6 +1454,7 @@ export class SchemaExplorerComponent {
   onObjectContextMenu(event: MouseEvent, dbName: string, obj: ObjectSummary): void {
     event.preventDefault();
     event.stopPropagation();
+    this.dbContextMenu.set(null);
     this.schemaStore.setActiveDatabase(dbName);
 
     let tables = [obj.name];
@@ -1649,6 +1784,130 @@ export class SchemaExplorerComponent {
   closeOpenedDb(event: MouseEvent, dbName: string): void {
     event.stopPropagation();
     this.schemaStore.closeDatabase(dbName);
+  }
+
+  onDatabaseContextMenu(event: MouseEvent, dbName: string): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.contextMenu.set(null);
+    this.schemaStore.setActiveDatabase(dbName);
+
+    const maxX = Math.max(8, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 236);
+    const maxY = Math.max(8, (typeof window !== 'undefined' ? window.innerHeight : 768) - 360);
+    const x = Math.max(8, Math.min(event.clientX, maxX));
+    const y = Math.max(8, Math.min(event.clientY, maxY));
+
+    this.dbContextMenu.set({ database: dbName, x, y });
+  }
+
+  openDatabaseMenuFromButton(event: MouseEvent, dbName: string): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (this.dbContextMenu()?.database === dbName) {
+      this.dbContextMenu.set(null);
+      return;
+    }
+    const btn = event.currentTarget as HTMLElement | null;
+    const rect = btn?.getBoundingClientRect();
+    const x = rect ? rect.left : event.clientX;
+    const y = rect ? rect.bottom + 4 : event.clientY;
+    this.contextMenu.set(null);
+    this.schemaStore.setActiveDatabase(dbName);
+    const maxX = Math.max(8, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 236);
+    const maxY = Math.max(8, (typeof window !== 'undefined' ? window.innerHeight : 768) - 360);
+    this.dbContextMenu.set({
+      database: dbName,
+      x: Math.max(8, Math.min(x, maxX)),
+      y: Math.max(8, Math.min(y, maxY)),
+    });
+  }
+
+  openDatabaseOverviewFromMenu(dbName: string): void {
+    this.dbContextMenu.set(null);
+    this.schemaStore.setActiveDatabase(dbName);
+    void this.schemaStore.loadObjects(dbName);
+    this.workspace.openDatabaseTab(dbName);
+  }
+
+  openSqlFromDbMenu(dbName: string): void {
+    this.dbContextMenu.set(null);
+    this.schemaStore.setActiveDatabase(dbName);
+    this.workspace.addSqlTab(dbName);
+  }
+
+  createSchemaFromDbMenu(dbName: string): void {
+    this.dbContextMenu.set(null);
+    this.createSchemaDb.set(dbName);
+    this.newSchemaName = '';
+    this.newSchemaOwner = '';
+    this.schemaDialogPreviewSql.set('');
+    this.schemaDialogError.set('');
+    this.createSchemaDialogRef()?.nativeElement.showModal?.();
+  }
+
+  createTableFromDbMenu(dbName: string): void {
+    this.dbContextMenu.set(null);
+    this.schemaStore.setActiveDatabase(dbName);
+    this.workspace.openCreateTableTab(dbName);
+  }
+
+  async refreshDatabaseFromMenu(dbName: string): Promise<void> {
+    this.dbContextMenu.set(null);
+    await this.schemaStore.refreshDatabase(dbName);
+  }
+
+  openTransferFromDbMenu(dbName: string): void {
+    this.dbContextMenu.set(null);
+    this.schemaStore.setActiveDatabase(dbName);
+    this.workspace.openTransferTab(dbName);
+  }
+
+  copyDatabaseName(dbName: string, quoted: boolean): void {
+    this.dbContextMenu.set(null);
+    const q = this.capabilities()?.identifierQuote || '`';
+    this.clipboard.copy(quoted ? quoteIdent(dbName, q) : dbName);
+  }
+
+  closeDatabaseFromMenu(dbName: string): void {
+    this.dbContextMenu.set(null);
+    this.schemaStore.closeDatabase(dbName);
+  }
+
+  dropDatabaseFromMenu(dbName: string): void {
+    this.dbContextMenu.set(null);
+    this.schemaStore.requestDropDbDialog(dbName);
+  }
+
+  isConnectionError(msg: string): boolean {
+    return isConnectionDroppedMessage(msg);
+  }
+
+  async reconnect(): Promise<void> {
+    if (typeof this.auth.reconnect !== 'function') {
+      return;
+    }
+    const sess = this.auth.session();
+    let fallbackReq = undefined;
+    if (sess?.connectionId && this.connectionStore) {
+      const saved = this.connectionStore.getById(sess.connectionId);
+      if (saved) {
+        const sshQuick =
+          !saved.ssh?.enabled ||
+          saved.ssh.authMethod === 'key_file' ||
+          saved.ssh.authMethod === 'agent' ||
+          saved.ssh.hasSavedSecret === true;
+        const hasPassword = saved.hasSavedPassword === true || saved.rememberPassword === true;
+        if (saved.engine === 'sqlite' || (sshQuick && hasPassword)) {
+          fallbackReq = buildLoginRequest(saved);
+        }
+      }
+    }
+    const res = await this.auth.reconnect(fallbackReq);
+    if (res === 'reconnected') {
+      await this.refreshOpened();
+    } else if (res === 'needs_credentials') {
+      this.connectionStore?.requestOpenManager(sess?.connectionId);
+    }
   }
 
   async refreshOpened(): Promise<void> {

@@ -405,12 +405,15 @@ func TestPhase1EndToEndHandlers(t *testing.T) {
 			t.Fatalf("unexpected object size metadata: %+v", objResp.Objects)
 		}
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/databases/bayan_dev/tables/users/rows?page=1&pageSize=25&rawWhere=id+%3E+5+or+id+%3C+100", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/databases/bayan_dev/tables/users/rows?page=1&pageSize=25&rawSelect=id%2C+email&rawWhere=id+%3E+5+or+id+%3C+100", nil)
 		req.AddCookie(sessionCookie)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("rows status = %d, body=%s", rec.Code, rec.Body.String())
+		}
+		if fc.lastRowQueryReq.RawSelect != "id, email" {
+			t.Fatalf("RawSelect = %q, want %q", fc.lastRowQueryReq.RawSelect, "id, email")
 		}
 		if fc.lastRowQueryReq.RawWhere != "id > 5 or id < 100" {
 			t.Fatalf("RawWhere = %q, want %q", fc.lastRowQueryReq.RawWhere, "id > 5 or id < 100")
