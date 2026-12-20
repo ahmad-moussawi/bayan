@@ -1058,4 +1058,596 @@ describe('TableBrowserComponent', () => {
       { column: 'status', operator: '=', values: ['active'] },
     ]);
   });
+
+  it('groups by category and date bucket via popover, cycles granularity, sorts by count, and drills down to rows', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    queryRowsSpy.mockImplementation(
+      async (_db: string, _tbl: string, opts: { groupBy?: { column: string; granularity?: string }[] }) => {
+        if (opts.groupBy && opts.groupBy.length > 0) {
+          return {
+            columns: [
+              { name: 'status', type: 'varchar' },
+              { name: 'created_at_month', type: 'varchar' },
+              { name: 'count', type: 'bigint' },
+            ],
+            rows: [
+              ['active', '2026-12', 8],
+              ['pending', '2026-11', 3],
+            ],
+            totalRows: 2,
+            page: 1,
+            pageSize: 50,
+            primaryKey: [],
+          };
+        }
+        return createMockRows();
+      }
+    );
+
+    // Open Group popover and add status + created_at (Month)
+    (hostEl.querySelector('[data-testid="breadcrumb-group-by-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(document.querySelector('[data-testid="group-add-col-status"]')).toBeTruthy();
+    });
+
+    (document.querySelector('[data-testid="group-add-col-status"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.hasGroupBy()).toBe(true);
+    });
+
+    (document.querySelector('[data-testid="group-add-date-created_at-month"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.activeGroupBy()).toEqual([
+        { column: 'status' },
+        { column: 'created_at', granularity: 'month' },
+      ]);
+    });
+
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        page: 1,
+        groupBy: [
+          { column: 'status' },
+          { column: 'created_at', granularity: 'month' },
+        ],
+      })
+    );
+
+    // Close popover via toggle button and inspect grouped UI state
+    (hostEl.querySelector('[data-testid="breadcrumb-group-by-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(hostEl.querySelector('[data-testid="grouped-badge"]')).toBeTruthy();
+    expect(hostEl.textContent).toContain('2 groups');
+    expect(hostEl.querySelector('input[aria-label="Select all rows on page"]')).toBeNull();
+    expect(hostEl.querySelectorAll('[data-testid="group-by-chip"]').length).toBe(2);
+
+    // Sort by synthetic `count` alias
+    comp.toggleSort('count');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(queryRowsSpy).toHaveBeenLastCalledWith(
+        'app',
+        'orders',
+        expect.objectContaining({
+          sortColumn: 'count',
+          sortDir: 'asc',
+          groupBy: [
+            { column: 'status' },
+            { column: 'created_at', granularity: 'month' },
+          ],
+        })
+      );
+    });
+
+    // Cycle granularity on the date GROUP BY chip (month -> year)
+    (hostEl.querySelector('[data-testid="group-chip-gran-1"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.activeGroupBy()[1]).toEqual({ column: 'created_at', granularity: 'year' });
+    });
+
+    // Set back to month so drill-down matches mock row ['active', '2026-12', 8]
+    comp.activeGroupBy.set([
+      { column: 'status' },
+      { column: 'created_at', granularity: 'month' },
+    ]);
+    fixture.detectChanges();
+
+    // Preserve unrelated filter on 'paid' during drill-down
+    comp.activeFilters.set([{ column: 'paid', operator: '=', values: ['1'] }]);
+    (hostEl.querySelectorAll('[data-testid="group-drilldown-btn"]')[0] as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.hasGroupBy()).toBe(false);
+    });
+
+    expect(comp.activeFilters()).toEqual([
+      { column: 'paid', operator: '=', values: ['1'] },
+      { column: 'status', operator: '=', value: 'active', values: ['active'], combiner: 'OR' },
+      { column: 'created_at', operator: '>=', value: '2026-12-01' },
+      { column: 'created_at', operator: '<', value: '2027-01-01' },
+    ]);
+    expect(hostEl.querySelector('[data-testid="grouped-badge"]')).toBeNull();
+    expect(hostEl.querySelector('input[aria-label="Select all rows on page"]')).toBeTruthy();
+  });
+
+  it('expands group headers inline with caching, load more pagination, inspector selection, and reset on change', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    queryRowsSpy.mockImplementation(
+      async (
+        _db: string,
+        _tbl: string,
+        opts: {
+          page?: number;
+          groupBy?: { column: string; granularity?: string }[];
+          filters?: { column: string; operator: string; value?: string; values?: string[] }[];
+        }
+      ) => {
+        if (opts.groupBy && opts.groupBy.length > 0) {
+          return {
+            columns: [
+              { name: 'status', type: 'varchar' },
+              { name: 'count', type: 'bigint' },
+            ],
+            rows: [
+              ['active', 2],
+              ['pending', 1],
+            ],
+            totalRows: 2,
+            page: 1,
+            pageSize: 50,
+            primaryKey: [],
+          };
+        }
+        if (opts.page === 2) {
+          return {
+            ...createMockRows(),
+            rows: [[99, 'active', 'second-page-row', 1, '2026-12-03', '2026-12-03 12:00:00']],
+            totalRows: 2,
+            page: 2,
+            pageSize: 25,
+          };
+        }
+        return {
+          ...createMockRows(),
+          rows: [[1, 'active', 'first-page-row', 1, '2026-12-01', '2026-12-01 09:00:00']],
+          totalRows: 2,
+          page: 1,
+          pageSize: 25,
+        };
+      }
+    );
+
+    // Activate filter + grouping by status
+    comp.activeFilters.set([{ column: 'paid', operator: '=', values: ['1'] }]);
+    comp.onGroupByChange([{ column: 'status' }]);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(hostEl.querySelector('[data-testid="grouped-accordion-view"]')).toBeTruthy();
+    });
+    expect(hostEl.querySelectorAll('[data-testid="group-section"]').length).toBe(2);
+    expect(hostEl.querySelector('[data-testid="group-nested-table"]')).toBeNull();
+
+    // Expand first group header -> calls queryRows with combined [paid=1, status=active]
+    const callsBeforeExpand = queryRowsSpy.mock.calls.length;
+    (hostEl.querySelectorAll('[data-testid="group-header-row"]')[0] as HTMLElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(hostEl.querySelector('[data-testid="group-nested-table"]')).toBeTruthy();
+    });
+    expect(queryRowsSpy.mock.calls.length).toBe(callsBeforeExpand + 1);
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        page: 1,
+        pageSize: 25,
+        filters: [
+          { column: 'paid', operator: '=', values: ['1'] },
+          { column: 'status', operator: '=', value: 'active', values: ['active'], combiner: 'OR' },
+        ],
+      })
+    );
+    expect(hostEl.querySelector('[data-testid="group-nested-table"]')?.textContent).toContain(
+      'first-page-row'
+    );
+
+    // Collapse & re-expand uses cached rows without refetching
+    const callsAfterExpand = queryRowsSpy.mock.calls.length;
+    (hostEl.querySelectorAll('[data-testid="group-header-row"]')[0] as HTMLElement).click();
+    fixture.detectChanges();
+    expect(hostEl.querySelector('[data-testid="group-nested-table"]')).toBeNull();
+
+    (hostEl.querySelectorAll('[data-testid="group-header-row"]')[0] as HTMLElement).click();
+    fixture.detectChanges();
+    expect(hostEl.querySelector('[data-testid="group-nested-table"]')).toBeTruthy();
+    expect(queryRowsSpy.mock.calls.length).toBe(callsAfterExpand);
+
+    // Load more fetches page 2 and appends
+    const loadMoreBtn = hostEl.querySelector('[data-testid="group-load-more-btn"]') as HTMLButtonElement;
+    expect(loadMoreBtn).toBeTruthy();
+    loadMoreBtn.click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(hostEl.querySelector('[data-testid="group-nested-table"]')?.textContent).toContain(
+        'second-page-row'
+      );
+    });
+    expect(hostEl.querySelector('[data-testid="group-load-more-btn"]')).toBeNull();
+
+    // Clicking nested row updates inspector computeds to real child row
+    const nestedRows = hostEl.querySelectorAll('[data-testid="group-nested-table"] tbody tr');
+    (nestedRows[1] as HTMLElement).click();
+    fixture.detectChanges();
+    expect(comp.inspectorRow()?.[0]).toBe(99);
+    expect(comp.inspectorColumns().some((c) => c.name === 'note')).toBe(true);
+    expect(comp.inspectorRowNumber()).toBe(2);
+
+    // Changing grouping resets expandedGroups
+    comp.onGroupByChange([{ column: 'paid' }]);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(Object.keys(comp.expandedGroups()).length).toBe(0);
+    });
+    expect(comp.inspectedGroupRow()).toBeNull();
+  });
+
+  it('combines row-level rawSelect with groupBy by projecting inside expanded groups and preserving on drill-down', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    queryRowsSpy.mockImplementation(
+      async (
+        _db: string,
+        _tbl: string,
+        opts: { rawSelect?: string; groupBy?: { column: string }[] }
+      ) => {
+        if (opts.groupBy && opts.groupBy.length > 0) {
+          return {
+            columns: [
+              { name: 'status', type: 'varchar' },
+              { name: 'count', type: 'bigint' },
+            ],
+            rows: [['active', 1]],
+            totalRows: 1,
+            page: 1,
+            pageSize: 50,
+            primaryKey: [],
+          };
+        }
+        if (opts.rawSelect === 'id, note') {
+          return {
+            columns: [
+              { name: 'id', type: 'bigint' },
+              { name: 'note', type: 'varchar' },
+            ],
+            rows: [[7, 'projected-note']],
+            totalRows: 1,
+            page: 1,
+            pageSize: 25,
+            primaryKey: [],
+          };
+        }
+        return createMockRows();
+      }
+    );
+
+    comp.activeRawSelect.set('id, note');
+    comp.onGroupByChange([{ column: 'status' }]);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(hostEl.querySelector('[data-testid="grouped-accordion-view"]')).toBeTruthy();
+    });
+
+    // Outer group query omits row-level rawSelect so GROUP BY stays valid
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        rawSelect: '',
+        groupBy: [{ column: 'status' }],
+      })
+    );
+    expect(hostEl.querySelector('[data-testid="grouped-badge"]')?.textContent?.trim()).toBe(
+      'Grouped · Custom SELECT · Read-only'
+    );
+
+    // Expanding a group forwards row-level rawSelect and renders only projected columns
+    (hostEl.querySelectorAll('[data-testid="group-header-row"]')[0] as HTMLElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(hostEl.querySelector('[data-testid="group-nested-table"]')).toBeTruthy();
+    });
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        rawSelect: 'id, note',
+      })
+    );
+    expect(hostEl.querySelector('[data-testid="group-nested-table"]')?.textContent).toContain(
+      'projected-note'
+    );
+
+    // Drill-down preserves row-level rawSelect
+    (hostEl.querySelectorAll('[data-testid="group-drilldown-btn"]')[0] as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.hasGroupBy()).toBe(false);
+    });
+    expect(comp.activeRawSelect()).toBe('id, note');
+  });
+
+  it('combines aggregate rawSelect with groupBy in summary header, omits when expanding, and clears on drill-down', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    queryRowsSpy.mockImplementation(
+      async (
+        _db: string,
+        _tbl: string,
+        opts: { rawSelect?: string; groupBy?: { column: string }[] }
+      ) => {
+        if (opts.groupBy && opts.groupBy.length > 0) {
+          return {
+            columns: [
+              { name: 'status', type: 'varchar' },
+              { name: 'count', type: 'bigint' },
+              { name: 'paid_sum', type: 'decimal' },
+            ],
+            rows: [['active', 2, 15]],
+            totalRows: 1,
+            page: 1,
+            pageSize: 50,
+            primaryKey: [],
+          };
+        }
+        return createMockRows();
+      }
+    );
+
+    comp.activeRawSelect.set('SUM(paid) AS paid_sum');
+    comp.onGroupByChange([{ column: 'status' }]);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(hostEl.querySelector('[data-testid="group-header-row"]')?.textContent).toContain(
+        'paid_sum: 15'
+      );
+    });
+
+    // Outer group query includes both groupBy and aggregate rawSelect
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        rawSelect: 'SUM(paid) AS paid_sum',
+        groupBy: [{ column: 'status' }],
+      })
+    );
+    // Custom rawSelect alias does not render a broken sort pill
+    expect(hostEl.querySelector('[data-testid="group-sort-btn-paid_sum"]')).toBeNull();
+    expect(hostEl.querySelector('[data-testid="group-sort-btn-status"]')).toBeTruthy();
+
+    // Expanding a group omits aggregate rawSelect so child rows list cleanly
+    (hostEl.querySelectorAll('[data-testid="group-header-row"]')[0] as HTMLElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(hostEl.querySelector('[data-testid="group-nested-table"]')).toBeTruthy();
+    });
+    expect(queryRowsSpy).toHaveBeenLastCalledWith(
+      'app',
+      'orders',
+      expect.objectContaining({
+        rawSelect: '',
+      })
+    );
+
+    // Drill-down clears aggregate rawSelect so underlying rows display
+    (hostEl.querySelectorAll('[data-testid="group-drilldown-btn"]')[0] as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.hasGroupBy()).toBe(false);
+    });
+    expect(comp.activeRawSelect()).toBe('');
+  });
+
+  it('respects grouping in JSON view, renders embedded JSON viewer inside expanded groups, and copies grouped JSON', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    const clipboard = (comp as unknown as { clipboard: { copy: (text: string) => boolean } }).clipboard;
+    const copySpy = vi.spyOn(clipboard, 'copy').mockReturnValue(true);
+
+    queryRowsSpy.mockImplementation(
+      async (
+        _db: string,
+        _tbl: string,
+        opts: { rawSelect?: string; groupBy?: { column: string }[] }
+      ) => {
+        if (opts.groupBy && opts.groupBy.length > 0) {
+          return {
+            columns: [
+              { name: 'status', type: 'varchar' },
+              { name: 'count', type: 'bigint' },
+            ],
+            rows: [['active', 1]],
+            totalRows: 1,
+            page: 1,
+            pageSize: 50,
+            primaryKey: [],
+          };
+        }
+        return {
+          columns: [
+            { name: 'id', type: 'bigint' },
+            { name: 'note', type: 'varchar' },
+          ],
+          rows: [[42, 'json-child-note']],
+          totalRows: 1,
+          page: 1,
+          pageSize: 25,
+          primaryKey: [],
+        };
+      }
+    );
+
+    // Group + row-level rawSelect, then switch to JSON mode
+    comp.activeRawSelect.set('id, note');
+    comp.onGroupByChange([{ column: 'status' }]);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(comp.rowPage()?.columns.some((c) => c.name === 'count')).toBe(true);
+    });
+
+    (hostEl.querySelector('[data-testid="table-view-json-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    // Grouped accordion stays active in JSON mode instead of flattening
+    expect(hostEl.querySelector('[data-testid="grouped-accordion-view"]')).toBeTruthy();
+    expect(hostEl.querySelector('[data-testid="grouped-copy-json-btn"]')).toBeTruthy();
+
+    // Expanding a group renders embedded JsonResultViewerComponent with matching child rows
+    (hostEl.querySelectorAll('[data-testid="group-header-row"]')[0] as HTMLElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(hostEl.querySelector('[data-testid="group-nested-json"] app-json-result-viewer')).toBeTruthy();
+    });
+    expect(hostEl.querySelector('[data-testid="group-nested-json"]')?.textContent).toContain(
+      '"json-child-note"'
+    );
+
+    // Copy JSON includes group summary + nested rows array
+    (hostEl.querySelector('[data-testid="grouped-copy-json-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copied = JSON.parse(copySpy.mock.calls[0][0]);
+    expect(copied).toEqual([
+      {
+        status: 'active',
+        count: 1,
+        rows: [{ id: 42, note: 'json-child-note' }],
+      },
+    ]);
+
+    // Switching back to Grid reuses cached expanded group without refetching
+    const callsBeforeGrid = queryRowsSpy.mock.calls.length;
+    (hostEl.querySelector('[data-testid="table-view-grid-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(hostEl.querySelector('[data-testid="group-nested-table"]')).toBeTruthy();
+    expect(hostEl.querySelector('[data-testid="group-nested-json"]')).toBeNull();
+    expect(queryRowsSpy.mock.calls.length).toBe(callsBeforeGrid);
+
+    const nestedHeader = hostEl.querySelector('[data-testid="group-nested-table"] thead th') as HTMLElement;
+    expect(nestedHeader.textContent?.trim()).toBe('id');
+    expect(nestedHeader.getAttribute('title')).toBe('id (bigint)');
+  });
+
+  it('hides inline column types in main grid headers while exposing them via title tooltip', async () => {
+    const fixture = await mountBrowser();
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    const idHeaderBtn = Array.from(hostEl.querySelectorAll('table thead th button')).find(
+      (b) => b.textContent?.trim() === 'id'
+    ) as HTMLButtonElement | undefined;
+    expect(idHeaderBtn).toBeTruthy();
+    expect(idHeaderBtn?.textContent?.trim()).toBe('id');
+    expect(idHeaderBtn?.getAttribute('title')).toBe('id (bigint)');
+    expect(hostEl.querySelector('table thead')?.textContent).not.toContain('varchar(255)');
+  });
+
+  it('edits single-value and multi-value filter pill values in place and supports switching to add mode', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+    const hostEl: HTMLElement = fixture.nativeElement;
+
+    // Single-value filter pill -> click column button -> pre-fills value -> Update replaces in place and closes
+    comp.activeFilters.set([{ column: 'status', operator: '=', values: ['active'], combiner: 'OR' }]);
+    fixture.detectChanges();
+
+    (hostEl.querySelector('[data-testid="filter-chip-col-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const input = document.querySelector('[data-testid="chip-val-input"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+    expect(input.value).toBe('active');
+    expect(document.querySelector('[data-testid="chip-val-submit-btn"]')?.textContent?.trim()).toBe(
+      'Update'
+    );
+
+    input.value = 'pending';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (document.querySelector('[data-testid="chip-val-submit-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(comp.activeFilters()).toEqual([
+      { column: 'status', operator: '=', value: 'pending', values: ['pending'], combiner: 'OR' },
+    ]);
+    expect(document.querySelector('[data-testid="chip-val-input"]')).toBeNull();
+
+    // Open again -> click "+ Add new" -> append second value
+    (hostEl.querySelector('[data-testid="filter-chip-val-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    (document.querySelector('[data-testid="chip-val-add-mode-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(document.querySelector('[data-testid="chip-val-submit-btn"]')?.textContent?.trim()).toBe(
+      'Add'
+    );
+
+    const addInput = document.querySelector('[data-testid="chip-val-input"]') as HTMLInputElement;
+    addInput.value = 'done';
+    addInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (document.querySelector('[data-testid="chip-val-submit-btn"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(comp.activeFilters()).toEqual([
+      {
+        column: 'status',
+        operator: '=',
+        value: 'pending',
+        values: ['pending', 'done'],
+        combiner: 'OR',
+      },
+    ]);
+
+    // Multi-value pill: click specific token 'done' and edit it in place without removing 'pending'
+    const tokens = document.querySelectorAll('[data-testid="chip-val-token"]');
+    expect(tokens.length).toBe(2);
+    (tokens[1] as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const editInput = document.querySelector('[data-testid="chip-val-input"]') as HTMLInputElement;
+    expect(editInput.value).toBe('done');
+    editInput.value = 'archived';
+    editInput.dispatchEvent(new Event('input'));
+    editInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    fixture.detectChanges();
+
+    expect(comp.activeFilters()).toEqual([
+      {
+        column: 'status',
+        operator: '=',
+        value: 'pending',
+        values: ['pending', 'archived'],
+        combiner: 'OR',
+      },
+    ]);
+  });
 });

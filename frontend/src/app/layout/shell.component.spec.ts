@@ -239,4 +239,48 @@ describe('ShellComponent (SQLite session display & filtering)', () => {
     expect(comp.workspaceMountKey()).toBe(mountKeyBefore);
     expect(comp.workspace.tabs().some((t) => t.kind === 'sql' && t.sql === 'SELECT 42;')).toBe(true);
   });
+
+  it('uses a true-centered 3-column top bar with theme toggle and right-aligned app menu popover', async () => {
+    const fixture = TestBed.createComponent(ShellComponent);
+    const comp = fixture.componentInstance;
+    fixture.detectChanges();
+
+    const hostEl: HTMLElement = fixture.nativeElement;
+    const header = hostEl.querySelector('header') as HTMLElement;
+    expect(header.className).toContain('grid-cols-[1fr_auto_1fr]');
+    expect(header.querySelector('[data-testid="top-bar-search-btn"]')).toBeTruthy();
+    expect(header.textContent).not.toContain('File');
+    expect(header.textContent).not.toContain('Database');
+
+    // Theme toggle flips ThemeService.isDark()
+    const initialDark = comp.themeService.isDark();
+    (header.querySelector('[data-testid="top-bar-theme-toggle"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(comp.themeService.isDark()).toBe(!initialDark);
+
+    // Toggle back to restore initial state
+    (header.querySelector('[data-testid="top-bar-theme-toggle"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(comp.themeService.isDark()).toBe(initialDark);
+
+    // App menu opens grouped popover and dispatches actions
+    const menuTrigger = header.querySelector('[data-testid="app-menu-trigger"]') as HTMLButtonElement;
+    expect(menuTrigger).toBeTruthy();
+    menuTrigger.click();
+    fixture.detectChanges();
+
+    const popover = document.querySelector('[data-testid="app-menu-popover"]') as HTMLElement;
+    expect(popover).toBeTruthy();
+    expect(popover.textContent).toContain('Workspace');
+    expect(popover.textContent).toContain('Tools & Database');
+    expect(popover.textContent).toContain('Connection');
+    expect(popover.textContent).toContain('Help');
+
+    const sqlCountBefore = comp.workspace.tabs().filter((t) => t.kind === 'sql').length;
+    (popover.querySelector('[data-testid="app-menu-new-sql"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(comp.workspace.tabs().filter((t) => t.kind === 'sql').length).toBe(sqlCountBefore + 1);
+    expect(document.querySelector('[data-testid="app-menu-popover"]')).toBeNull();
+  });
 });

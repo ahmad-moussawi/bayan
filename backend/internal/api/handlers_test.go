@@ -1405,3 +1405,72 @@ func TestQueryColumnValuesEndpoint(t *testing.T) {
 		t.Fatalf("empty POST status = %d body=%s", emptyRec.Code, emptyRec.Body.String())
 	}
 }
+
+func TestHandleQueryRowsGroupByAndAggregates(t *testing.T) {
+	fc := &fakeConn{}
+	db.Register("mysql", &fakeDriver{conn: fc})
+	cfg := &config.Config{Mode: config.ModeLocal, ReadOnly: true}
+	sessions := session.NewManager(15*time.Minute, time.Minute)
+	defer sessions.CloseAll()
+
+	h := NewHandlerWithSecrets(cfg, sessions, secrets.DisabledStore{}, nil)
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"engine":"mysql","host":"127.0.0.1","port":3306,"username":"ro"}`))
+	loginReq.Host = "127.0.0.1:8080"
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var sessCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			sessCookie = c
+		}
+	}
+	if sessCookie == nil {
+		t.Fatal("missing session cookie")
+	}
+
+	// Valid groupBy & aggregates params are forwarded
+	req := httptest.NewRequest(
+		http.MethodGet,
+		`/api/v1/databases/app/tables/orders/rows?page=1&pageSize=25&groupBy=%5B%7B%22column%22%3A%22created_at%22%2C%22granularity%22%3A%22month%22%7D%5D&aggregates=%5B%7B%22fn%22%3A%22SUM%22%2C%22column%22%3A%22amount%22%7D%5D`,
+		nil,
+	)
+	req.Host = "127.0.0.1:8080"
+	req.AddCookie(sessCookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	got := fc.lastRowQueryReq
+	if len(got.GroupBy) != 1 || got.GroupBy[0].Column != "created_at" || got.GroupBy[0].Granularity != "month" {
+		t.Fatalf("unexpected groupBy forwarded: %+v", got.GroupBy)
+	}
+	if len(got.Aggregates) != 1 || got.Aggregates[0].Fn != "SUM" || got.Aggregates[0].Column != "amount" {
+		t.Fatalf("unexpected aggregates forwarded: %+v", got.Aggregates)
+	}
+
+	// Malformed groupBy -> 400
+	badGB := httptest.NewRequest(http.MethodGet, `/api/v1/databases/app/tables/orders/rows?groupBy=not-json`, nil)
+	badGB.Host = "127.0.0.1:8080"
+	badGB.AddCookie(sessCookie)
+	badGBRec := httptest.NewRecorder()
+	h.ServeHTTP(badGBRec, badGB)
+	if badGBRec.Code != http.StatusBadRequest || !strings.Contains(badGBRec.Body.String(), "invalid_group_by") {
+		t.Fatalf("expected 400 invalid_group_by, got %d %s", badGBRec.Code, badGBRec.Body.String())
+	}
+
+	// Malformed aggregates -> 400
+	badAgg := httptest.NewRequest(http.MethodGet, `/api/v1/databases/app/tables/orders/rows?aggregates=not-json`, nil)
+	badAgg.Host = "127.0.0.1:8080"
+	badAgg.AddCookie(sessCookie)
+	badAggRec := httptest.NewRecorder()
+	h.ServeHTTP(badAggRec, badAgg)
+	if badAggRec.Code != http.StatusBadRequest || !strings.Contains(badAggRec.Body.String(), "invalid_aggregates") {
+		t.Fatalf("expected 400 invalid_aggregates, got %d %s", badAggRec.Code, badAggRec.Body.String())
+	}
+}

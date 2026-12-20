@@ -21,6 +21,8 @@ import {
   ExplainResult,
   ExportOptions,
   ExportProgressEvent,
+  GroupAggregate,
+  GroupBySpec,
   ImportProgressEvent,
   PrivilegeChangeRequest,
   ProcessInfo,
@@ -262,6 +264,8 @@ export class DbApiService {
       filters?: RowFilter[];
       rawSelect?: string;
       rawWhere?: string;
+      groupBy?: GroupBySpec[];
+      aggregates?: GroupAggregate[];
     }
   ): Promise<RowPage> {
     let params = new HttpParams()
@@ -285,6 +289,12 @@ export class DbApiService {
     }
     if (opts.rawWhere && opts.rawWhere.trim() !== '') {
       params = params.set('rawWhere', opts.rawWhere.trim());
+    }
+    if (opts.groupBy && opts.groupBy.length > 0) {
+      params = params.set('groupBy', JSON.stringify(opts.groupBy));
+      if (opts.aggregates && opts.aggregates.length > 0) {
+        params = params.set('aggregates', JSON.stringify(opts.aggregates));
+      }
     }
 
     return firstValueFrom(

@@ -965,4 +965,122 @@ func TestSQLiteQueryRowsRawSelect(t *testing.T) {
 	}
 }
 
+func TestQueryRowsGroupByAndDateBuckets(t *testing.T) {
+	ctx := context.Background()
+	dbFile := filepath.Join(t.TempDir(), "groupby.sqlite")
+	c := openTestSQLite(t, dbFile, true, false)
+
+	if _, err := c.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL: `
+			CREATE TABLE sales (
+				id INTEGER PRIMARY KEY,
+				category TEXT NOT NULL,
+				amount INTEGER NOT NULL,
+				created_at TEXT NOT NULL
+			);
+			INSERT INTO sales (category, amount, created_at) VALUES
+				('books', 20, '2025-11-10 09:00:00'),
+				('books', 30, '2025-11-22 14:00:00'),
+				('games', 50, '2025-11-22 16:00:00'),
+				('games', 100, '2026-01-05 08:30:00'),
+				('books', 10, '2026-01-12 10:00:00');
+		`,
+	}, nil); err != nil {
+		t.Fatalf("seed sales: %v", err)
+	}
+
+	// Group by category with SUM & AVG, sorted by sum_amount DESC
+	catRes, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database:   "main",
+		Table:      "sales",
+		Page:       1,
+		PageSize:   10,
+		GroupBy:    []db.GroupBySpec{{Column: "category"}},
+		Aggregates: []db.GroupAggregate{{Fn: "SUM", Column: "amount"}, {Fn: "AVG", Column: "amount"}},
+		SortColumn: "sum_amount",
+		SortDir:    "desc",
+	})
+	if err != nil {
+		t.Fatalf("group by category err: %v", err)
+	}
+	if len(catRes.PrimaryKey) != 0 || catRes.TotalRows != 2 || len(catRes.Rows) != 2 {
+		t.Fatalf("unexpected catRes meta: pk=%v total=%d rows=%d", catRes.PrimaryKey, catRes.TotalRows, len(catRes.Rows))
+	}
+	if catRes.Columns[0].Name != "category" || catRes.Columns[1].Name != "count" || catRes.Columns[2].Name != "sum_amount" || catRes.Columns[3].Name != "avg_amount" {
+		t.Fatalf("unexpected catRes cols: %+v", catRes.Columns)
+	}
+	if catRes.Rows[0][0] != "games" || catRes.Rows[0][1] != int64(2) || catRes.Rows[0][2] != int64(150) {
+		t.Fatalf("unexpected top category row: %#v", catRes.Rows[0])
+	}
+
+	// Group by month (default DESC by date bucket) with filter and pagination
+	monthRes, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database:   "main",
+		Table:      "sales",
+		Page:       1,
+		PageSize:   1,
+		GroupBy:    []db.GroupBySpec{{Column: "created_at", Granularity: "month"}},
+		Aggregates: []db.GroupAggregate{{Fn: "SUM", Column: "amount"}},
+	})
+	if err != nil {
+		t.Fatalf("group by month err: %v", err)
+	}
+	if monthRes.TotalRows != 2 || len(monthRes.Rows) != 1 {
+		t.Fatalf("monthRes total=%d len=%d", monthRes.TotalRows, len(monthRes.Rows))
+	}
+	if monthRes.Columns[0].Name != "created_at_month" || monthRes.Rows[0][0] != "2026-01" || monthRes.Rows[0][1] != int64(2) || monthRes.Rows[0][2] != int64(110) {
+		t.Fatalf("unexpected monthRes: cols=%+v row=%#v", monthRes.Columns, monthRes.Rows[0])
+	}
+
+	// Group by year and day
+	yearRes, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database: "main",
+		Table:    "sales",
+		Page:     1,
+		PageSize: 10,
+		GroupBy:  []db.GroupBySpec{{Column: "created_at", Granularity: "year"}},
+	})
+	if err != nil || yearRes.TotalRows != 2 || yearRes.Rows[0][0] != "2026" || yearRes.Rows[1][0] != "2025" {
+		t.Fatalf("yearRes err=%v res=%+v", err, yearRes)
+	}
+
+	dayRes, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database: "main",
+		Table:    "sales",
+		Page:     1,
+		PageSize: 10,
+		Filters:  []db.RowFilter{{Column: "category", Operator: "=", Value: "books"}},
+		GroupBy:  []db.GroupBySpec{{Column: "created_at", Granularity: "day"}},
+	})
+	if err != nil || dayRes.TotalRows != 3 || dayRes.Rows[0][0] != "2026-01-12" {
+		t.Fatalf("dayRes err=%v res=%+v", err, dayRes)
+	}
+
+	// Group by category + aggregate rawSelect returns [category, count, revenue]
+	rawGrpRes, err := c.QueryRows(ctx, db.RowQueryRequest{
+		Database:  "main",
+		Table:     "sales",
+		Page:      1,
+		PageSize:  10,
+		GroupBy:   []db.GroupBySpec{{Column: "category"}},
+		RawSelect: "SUM(amount) AS revenue",
+	})
+	if err != nil {
+		t.Fatalf("groupBy + rawSelect err: %v", err)
+	}
+	if rawGrpRes.TotalRows != 2 || len(rawGrpRes.Columns) != 3 {
+		t.Fatalf("unexpected rawGrpRes shape: total=%d cols=%+v", rawGrpRes.TotalRows, rawGrpRes.Columns)
+	}
+	if rawGrpRes.Columns[0].Name != "category" || rawGrpRes.Columns[1].Name != "count" || rawGrpRes.Columns[2].Name != "revenue" {
+		t.Fatalf("unexpected rawGrpRes cols: %+v", rawGrpRes.Columns)
+	}
+	if rawGrpRes.Rows[0][0] != "books" || rawGrpRes.Rows[0][1] != int64(3) || rawGrpRes.Rows[0][2] != int64(60) {
+		t.Fatalf("unexpected rawGrpRes row 0: %#v", rawGrpRes.Rows[0])
+	}
+	if rawGrpRes.Rows[1][0] != "games" || rawGrpRes.Rows[1][1] != int64(2) || rawGrpRes.Rows[1][2] != int64(150) {
+		t.Fatalf("unexpected rawGrpRes row 1: %#v", rawGrpRes.Rows[1])
+	}
+}
+
 func ptrString(s string) *string { return &s }

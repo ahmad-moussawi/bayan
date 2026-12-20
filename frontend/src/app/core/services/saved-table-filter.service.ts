@@ -15,6 +15,11 @@ export function cloneFilterState(state: SavedTableFilterState): SavedTableFilter
     })),
     rawSelect: state.rawSelect?.trim() || '',
     rawWhere: state.rawWhere?.trim() || '',
+    groupBy: (state.groupBy ?? []).map((g) => ({
+      column: g.column,
+      ...(g.granularity ? { granularity: g.granularity } : {}),
+    })),
+    aggregates: (state.aggregates ?? []).map((a) => ({ fn: a.fn, column: a.column })),
     sortColumn: state.sortColumn || '',
     sortDir: state.sortDir || '',
     pageSize: state.pageSize,
@@ -28,6 +33,7 @@ export function hasActiveFilterState(state: SavedTableFilterState): boolean {
     (state.filters?.length ?? 0) > 0 ||
     (state.rawSelect?.trim().length ?? 0) > 0 ||
     (state.rawWhere?.trim().length ?? 0) > 0 ||
+    (state.groupBy?.length ?? 0) > 0 ||
     (state.sortColumn?.trim().length ?? 0) > 0 ||
     state.viewMode === 'json' ||
     Object.keys(state.fkDisplayColumns ?? {}).length > 0
@@ -39,6 +45,12 @@ export function summarizeFilterState(state: SavedTableFilterState): string {
   const fCount = state.filters?.length ?? 0;
   if (fCount > 0) {
     parts.push(`${fCount} ${fCount === 1 ? 'filter' : 'filters'}`);
+  }
+  if (state.groupBy && state.groupBy.length > 0) {
+    const groupDesc = state.groupBy
+      .map((g) => (g.granularity ? `${g.column} (${g.granularity})` : g.column))
+      .join(', ');
+    parts.push(`group: ${groupDesc}`);
   }
   if (state.rawSelect?.trim()) {
     parts.push('SELECT');
@@ -72,7 +84,14 @@ export function suggestFilterName(
 
   let base = '';
   const filters = state.filters ?? [];
-  if (filters.length > 0) {
+  if (state.groupBy && state.groupBy.length > 0) {
+    const first = state.groupBy[0];
+    const head = first.granularity ? `${first.column} (${first.granularity})` : first.column;
+    base =
+      state.groupBy.length > 1
+        ? `Grouped by ${head} +${state.groupBy.length - 1}`
+        : `Grouped by ${head}`;
+  } else if (filters.length > 0) {
     const f = filters[0];
     const op = (f.operator || '=').trim().toUpperCase();
     let head = '';

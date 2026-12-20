@@ -504,3 +504,86 @@ func TestValidateRawSelectAndBuildSQL(t *testing.T) {
 		t.Fatalf("distData = %q", distData)
 	}
 }
+
+func TestBuildSelectRowsSQLGroupBy(t *testing.T) {
+	schema := &db.TableSchema{
+		Database: "app",
+		Name:     "orders",
+		Columns: []db.ColumnInfo{
+			{Name: "id", Type: "bigint", Key: "PRI"},
+			{Name: "category", Type: "varchar(64)"},
+			{Name: "amount", Type: "decimal(10,2)"},
+			{Name: "created_at", Type: "datetime"},
+		},
+	}
+
+	countSQL, dataSQL, args, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:     2,
+		PageSize: 20,
+		Filters:  []db.RowFilter{{Column: "category", Operator: "!=", Value: "test"}},
+		GroupBy: []db.GroupBySpec{
+			{Column: "created_at", Granularity: "month"},
+			{Column: "category"},
+		},
+		Aggregates: []db.GroupAggregate{{Fn: "SUM", Column: "amount"}},
+	})
+	if err != nil {
+		t.Fatalf("buildSelectRowsSQL groupBy err: %v", err)
+	}
+	wantCount := "SELECT COUNT(*) FROM (SELECT 1 FROM `app`.`orders` WHERE `category` != ? GROUP BY DATE_FORMAT(`created_at`, '%Y-%m'), `category`) AS _bayan_grp_cnt"
+	if countSQL != wantCount {
+		t.Fatalf("countSQL = %q, want %q", countSQL, wantCount)
+	}
+	wantData := "SELECT DATE_FORMAT(`created_at`, '%Y-%m') AS `created_at_month`, `category` AS `category`, COUNT(*) AS `count`, SUM(`amount`) AS `sum_amount` FROM `app`.`orders` WHERE `category` != ? GROUP BY DATE_FORMAT(`created_at`, '%Y-%m'), `category` ORDER BY `created_at_month` DESC LIMIT 20 OFFSET 20"
+	if dataSQL != wantData {
+		t.Fatalf("dataSQL = %q, want %q", dataSQL, wantData)
+	}
+	if !reflect.DeepEqual(args, []any{"test"}) {
+		t.Fatalf("args = %#v", args)
+	}
+
+	// Sorting by computed alias works
+	_, sortedData, _, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:       1,
+		PageSize:   10,
+		GroupBy:    []db.GroupBySpec{{Column: "category"}},
+		Aggregates: []db.GroupAggregate{{Fn: "SUM", Column: "amount"}},
+		SortColumn: "sum_amount",
+		SortDir:    "asc",
+	})
+	if err != nil {
+		t.Fatalf("sort by alias err: %v", err)
+	}
+	if !strings.HasSuffix(sortedData, "ORDER BY `sum_amount` ASC LIMIT 10 OFFSET 0") {
+		t.Fatalf("sortedData = %q", sortedData)
+	}
+
+	// Sorting by ungrouped column is rejected
+	if _, _, _, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:       1,
+		PageSize:   10,
+		GroupBy:    []db.GroupBySpec{{Column: "category"}},
+		SortColumn: "amount",
+	}); err == nil {
+		t.Fatal("expected error sorting by ungrouped column")
+	}
+
+	// Aggregate rawSelect combines cleanly with GROUP BY, preserving group keys, COUNT(*), and default order
+	rawCount, rawData, _, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:      1,
+		PageSize:  10,
+		GroupBy:   []db.GroupBySpec{{Column: "created_at", Granularity: "month"}},
+		RawSelect: "SUM(amount) AS revenue",
+	})
+	if err != nil {
+		t.Fatalf("groupBy + rawSelect err: %v", err)
+	}
+	wantRawCount := "SELECT COUNT(*) FROM (SELECT 1 FROM `app`.`orders` GROUP BY DATE_FORMAT(`created_at`, '%Y-%m')) AS _bayan_grp_cnt"
+	if rawCount != wantRawCount {
+		t.Fatalf("rawCount = %q, want %q", rawCount, wantRawCount)
+	}
+	wantRawData := "SELECT DATE_FORMAT(`created_at`, '%Y-%m') AS `created_at_month`, COUNT(*) AS `count`, SUM(amount) AS revenue FROM `app`.`orders` GROUP BY DATE_FORMAT(`created_at`, '%Y-%m') ORDER BY `created_at_month` DESC LIMIT 10 OFFSET 0"
+	if rawData != wantRawData {
+		t.Fatalf("rawData = %q, want %q", rawData, wantRawData)
+	}
+}

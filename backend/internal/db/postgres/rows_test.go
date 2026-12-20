@@ -274,3 +274,86 @@ func TestValidateRawSelectAndBuildSQL(t *testing.T) {
 		t.Fatalf("dataSQL = %q, want %q", dataSQL, wantData)
 	}
 }
+
+func TestBuildSelectRowsSQLGroupBy(t *testing.T) {
+	schema := &db.TableSchema{
+		Database: "appdb",
+		Schema:   "public",
+		Name:     "invoices",
+		Columns: []db.ColumnInfo{
+			{Name: "id", Type: "bigint", Key: "PRI"},
+			{Name: "category", Type: "text"},
+			{Name: "total", Type: "numeric"},
+			{Name: "issued_at", Type: "timestamptz"},
+		},
+	}
+
+	countSQL, dataSQL, args, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:     1,
+		PageSize: 15,
+		Filters:  []db.RowFilter{{Column: "category", Operator: "=", Value: "saas"}},
+		GroupBy: []db.GroupBySpec{
+			{Column: "issued_at", Granularity: "year"},
+			{Column: "category"},
+		},
+		Aggregates: []db.GroupAggregate{{Fn: "AVG", Column: "total"}},
+	})
+	if err != nil {
+		t.Fatalf("postgres groupBy err: %v", err)
+	}
+	wantCount := `SELECT COUNT(*) FROM (SELECT 1 FROM "public"."invoices" WHERE "category" = $1 GROUP BY to_char("issued_at", 'YYYY'), "category") AS _bayan_grp_cnt`
+	if countSQL != wantCount {
+		t.Fatalf("countSQL = %q, want %q", countSQL, wantCount)
+	}
+	wantData := `SELECT to_char("issued_at", 'YYYY') AS "issued_at_year", "category" AS "category", COUNT(*) AS "count", AVG("total") AS "avg_total" FROM "public"."invoices" WHERE "category" = $1 GROUP BY to_char("issued_at", 'YYYY'), "category" ORDER BY "issued_at_year" DESC LIMIT 15 OFFSET 0`
+	if dataSQL != wantData {
+		t.Fatalf("dataSQL = %q, want %q", dataSQL, wantData)
+	}
+	if len(args) != 1 || args[0] != "saas" {
+		t.Fatalf("args = %#v", args)
+	}
+
+	// Explicit sort by count alias
+	_, countSorted, _, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:       1,
+		PageSize:   10,
+		GroupBy:    []db.GroupBySpec{{Column: "category"}},
+		SortColumn: "count",
+		SortDir:    "asc",
+	})
+	if err != nil {
+		t.Fatalf("sort by count err: %v", err)
+	}
+	if !strings.HasSuffix(countSorted, `ORDER BY "count" ASC LIMIT 10 OFFSET 0`) {
+		t.Fatalf("countSorted = %q", countSorted)
+	}
+
+	// Reject ungrouped sort column
+	if _, _, _, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:       1,
+		PageSize:   10,
+		GroupBy:    []db.GroupBySpec{{Column: "category"}},
+		SortColumn: "total",
+	}); err == nil {
+		t.Fatal("expected error sorting by ungrouped column")
+	}
+
+	// Aggregate rawSelect combines cleanly with GROUP BY
+	rawCount, rawData, _, _, _, err := buildSelectRowsSQL(schema, db.RowQueryRequest{
+		Page:      1,
+		PageSize:  10,
+		GroupBy:   []db.GroupBySpec{{Column: "category"}},
+		RawSelect: "SUM(total) AS revenue",
+	})
+	if err != nil {
+		t.Fatalf("postgres groupBy + rawSelect err: %v", err)
+	}
+	wantRawCount := `SELECT COUNT(*) FROM (SELECT 1 FROM "public"."invoices" GROUP BY "category") AS _bayan_grp_cnt`
+	if rawCount != wantRawCount {
+		t.Fatalf("rawCount = %q, want %q", rawCount, wantRawCount)
+	}
+	wantRawData := `SELECT "category" AS "category", COUNT(*) AS "count", SUM(total) AS revenue FROM "public"."invoices" GROUP BY "category" ORDER BY "count" DESC LIMIT 10 OFFSET 0`
+	if rawData != wantRawData {
+		t.Fatalf("rawData = %q, want %q", rawData, wantRawData)
+	}
+}

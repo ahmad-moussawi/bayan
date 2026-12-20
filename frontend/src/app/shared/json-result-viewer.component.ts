@@ -52,7 +52,9 @@ const DEFAULT_VISIBLE_LIMIT = 100;
     LucideCopy,
   ],
   host: {
-    class: 'flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-app)]',
+    class: 'flex min-h-0 flex-col overflow-hidden bg-[var(--bg-app)]',
+    '[class.flex-1]': '!embedded()',
+    '[class.max-h-96]': 'embedded()',
   },
   template: `
     <!-- Slim JSON Toolbar -->
@@ -120,7 +122,7 @@ const DEFAULT_VISIBLE_LIMIT = 100;
     </div>
 
     <!-- Scrollable JSON Body -->
-    <div cdkScrollable class="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs">
+    <div cdkScrollable class="min-h-0 flex-auto overflow-auto p-3 font-mono text-xs">
       @if (totalRows() === 0) {
         <div class="space-y-1.5">
           <div class="text-[var(--text-muted)]">[]</div>
@@ -237,6 +239,7 @@ export class JsonResultViewerComponent {
   readonly rows = input.required<unknown[][]>();
   readonly selectedRowIndex = input<number | null>(null);
   readonly emptyMessage = input<string>('No rows found.');
+  readonly embedded = input<boolean>(false);
 
   readonly rowSelect = output<number>();
 

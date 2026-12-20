@@ -22,15 +22,20 @@ import { FormsModule } from '@angular/forms';
 import {
   LucideArrowDown,
   LucideArrowUp,
+  LucideArrowUpRight,
   LucideBookmark,
   LucideBookmarkCheck,
   LucideBraces,
   LucideCheck,
+  LucideChevronDown,
   LucideChevronLeft,
   LucideChevronRight,
   LucideCode,
   LucideColumns3,
+  LucideCopy,
+  LucideLayers,
   LucideListFilter,
+  LucideLoaderCircle,
   LucidePlus,
   LucideRedo2,
   LucideRefreshCw,
@@ -43,6 +48,8 @@ import {
 import {
   AlterTableRequest,
   ColumnInfo,
+  GroupAggregate,
+  GroupBySpec,
   ResultColumn,
   RelatedTableInfo,
   RowFilter,
@@ -79,8 +86,15 @@ import {
   toHtmlTimeValue,
 } from './cell-editor.utils';
 import { ColumnFilterPopoverComponent } from './column-filter-popover.component';
+import { GroupByPopoverComponent } from './group-by-popover.component';
+import {
+  buildGroupDrillDownFilters,
+  formatGroupByLabel,
+  isAggregateRawSelect,
+} from './group-by.utils';
 import { RowInspectorComponent } from './row-inspector.component';
 import { JsonResultViewerComponent } from '../../shared/json-result-viewer.component';
+import { rowsToJsonObjects } from '../../shared/json-result.utils';
 import { WorkspaceBreadcrumbComponent } from '../../shared/workspace-breadcrumb.component';
 import { TableFilterBarComponent } from './table-filter-bar.component';
 import { TableOperationsComponent } from './table-operations.component';
@@ -104,6 +118,19 @@ interface InsertFieldState {
   value: string;
 }
 
+interface ExpandedGroupState {
+  expanded: boolean;
+  loading: boolean;
+  loadingMore: boolean;
+  error: string | null;
+  page: number;
+  pageSize: number;
+  totalRows: number;
+  columns: ResultColumn[];
+  rows: unknown[][];
+  primaryKey: string[];
+}
+
 const NULL_SENTINEL = '__BAYAN_NULL__';
 
 const MULTILINE_POSITIONS: ConnectedPosition[] = [
@@ -125,6 +152,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
     JsonResultViewerComponent,
     RowInspectorComponent,
     ColumnFilterPopoverComponent,
+    GroupByPopoverComponent,
     TableFilterBarComponent,
     TableOperationsComponent,
     LucideRefreshCw,
@@ -132,15 +160,20 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
     LucideTrash2,
     LucideArrowUp,
     LucideArrowDown,
+    LucideArrowUpRight,
     LucideBookmark,
     LucideBookmarkCheck,
     LucideBraces,
     LucideCheck,
+    LucideChevronDown,
     LucideChevronLeft,
     LucideChevronRight,
     LucideCode,
     LucideColumns3,
+    LucideCopy,
+    LucideLayers,
     LucideListFilter,
+    LucideLoaderCircle,
     LucideTable,
     LucideUndo2,
     LucideRedo2,
@@ -216,6 +249,49 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                 </span>
               }
             </button>
+
+            <button
+              type="button"
+              cdkOverlayOrigin
+              #groupByTrigger="cdkOverlayOrigin"
+              data-testid="breadcrumb-group-by-btn"
+              (click)="toggleGroupByPopover()"
+              [attr.aria-expanded]="groupByPopoverOpen()"
+              [class.border-indigo-500/60]="activeGroupBy().length > 0"
+              [class.bg-indigo-500/10]="activeGroupBy().length > 0"
+              [class.text-indigo-700]="activeGroupBy().length > 0"
+              [class.dark:text-indigo-300]="activeGroupBy().length > 0"
+              title="Group rows by column (with Day / Month / Year for dates)"
+              class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+            >
+              <svg lucideLayers [size]="12" [class.text-indigo-600]="activeGroupBy().length > 0" [class.dark:text-indigo-300]="activeGroupBy().length > 0" [class.text-[var(--text-muted)]]="activeGroupBy().length === 0"></svg>
+              <span>Group</span>
+              @if (activeGroupBy().length > 0) {
+                <span class="rounded bg-indigo-600 px-1 font-mono text-[10px] font-bold text-white dark:bg-indigo-400 dark:text-slate-950">
+                  {{ activeGroupBy().length }}
+                </span>
+              }
+            </button>
+
+            <ng-template
+              cdkConnectedOverlay
+              [cdkConnectedOverlayOrigin]="groupByTrigger"
+              [cdkConnectedOverlayOpen]="groupByPopoverOpen()"
+              [cdkConnectedOverlayHasBackdrop]="true"
+              cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+              [cdkConnectedOverlayPositions]="columnFilterPositions"
+              (backdropClick)="closeGroupByPopover()"
+              (detach)="closeGroupByPopover()"
+            >
+              <app-group-by-popover
+                [columns]="schema()?.columns ?? []"
+                [groupBy]="activeGroupBy()"
+                [aggregates]="activeAggregates()"
+                (groupByChange)="onGroupByChange($event)"
+                (aggregatesChange)="onAggregatesChange($event)"
+                (closePopover)="closeGroupByPopover()"
+              />
+            </ng-template>
 
             <button
               type="button"
@@ -405,6 +481,8 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
               #filterBar
               [columns]="schema()?.columns ?? []"
               [filters]="activeFilters()"
+              [groupBy]="activeGroupBy()"
+              [aggregates]="activeAggregates()"
               [rawSelect]="activeRawSelect()"
               [rawWhere]="activeRawWhere()"
               [tableName]="table()"
@@ -416,6 +494,8 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
               [fkHints]="fkHints()"
               [triggerOrigin]="filterTriggerRef()"
               (filtersChange)="onFiltersChange($event)"
+              (groupByChange)="onGroupByChange($event)"
+              (aggregatesChange)="onAggregatesChange($event)"
               (rawSelectChange)="onRawSelectChange($event)"
               (rawWhereChange)="onRawWhereChange($event)"
             />
@@ -426,7 +506,291 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                 Loading rows...
               </div>
             } @else if (rowPage(); as pageData) {
-              @if (dataViewMode() === 'json') {
+              @if (showGroupDrillDown()) {
+                <div
+                  cdkScrollable
+                  data-testid="grouped-accordion-view"
+                  class="min-h-0 flex-1 overflow-auto bg-[var(--bg-app)]"
+                >
+                  <!-- Sticky Sort & Expand Controls Bar -->
+                  <div class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px] shadow-[0_2px_6px_-2px_rgb(15_23_42/0.12)]">
+                    <div class="flex flex-wrap items-center gap-1">
+                      <span class="mr-1 font-medium text-[var(--text-muted)]">Sort:</span>
+                      @for (col of pageData.columns; track col.name; let colIdx = $index) {
+                        @if (isGroupSortColumn(col.name, colIdx)) {
+                          @let activeSort = sortColumn() === col.name;
+                          <button
+                            type="button"
+                            [attr.data-testid]="'group-sort-btn-' + col.name"
+                            (click)="toggleSort(col.name)"
+                            [class.border-[var(--accent)]]="activeSort"
+                            [class.bg-[var(--accent)]/12]="activeSort"
+                            [class.text-[var(--accent)]]="activeSort"
+                            [class.font-semibold]="activeSort"
+                            [class.border-[var(--border-subtle)]]="!activeSort"
+                            [class.bg-[var(--bg-panel)]]="!activeSort"
+                            [class.text-[var(--text-primary)]]="!activeSort"
+                            class="inline-flex h-6 items-center gap-1 rounded border px-2 font-mono text-[10px] hover:border-[var(--accent)]/60"
+                          >
+                            <span>{{ col.name }}</span>
+                            @if (activeSort) {
+                              @if (sortDir() === 'asc') {
+                                <svg lucideArrowUp [size]="11"></svg>
+                              } @else {
+                                <svg lucideArrowDown [size]="11"></svg>
+                              }
+                            }
+                          </button>
+                        }
+                      }
+                    </div>
+                    @if (displayRows().length > 0) {
+                      <div class="flex shrink-0 items-center gap-1.5">
+                        @if (dataViewMode() === 'json') {
+                          <button
+                            type="button"
+                            data-testid="grouped-copy-json-btn"
+                            (click)="copyGroupedJson()"
+                            title="Copy grouped JSON (includes rows for expanded groups)"
+                            class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)]/60 hover:bg-[var(--bg-elevated)]"
+                          >
+                            @if (copiedGroupedJson()) {
+                              <svg lucideCheck [size]="11" class="text-emerald-600 dark:text-emerald-400"></svg>
+                              <span>Copied</span>
+                            } @else {
+                              <svg lucideCopy [size]="11"></svg>
+                              <span>Copy JSON</span>
+                            }
+                          </button>
+                        }
+                        <button
+                          type="button"
+                          data-testid="group-toggle-all-btn"
+                          (click)="toggleAllGroupsExpanded()"
+                          class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)]/60 hover:bg-[var(--bg-elevated)]"
+                        >
+                          @if (anyGroupExpanded()) {
+                            <svg lucideChevronDown [size]="12"></svg>
+                            <span>Collapse all</span>
+                          } @else {
+                            <svg lucideChevronRight [size]="12"></svg>
+                            <span>Expand all</span>
+                          }
+                        </button>
+                      </div>
+                    }
+                  </div>
+
+                  @if (displayRows().length === 0) {
+                    <div class="p-6 text-center text-xs text-[var(--text-muted)]">
+                      No groups found.
+                    </div>
+                  } @else {
+                    <div>
+                      @for (row of displayRows(); track $index; let rowIdx = $index) {
+                        @let gKey = getGroupRowKey(row);
+                        @let gState = getExpandedGroup(row);
+                        @let isOpen = gState?.expanded ?? false;
+                        @let summary = getGroupSummaryMetrics(pageData, row);
+                        <div
+                          data-testid="group-section"
+                          class="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+                        >
+                          <!-- Expandable Group Header -->
+                          <div
+                            data-testid="group-header-row"
+                            (click)="toggleGroupExpanded(rowIdx)"
+                            class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 hover:bg-[var(--bg-elevated)]/65"
+                            [class.bg-[var(--bg-elevated)]/40]="isOpen"
+                          >
+                            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                data-testid="group-expand-btn"
+                                [attr.aria-expanded]="isOpen"
+                                [attr.aria-label]="isOpen ? 'Collapse group' : 'Expand group'"
+                                (click)="$event.stopPropagation(); toggleGroupExpanded(rowIdx)"
+                                class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]"
+                              >
+                                @if (isOpen) {
+                                  <svg lucideChevronDown [size]="14"></svg>
+                                } @else {
+                                  <svg lucideChevronRight [size]="14"></svg>
+                                }
+                              </button>
+
+                              @for (k of summary.keys; track k.column + ':' + k.label) {
+                                <div class="inline-flex min-w-0 max-w-full items-baseline gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs">
+                                  <span class="shrink-0 text-[10px] font-medium text-[var(--text-muted)]">{{ k.label }}</span>
+                                  @if (k.value === null || k.value === undefined) {
+                                    <span class="font-mono text-[11px] italic text-[var(--text-muted)]">NULL</span>
+                                  } @else {
+                                    <span class="truncate font-mono text-[11px] font-semibold text-[var(--text-primary)]">{{ formatCell(k.value) }}</span>
+                                    @if (k.fkHint) {
+                                      <span class="truncate text-[10px] text-[var(--text-muted)]">{{ k.fkHint }}</span>
+                                    }
+                                  }
+                                </div>
+                              }
+                            </div>
+
+                            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                              <span class="rounded bg-indigo-500/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 tabular-nums dark:text-indigo-300">
+                                {{ formatCell(summary.countValue) }} rows
+                              </span>
+                              @for (agg of summary.aggregates; track agg.name) {
+                                <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-primary)] tabular-nums">
+                                  <span class="text-[var(--text-muted)]">{{ agg.name }}:</span> {{ formatCell(agg.value) }}
+                                </span>
+                              }
+                              <button
+                                type="button"
+                                data-testid="group-drilldown-btn"
+                                (click)="$event.stopPropagation(); drillDownGroupRow(rowIdx)"
+                                title="Open group in filtered table view"
+                                class="inline-flex h-6 items-center gap-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)]/60 hover:bg-[var(--accent)]/10"
+                              >
+                                <span>Filter</span>
+                                <svg lucideArrowUpRight [size]="11"></svg>
+                              </button>
+                            </div>
+                          </div>
+
+                          <!-- Expanded Matching Rows Under Header -->
+                          @if (isOpen && gState) {
+                            <div
+                              data-testid="group-expanded-body"
+                              class="border-t border-[var(--border-subtle)] bg-[var(--bg-app)]"
+                            >
+                              @if (gState.loading) {
+                                <div class="flex items-center gap-2 px-6 py-3 text-xs text-[var(--text-muted)]">
+                                  <svg lucideLoaderCircle [size]="13" class="animate-spin text-[var(--accent)]"></svg>
+                                  <span>Loading rows...</span>
+                                </div>
+                              } @else if (gState.error; as gErr) {
+                                <div class="flex items-center justify-between gap-2 bg-red-500/8 px-6 py-2.5 text-xs text-red-700 dark:text-red-300">
+                                  <span class="min-w-0 break-words">{{ gErr }}</span>
+                                  <button
+                                    type="button"
+                                    data-testid="group-retry-btn"
+                                    (click)="retryGroupRows(rowIdx, $event)"
+                                    class="shrink-0 rounded border border-red-500/40 bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium hover:bg-red-500/10"
+                                  >
+                                    Retry
+                                  </button>
+                                </div>
+                              } @else {
+                                @if (dataViewMode() === 'json') {
+                                  <div data-testid="group-nested-json" class="pl-6">
+                                    <div class="border-l border-[var(--border-subtle)]">
+                                      <app-json-result-viewer
+                                        [embedded]="true"
+                                        [columns]="gState.columns"
+                                        [rows]="gState.rows"
+                                        [selectedRowIndex]="getSelectedExpandedGroupRowIndex(gKey)"
+                                        emptyMessage="No matching rows."
+                                        (rowSelect)="selectExpandedGroupRow(gKey, $event)"
+                                      />
+                                    </div>
+                                  </div>
+                                } @else {
+                                  <div class="overflow-x-auto pl-6">
+                                    <table
+                                      data-testid="group-nested-table"
+                                      class="w-full border-collapse border-l border-[var(--border-subtle)] text-left text-xs"
+                                    >
+                                      <thead class="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 text-[11px]">
+                                        <tr>
+                                          @for (col of gState.columns; track col.name) {
+                                            <th
+                                              [title]="col.type ? col.name + ' (' + col.type + ')' : col.name"
+                                              class="whitespace-nowrap border-r border-[var(--border-subtle)] px-2 py-1.5 font-semibold"
+                                            >
+                                              <span>{{ col.name }}</span>
+                                            </th>
+                                          }
+                                        </tr>
+                                      </thead>
+                                      <tbody class="divide-y divide-[var(--border-subtle)]">
+                                        @for (childRow of gState.rows; track $index; let childIdx = $index) {
+                                          <tr
+                                            (click)="selectExpandedGroupRow(gKey, childIdx)"
+                                            [class.bg-[var(--accent)]/10]="isExpandedGroupRowSelected(gKey, childIdx)"
+                                            class="h-7 cursor-pointer bg-[var(--bg-panel)] even:bg-[var(--bg-subtle)]/50 hover:bg-[var(--bg-elevated)]/65"
+                                          >
+                                            @for (cell of childRow; track $index; let colIdx = $index) {
+                                              @let colMeta = gState.columns[colIdx];
+                                              <td class="max-w-60 overflow-hidden text-ellipsis whitespace-nowrap border-r border-[var(--border-subtle)] px-2 py-0 align-middle font-mono">
+                                                @if (cell === null || cell === undefined) {
+                                                  <span class="text-[10px] italic text-[var(--text-muted)]">NULL</span>
+                                                } @else {
+                                                  @let fkHint = getCellFKHint(colMeta.name, cell);
+                                                  @if (fkHint) {
+                                                    <span class="inline-flex max-w-full items-baseline gap-1.5 overflow-hidden align-middle">
+                                                      <span class="shrink-0">{{ formatCell(cell) }}</span>
+                                                      <span class="truncate font-sans text-[10px] text-[var(--text-muted)]">{{ fkHint }}</span>
+                                                    </span>
+                                                  } @else {
+                                                    {{ formatCell(cell) }}
+                                                  }
+                                                }
+                                              </td>
+                                            }
+                                          </tr>
+                                        } @empty {
+                                          <tr>
+                                            <td
+                                              [attr.colspan]="gState.columns.length || 1"
+                                              class="px-3 py-3 text-center text-[var(--text-muted)]"
+                                            >
+                                              No matching rows.
+                                            </td>
+                                          </tr>
+                                        }
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                }
+
+                                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 py-1.5 pr-3 pl-6 text-[11px] text-[var(--text-muted)]">
+                                  <span>
+                                    Showing <strong class="text-[var(--text-primary)]">{{ gState.rows.length }}</strong>
+                                    of <strong class="text-[var(--text-primary)]">{{ gState.totalRows }}</strong> rows
+                                  </span>
+                                  <div class="flex items-center gap-2">
+                                    @if (gState.rows.length < gState.totalRows) {
+                                      <button
+                                        type="button"
+                                        data-testid="group-load-more-btn"
+                                        [disabled]="gState.loadingMore"
+                                        (click)="loadMoreGroupRows(rowIdx, $event)"
+                                        class="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)]/60 disabled:opacity-50"
+                                      >
+                                        @if (gState.loadingMore) {
+                                          <svg lucideLoaderCircle [size]="11" class="animate-spin"></svg>
+                                        }
+                                        <span>Load more</span>
+                                      </button>
+                                    }
+                                    <button
+                                      type="button"
+                                      (click)="drillDownGroupRow(rowIdx)"
+                                      class="inline-flex h-6 items-center gap-0.5 px-1.5 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                                    >
+                                      <span>Open filtered view</span>
+                                      <svg lucideArrowUpRight [size]="11"></svg>
+                                    </button>
+                                  </div>
+                                </div>
+                              }
+                            </div>
+                          }
+                        </div>
+                      }
+                    </div>
+                  }
+                </div>
+              } @else if (dataViewMode() === 'json') {
                 <app-json-result-viewer
                   [columns]="pageData.columns"
                   [rows]="displayRows()"
@@ -444,6 +808,9 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                     @for (col of pageData.columns; track $index) {
                       <col [style.width.px]="getColumnWidth(col)" />
                     }
+                    @if (showGroupDrillDown()) {
+                      <col style="width: 80px" />
+                    }
                   </colgroup>
                   <thead class="sticky top-0 z-10 bg-[var(--bg-subtle)] shadow-[0_2px_6px_-2px_rgb(15_23_42/0.16),0_1px_0_var(--border-strong)]">
                     <tr>
@@ -458,7 +825,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                         </th>
                       }
                       @for (col of pageData.columns; track $index) {
-                        @let sortable = isSchemaColumn(col.name);
+                        @let sortable = isSortableColumn(col.name);
                         @let colHasFilter = hasColumnFilter(col.name);
                         @let colPopoverOpen = openColumnFilter() === col.name;
                         <th
@@ -470,10 +837,10 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                               <button
                                 type="button"
                                 (click)="toggleSort(col.name)"
+                                [title]="col.type ? col.name + ' (' + col.type + ')' : col.name"
                                 class="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-[var(--accent)]"
                               >
                                 <span class="truncate">{{ col.name }}</span>
-                                <span class="min-w-0 shrink truncate text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
                                 @if (sortColumn() === col.name) {
                                   @if (sortDir() === 'asc') {
                                     <svg lucideArrowUp [size]="12" class="shrink-0 text-[var(--accent)]"></svg>
@@ -483,14 +850,14 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                                 }
                               </button>
                             } @else {
-                              <div class="flex min-w-0 flex-1 items-center gap-1 text-left">
+                              <div
+                                [title]="col.type ? col.name + ' (' + col.type + ')' : col.name"
+                                class="flex min-w-0 flex-1 items-center gap-1 text-left"
+                              >
                                 <span class="truncate">{{ col.name }}</span>
-                                @if (col.type) {
-                                  <span class="min-w-0 shrink truncate text-[10px] font-normal text-[var(--text-muted)]">{{ col.type }}</span>
-                                }
                               </div>
                             }
-                            @if (!col.isBinary && sortable) {
+                            @if (!col.isBinary && isSchemaColumn(col.name)) {
                               <button
                                 type="button"
                                 cdkOverlayOrigin
@@ -517,13 +884,18 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                           ></div>
                         </th>
                       }
+                      @if (showGroupDrillDown()) {
+                        <th class="border-r border-[var(--border-subtle)] px-2 py-2 text-center text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          Drill
+                        </th>
+                      }
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-[var(--border-subtle)]">
                     @if (pageData.rows.length === 0) {
                       <tr>
                         <td
-                          [attr.colspan]="pageData.columns.length + (isDataReadOnly() ? 0 : 1)"
+                          [attr.colspan]="pageData.columns.length + (isDataReadOnly() ? 0 : 1) + (showGroupDrillDown() ? 1 : 0)"
                           class="p-6 text-center text-[var(--text-muted)]"
                         >
                           No rows found.
@@ -617,7 +989,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                                 [attr.data-cell]="rowIdx + ':' + colIdx"
                                 [style.max-width.px]="getColumnWidth(colMeta)"
                                 (click)="selectCell(rowIdx, colIdx)"
-                                (dblclick)="startInlineEdit(rowIdx, colIdx, $event)"
+                                (dblclick)="showGroupDrillDown() ? drillDownGroupRow(rowIdx) : startInlineEdit(rowIdx, colIdx, $event)"
                                 (keydown)="onCellKeydown($event, rowIdx, colIdx)"
                                 (paste)="onCellPaste($event, rowIdx, colIdx)"
                                 [tabindex]="activeHere ? 0 : -1"
@@ -715,6 +1087,23 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                                 </ng-template>
                               }
                             }
+                          }
+                          @if (showGroupDrillDown()) {
+                            <td
+                              (click)="$event.stopPropagation()"
+                              class="h-7 border-r border-[var(--border-subtle)] px-1.5 py-0 text-center align-middle"
+                            >
+                              <button
+                                type="button"
+                                data-testid="group-drilldown-btn"
+                                (click)="drillDownGroupRow(rowIdx)"
+                                title="View rows in this group"
+                                class="inline-flex h-5 items-center gap-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)]/60 hover:bg-[var(--accent)]/10"
+                              >
+                                <span>Rows</span>
+                                <svg lucideArrowUpRight [size]="11"></svg>
+                              </button>
+                            </td>
                           }
                         </tr>
                       }
@@ -1031,11 +1420,11 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
 
         @if (workspace.rightPanelOpen()) {
           <app-row-inspector
-            [columns]="pageColumns()"
-            [row]="inspectedRow()?.row ?? null"
-            [rowNumber]="inspectedRow() ? inspectedRow()!.rowIndex + 1 : 0"
-            [totalPageRows]="rowPage()?.rows?.length ?? 0"
-            [primaryKey]="rowPage()?.primaryKey ?? []"
+            [columns]="inspectorColumns()"
+            [row]="inspectorRow()"
+            [rowNumber]="inspectorRowNumber()"
+            [totalPageRows]="inspectorTotalRows()"
+            [primaryKey]="inspectorPrimaryKey()"
             [readOnly]="isDataReadOnly()"
             [saving]="saving()"
             [width]="workspace.rightPanelWidth()"
@@ -1125,6 +1514,13 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
                 <span>Delete ({{ selectedCount() }})</span>
               </button>
             }
+          } @else if (subView() === 'data' && hasGroupBy()) {
+            <span
+              data-testid="grouped-badge"
+              class="inline-flex items-center rounded border border-indigo-500/40 bg-indigo-500/12 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
+            >
+              {{ hasRawSelect() ? 'Grouped · Custom SELECT · Read-only' : 'Grouped · Read-only' }}
+            </span>
           } @else if (subView() === 'data' && hasRawSelect()) {
             <span
               data-testid="custom-select-badge"
@@ -1150,7 +1546,7 @@ const MULTILINE_POSITIONS: ConnectedPosition[] = [
               class="whitespace-nowrap"
             >
               Showing <strong class="text-[var(--text-primary)]">{{ rangeStart() }}–{{ rangeEnd() }}</strong>
-              of <strong class="text-[var(--text-primary)]">{{ pageData.totalRows }}</strong> rows
+              of <strong class="text-[var(--text-primary)]">{{ pageData.totalRows }}</strong> {{ hasGroupBy() ? 'groups' : 'rows' }}
             </span>
           }
         </div>
@@ -1681,6 +2077,12 @@ export class TableBrowserComponent {
   readonly sortColumn = signal('');
   readonly sortDir = signal<'asc' | 'desc' | ''>('');
   readonly activeFilters = signal<RowFilter[]>([]);
+  readonly activeGroupBy = signal<GroupBySpec[]>([]);
+  readonly activeAggregates = signal<GroupAggregate[]>([]);
+  readonly groupByPopoverOpen = signal(false);
+  readonly expandedGroups = signal<Record<string, ExpandedGroupState>>({});
+  readonly inspectedGroupRow = signal<{ groupKey: string; rowIndex: number } | null>(null);
+  readonly copiedGroupedJson = signal(false);
   readonly activeRawSelect = signal('');
   readonly activeRawWhere = signal('');
   readonly openColumnFilter = signal<string | null>(null);
@@ -1708,6 +2110,7 @@ export class TableBrowserComponent {
   private inlineFocusMode: 'select' | 'end' | 'start' = 'select';
   private cancellingInline = false;
   private flashTimer: ReturnType<typeof setTimeout> | null = null;
+  private copyGroupedJsonTimer: ReturnType<typeof setTimeout> | null = null;
   private removeResizeListeners: (() => void) | null = null;
 
   readonly insertFields = signal<InsertFieldState[]>([]);
@@ -1736,7 +2139,16 @@ export class TableBrowserComponent {
 
   readonly isReadOnly = computed(() => this.auth.session()?.readOnly ?? true);
   readonly hasRawSelect = computed(() => this.activeRawSelect().trim().length > 0);
-  readonly isDataReadOnly = computed(() => this.isReadOnly() || this.hasRawSelect());
+  readonly hasAggregateRawSelect = computed(() => isAggregateRawSelect(this.activeRawSelect()));
+  readonly hasGroupBy = computed(() => this.activeGroupBy().length > 0);
+  readonly showGroupDrillDown = computed(
+    () =>
+      this.hasGroupBy() &&
+      !(this.hasAggregateRawSelect() && /^\s*(select\s+)?distinct\b/i.test(this.activeRawSelect()))
+  );
+  readonly isDataReadOnly = computed(
+    () => this.isReadOnly() || this.hasRawSelect() || this.hasGroupBy()
+  );
   readonly schemaColumnSet = computed(
     () => new Set((this.schema()?.columns ?? []).map((c) => c.name))
   );
@@ -1768,7 +2180,8 @@ export class TableBrowserComponent {
   readonly totalTableWidth = computed(() => {
     const cols = this.rowPage()?.columns ?? [];
     const checkboxWidth = this.isDataReadOnly() ? 0 : 36;
-    return checkboxWidth + cols.reduce((sum, col) => sum + this.getColumnWidth(col), 0);
+    const drillWidth = this.showGroupDrillDown() ? 80 : 0;
+    return checkboxWidth + drillWidth + cols.reduce((sum, col) => sum + this.getColumnWidth(col), 0);
   });
   readonly pendingCount = computed(() => Object.keys(this.pendingEdits()).length);
   readonly pendingRowCount = computed(
@@ -1788,6 +2201,8 @@ export class TableBrowserComponent {
   });
   readonly currentFilterState = computed<SavedTableFilterState>(() => ({
     filters: this.activeFilters(),
+    groupBy: this.activeGroupBy(),
+    aggregates: this.activeAggregates(),
     rawSelect: this.activeRawSelect(),
     rawWhere: this.activeRawWhere(),
     sortColumn: this.sortColumn(),
@@ -1828,6 +2243,55 @@ export class TableBrowserComponent {
     return { rowIndex: idx, row: rows[idx] };
   });
 
+  readonly anyGroupExpanded = computed(() =>
+    Object.values(this.expandedGroups()).some((g) => g.expanded)
+  );
+
+  private readonly activeInspectedGroupState = computed<ExpandedGroupState | null>(() => {
+    const sel = this.inspectedGroupRow();
+    if (!sel) {
+      return null;
+    }
+    const g = this.expandedGroups()[sel.groupKey];
+    if (!g || !g.expanded || sel.rowIndex < 0 || sel.rowIndex >= g.rows.length) {
+      return null;
+    }
+    return g;
+  });
+
+  readonly inspectorColumns = computed<ResultColumn[]>(() => {
+    const g = this.activeInspectedGroupState();
+    return g ? g.columns : this.pageColumns();
+  });
+
+  readonly inspectorRow = computed<unknown[] | null>(() => {
+    const sel = this.inspectedGroupRow();
+    const g = this.activeInspectedGroupState();
+    if (sel && g) {
+      return g.rows[sel.rowIndex] ?? null;
+    }
+    return this.inspectedRow()?.row ?? null;
+  });
+
+  readonly inspectorRowNumber = computed<number>(() => {
+    const sel = this.inspectedGroupRow();
+    const g = this.activeInspectedGroupState();
+    if (sel && g) {
+      return sel.rowIndex + 1;
+    }
+    return this.inspectedRow() ? this.inspectedRow()!.rowIndex + 1 : 0;
+  });
+
+  readonly inspectorTotalRows = computed<number>(() => {
+    const g = this.activeInspectedGroupState();
+    return g ? g.rows.length : (this.rowPage()?.rows?.length ?? 0);
+  });
+
+  readonly inspectorPrimaryKey = computed<string[]>(() => {
+    const g = this.activeInspectedGroupState();
+    return g ? g.primaryKey : (this.rowPage()?.primaryKey ?? []);
+  });
+
   readonly allSelected = computed(() => {
     const rows = this.rowPage()?.rows ?? [];
     return rows.length > 0 && this.selectedRowIndices().size === rows.length;
@@ -1860,6 +2324,7 @@ export class TableBrowserComponent {
   private destroyed = false;
   private fkTableEpoch = 0;
   private fkColSeq: Record<string, number> = {};
+  private groupExpandEpoch = 0;
   private lastReconnectSeq = 0;
   private lastAppliedFilterSeq = 0;
   private lastSavePopoverSeq = 0;
@@ -1871,6 +2336,9 @@ export class TableBrowserComponent {
       this.removeResizeListeners?.();
       if (this.flashTimer) {
         clearTimeout(this.flashTimer);
+      }
+      if (this.copyGroupedJsonTimer) {
+        clearTimeout(this.copyGroupedJsonTimer);
       }
       this.savedTableFilters.clearLiveState(
         this.filterOwnerId,
@@ -1900,6 +2368,10 @@ export class TableBrowserComponent {
         this.sortColumn.set('');
         this.sortDir.set('');
         this.activeFilters.set([]);
+        this.activeGroupBy.set([]);
+        this.activeAggregates.set([]);
+        this.groupByPopoverOpen.set(false);
+        this.resetExpandedGroups();
         this.activeRawSelect.set('');
         this.activeRawWhere.set('');
         this.activeSavedFilterId.set(null);
@@ -2147,6 +2619,7 @@ export class TableBrowserComponent {
   private async loadAll(db: string, tbl: string, sch = this.schemaName() || undefined): Promise<void> {
     this.loading.set(true);
     this.error.set(null);
+    this.resetExpandedGroups();
     try {
       const [schemaRes, rowsRes] = await Promise.all([
         sch ? this.api.getTableSchema(db, tbl, sch) : this.api.getTableSchema(db, tbl),
@@ -2157,8 +2630,21 @@ export class TableBrowserComponent {
           sortColumn: this.sortColumn(),
           sortDir: this.sortDir(),
           filters: this.activeFilters(),
-          rawSelect: this.activeRawSelect(),
+          rawSelect:
+            this.activeGroupBy().length > 0
+              ? this.hasAggregateRawSelect()
+                ? this.activeRawSelect()
+                : ''
+              : this.activeRawSelect(),
           rawWhere: this.activeRawWhere(),
+          ...(this.activeGroupBy().length > 0
+            ? {
+                groupBy: this.activeGroupBy(),
+                ...(this.activeAggregates().length > 0
+                  ? { aggregates: this.activeAggregates() }
+                  : {}),
+              }
+            : {}),
         }),
       ]);
       this.schema.set(schemaRes);
@@ -2183,6 +2669,7 @@ export class TableBrowserComponent {
   private async loadRowsOnly(): Promise<void> {
     this.loading.set(true);
     this.error.set(null);
+    this.resetExpandedGroups();
     try {
       const sch = this.schemaName() || undefined;
       const rowsRes = await this.api.queryRows(this.database(), this.table(), {
@@ -2192,8 +2679,21 @@ export class TableBrowserComponent {
         sortColumn: this.sortColumn(),
         sortDir: this.sortDir(),
         filters: this.activeFilters(),
-        rawSelect: this.activeRawSelect(),
+        rawSelect:
+          this.activeGroupBy().length > 0
+            ? this.hasAggregateRawSelect()
+              ? this.activeRawSelect()
+              : ''
+            : this.activeRawSelect(),
         rawWhere: this.activeRawWhere(),
+        ...(this.activeGroupBy().length > 0
+          ? {
+              groupBy: this.activeGroupBy(),
+              ...(this.activeAggregates().length > 0
+                ? { aggregates: this.activeAggregates() }
+                : {}),
+            }
+          : {}),
       });
       this.rowPage.set(rowsRes);
       this.selectedRowIndices.set(new Set());
@@ -2217,8 +2717,22 @@ export class TableBrowserComponent {
     return this.schemaColumnSet().has(colName);
   }
 
+  isSortableColumn(colName: string): boolean {
+    if (this.hasGroupBy() && !this.hasRawSelect()) {
+      return true;
+    }
+    return this.isSchemaColumn(colName);
+  }
+
+  isGroupSortColumn(colName: string, colIdx: number): boolean {
+    return (
+      colIdx <= this.activeGroupBy().length + this.activeAggregates().length ||
+      this.isSchemaColumn(colName)
+    );
+  }
+
   toggleSort(colName: string): void {
-    if (!this.isSchemaColumn(colName)) {
+    if (!this.isSortableColumn(colName)) {
       return;
     }
     if (this.sortColumn() !== colName) {
@@ -2240,6 +2754,375 @@ export class TableBrowserComponent {
     void this.loadRowsOnly();
   }
 
+  toggleGroupByPopover(): void {
+    if (this.groupByPopoverOpen()) {
+      this.closeGroupByPopover();
+      return;
+    }
+    this.closeColumnFilter();
+    this.savedFiltersOpen.set(false);
+    this.filterBarRef()?.closeAllPopovers();
+    this.groupByPopoverOpen.set(true);
+  }
+
+  closeGroupByPopover(): void {
+    this.groupByPopoverOpen.set(false);
+  }
+
+  onGroupByChange(nextGroupBy: GroupBySpec[]): void {
+    this.activeGroupBy.set(nextGroupBy);
+    if (nextGroupBy.length === 0) {
+      this.activeAggregates.set([]);
+    }
+    this.sortColumn.set('');
+    this.sortDir.set('');
+    this.page.set(1);
+    this.selectedRowIndices.set(new Set());
+    this.editingCell.set(null);
+    this.activeCell.set(null);
+    this.clearPendingState();
+    void this.loadRowsOnly();
+  }
+
+  onAggregatesChange(nextAggregates: GroupAggregate[]): void {
+    this.activeAggregates.set(nextAggregates);
+    this.sortColumn.set('');
+    this.sortDir.set('');
+    this.page.set(1);
+    void this.loadRowsOnly();
+  }
+
+  drillDownGroupRow(rowIdx: number): void {
+    if (!this.showGroupDrillDown()) {
+      return;
+    }
+    const row = this.displayRows()[rowIdx];
+    const specs = this.activeGroupBy();
+    if (!row || specs.length === 0) {
+      return;
+    }
+    const drillFilters = buildGroupDrillDownFilters(specs, row);
+    const groupedCols = new Set(specs.map((s) => s.column));
+    const preserved = this.activeFilters().filter((f) => !groupedCols.has(f.column));
+    this.activeFilters.set([...preserved, ...drillFilters]);
+    if (this.hasAggregateRawSelect()) {
+      this.activeRawSelect.set('');
+      this.filterBarRef()?.rawSelectOpen.set(false);
+    }
+    this.activeGroupBy.set([]);
+    this.activeAggregates.set([]);
+    this.resetExpandedGroups();
+    this.sortColumn.set('');
+    this.sortDir.set('');
+    this.page.set(1);
+    this.selectedRowIndices.set(new Set());
+    this.editingCell.set(null);
+    this.activeCell.set(null);
+    this.clearPendingState();
+    void this.loadRowsOnly();
+  }
+
+  private resetExpandedGroups(): void {
+    this.groupExpandEpoch++;
+    this.expandedGroups.set({});
+    this.inspectedGroupRow.set(null);
+  }
+
+  getGroupRowKey(row: readonly unknown[]): string {
+    return JSON.stringify(row.slice(0, this.activeGroupBy().length));
+  }
+
+  getExpandedGroup(row: readonly unknown[]): ExpandedGroupState | null {
+    return this.expandedGroups()[this.getGroupRowKey(row)] ?? null;
+  }
+
+  getGroupSummaryMetrics(
+    pageData: RowPage,
+    row: readonly unknown[]
+  ): {
+    keys: { column: string; label: string; value: unknown; fkHint: string | null }[];
+    countValue: unknown;
+    aggregates: { name: string; value: unknown }[];
+  } {
+    const specs = this.activeGroupBy();
+    const keys = specs.map((spec, idx) => {
+      const value = row[idx];
+      return {
+        column: spec.column,
+        label: formatGroupByLabel(spec),
+        value,
+        fkHint: spec.granularity ? null : this.getCellFKHint(spec.column, value),
+      };
+    });
+    const countIdx = specs.length;
+    const countValue = row[countIdx];
+    const keyColNames = new Set(keys.map((k) => k.column));
+    const aggregates: { name: string; value: unknown }[] = [];
+    for (let i = countIdx + 1; i < pageData.columns.length; i++) {
+      const colName = pageData.columns[i].name;
+      if (keyColNames.has(colName)) {
+        continue;
+      }
+      aggregates.push({ name: colName, value: row[i] });
+    }
+    return { keys, countValue, aggregates };
+  }
+
+  toggleGroupExpanded(rowIdx: number): void {
+    const row = this.displayRows()[rowIdx];
+    if (!row) {
+      return;
+    }
+    const key = this.getGroupRowKey(row);
+    const existing = this.expandedGroups()[key];
+    if (existing) {
+      if (existing.expanded) {
+        this.expandedGroups.update((curr) => ({
+          ...curr,
+          [key]: { ...existing, expanded: false },
+        }));
+        if (this.inspectedGroupRow()?.groupKey === key) {
+          this.inspectedGroupRow.set(null);
+        }
+        return;
+      }
+      if (existing.columns.length > 0 && !existing.error) {
+        this.expandedGroups.update((curr) => ({
+          ...curr,
+          [key]: { ...existing, expanded: true },
+        }));
+        return;
+      }
+    }
+
+    const initial: ExpandedGroupState = {
+      expanded: true,
+      loading: true,
+      loadingMore: false,
+      error: null,
+      page: 1,
+      pageSize: 25,
+      totalRows: 0,
+      columns: [],
+      rows: [],
+      primaryKey: [],
+    };
+    this.expandedGroups.update((curr) => ({ ...curr, [key]: initial }));
+    void this.fetchGroupRows(key, row, 1, false);
+  }
+
+  private async fetchGroupRows(
+    key: string,
+    groupRow: readonly unknown[],
+    targetPage: number,
+    append: boolean
+  ): Promise<void> {
+    const epoch = this.groupExpandEpoch;
+    const specs = this.activeGroupBy();
+    const drillFilters = buildGroupDrillDownFilters(specs, groupRow);
+    const combinedFilters = [...this.activeFilters(), ...drillFilters];
+    const sch = this.schemaName() || undefined;
+
+    try {
+      const res = await this.api.queryRows(this.database(), this.table(), {
+        ...(sch ? { schema: sch } : {}),
+        page: targetPage,
+        pageSize: 25,
+        filters: combinedFilters,
+        rawSelect:
+          this.hasRawSelect() && !this.hasAggregateRawSelect() ? this.activeRawSelect() : '',
+        rawWhere: this.activeRawWhere(),
+      });
+      if (this.destroyed || epoch !== this.groupExpandEpoch) {
+        return;
+      }
+      this.expandedGroups.update((curr) => {
+        const prev = curr[key];
+        const nextRows = append && prev ? [...prev.rows, ...res.rows] : res.rows;
+        return {
+          ...curr,
+          [key]: {
+            expanded: prev ? prev.expanded : true,
+            loading: false,
+            loadingMore: false,
+            error: null,
+            page: res.page,
+            pageSize: res.pageSize,
+            totalRows: res.totalRows,
+            columns: res.columns,
+            rows: nextRows,
+            primaryKey: res.primaryKey,
+          },
+        };
+      });
+      void this.loadFKHintsForPage(this.schema(), res);
+    } catch (err: unknown) {
+      if (this.destroyed || epoch !== this.groupExpandEpoch) {
+        return;
+      }
+      const msg = extractApiError(err, 'Failed to load group rows');
+      this.expandedGroups.update((curr) => {
+        const prev = curr[key];
+        return {
+          ...curr,
+          [key]: {
+            expanded: prev ? prev.expanded : true,
+            loading: false,
+            loadingMore: false,
+            error: msg,
+            page: prev?.page ?? 1,
+            pageSize: prev?.pageSize ?? 25,
+            totalRows: prev?.totalRows ?? 0,
+            columns: prev?.columns ?? [],
+            rows: prev?.rows ?? [],
+            primaryKey: prev?.primaryKey ?? [],
+          },
+        };
+      });
+    }
+  }
+
+  loadMoreGroupRows(rowIdx: number, event: Event): void {
+    event.stopPropagation();
+    const row = this.displayRows()[rowIdx];
+    if (!row) {
+      return;
+    }
+    const key = this.getGroupRowKey(row);
+    const curr = this.expandedGroups()[key];
+    if (!curr || curr.loading || curr.loadingMore || curr.rows.length >= curr.totalRows) {
+      return;
+    }
+    this.expandedGroups.update((map) => ({
+      ...map,
+      [key]: { ...curr, loadingMore: true, error: null },
+    }));
+    void this.fetchGroupRows(key, row, curr.page + 1, true);
+  }
+
+  retryGroupRows(rowIdx: number, event: Event): void {
+    event.stopPropagation();
+    const row = this.displayRows()[rowIdx];
+    if (!row) {
+      return;
+    }
+    const key = this.getGroupRowKey(row);
+    this.expandedGroups.update((map) => ({
+      ...map,
+      [key]: {
+        expanded: true,
+        loading: true,
+        loadingMore: false,
+        error: null,
+        page: 1,
+        pageSize: 25,
+        totalRows: 0,
+        columns: [],
+        rows: [],
+        primaryKey: [],
+      },
+    }));
+    void this.fetchGroupRows(key, row, 1, false);
+  }
+
+  toggleAllGroupsExpanded(): void {
+    if (this.anyGroupExpanded()) {
+      this.expandedGroups.update((map) => {
+        const next: Record<string, ExpandedGroupState> = {};
+        for (const [k, v] of Object.entries(map)) {
+          next[k] = { ...v, expanded: false };
+        }
+        return next;
+      });
+      this.inspectedGroupRow.set(null);
+      return;
+    }
+
+    const rows = this.displayRows();
+    const toFetch: { key: string; row: unknown[] }[] = [];
+    const updates: Record<string, ExpandedGroupState> = { ...this.expandedGroups() };
+    for (const row of rows) {
+      const key = this.getGroupRowKey(row);
+      const existing = updates[key];
+      if (existing && existing.columns.length > 0 && !existing.error) {
+        updates[key] = { ...existing, expanded: true };
+      } else if (!existing?.loading) {
+        updates[key] = {
+          expanded: true,
+          loading: true,
+          loadingMore: false,
+          error: null,
+          page: 1,
+          pageSize: 25,
+          totalRows: 0,
+          columns: [],
+          rows: [],
+          primaryKey: [],
+        };
+        toFetch.push({ key, row });
+      }
+    }
+    this.expandedGroups.set(updates);
+
+    if (toFetch.length > 0) {
+      const epoch = this.groupExpandEpoch;
+      const concurrency = 4;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < toFetch.length) {
+          if (this.destroyed || epoch !== this.groupExpandEpoch) {
+            return;
+          }
+          const item = toFetch[cursor++];
+          await this.fetchGroupRows(item.key, item.row, 1, false);
+        }
+      };
+      for (let i = 0; i < Math.min(concurrency, toFetch.length); i++) {
+        void worker();
+      }
+    }
+  }
+
+  selectExpandedGroupRow(groupKey: string, rowIdx: number): void {
+    this.inspectedRowIndex.set(null);
+    this.inspectedGroupRow.set({ groupKey, rowIndex: rowIdx });
+  }
+
+  isExpandedGroupRowSelected(groupKey: string, rowIdx: number): boolean {
+    const sel = this.inspectedGroupRow();
+    return sel !== null && sel.groupKey === groupKey && sel.rowIndex === rowIdx;
+  }
+
+  getSelectedExpandedGroupRowIndex(groupKey: string): number | null {
+    const sel = this.inspectedGroupRow();
+    return sel !== null && sel.groupKey === groupKey ? sel.rowIndex : null;
+  }
+
+  copyGroupedJson(): void {
+    const pageData = this.rowPage();
+    if (!pageData) {
+      return;
+    }
+    const rows = this.displayRows();
+    const summaryObjs = rowsToJsonObjects(pageData.columns, rows);
+    const payload = summaryObjs.map((obj, idx) => {
+      const gState = this.getExpandedGroup(rows[idx]);
+      if (gState && !gState.loading && !gState.error && gState.columns.length > 0) {
+        return {
+          ...obj,
+          rows: rowsToJsonObjects(gState.columns, gState.rows),
+        };
+      }
+      return obj;
+    });
+    this.clipboard.copy(JSON.stringify(payload, null, 2));
+    this.copiedGroupedJson.set(true);
+    if (this.copyGroupedJsonTimer) {
+      clearTimeout(this.copyGroupedJsonTimer);
+    }
+    this.copyGroupedJsonTimer = setTimeout(() => this.copiedGroupedJson.set(false), 1500);
+  }
+
   onRawSelectChange(rawSelect: string): void {
     this.activeRawSelect.set(rawSelect);
     this.page.set(1);
@@ -2258,16 +3141,21 @@ export class TableBrowserComponent {
 
   toggleFilterPopover(): void {
     this.closeColumnFilter();
+    this.groupByPopoverOpen.set(false);
+    this.savedFiltersOpen.set(false);
     this.filterBarRef()?.toggleAddPopover();
   }
 
   toggleRawSelectBar(): void {
     this.closeColumnFilter();
+    this.groupByPopoverOpen.set(false);
+    this.savedFiltersOpen.set(false);
     this.filterBarRef()?.toggleRawSelect();
   }
 
   toggleRawWhereBar(): void {
     this.closeColumnFilter();
+    this.groupByPopoverOpen.set(false);
     this.savedFiltersOpen.set(false);
     this.filterBarRef()?.toggleRawWhere();
   }
@@ -2282,6 +3170,7 @@ export class TableBrowserComponent {
 
   openSavedFiltersPopover(): void {
     this.closeColumnFilter();
+    this.groupByPopoverOpen.set(false);
     this.filterBarRef()?.closeAllPopovers();
     this.saveFilterName.set(
       this.savedTableFilters.suggestName(
@@ -2362,6 +3251,8 @@ export class TableBrowserComponent {
   private applySavedFilterState(filter: SavedTableFilter): void {
     const snap = cloneFilterState(filter);
     this.activeFilters.set(snap.filters);
+    this.activeGroupBy.set(snap.groupBy ?? []);
+    this.activeAggregates.set(snap.aggregates ?? []);
     this.activeRawSelect.set(snap.rawSelect ?? '');
     this.activeRawWhere.set(snap.rawWhere ?? '');
     this.sortColumn.set(snap.sortColumn ?? '');
@@ -2390,6 +3281,8 @@ export class TableBrowserComponent {
       this.closeColumnFilter();
       return;
     }
+    this.groupByPopoverOpen.set(false);
+    this.savedFiltersOpen.set(false);
     this.filterBarRef()?.closeAllPopovers();
     this.openColumnFilterOrigin.set(origin);
     this.openColumnFilter.set(colName);
@@ -2933,6 +3826,15 @@ export class TableBrowserComponent {
   }
 
   stepInspectedRow(delta: -1 | 1): void {
+    const sel = this.inspectedGroupRow();
+    const g = this.activeInspectedGroupState();
+    if (sel && g) {
+      const next = sel.rowIndex + delta;
+      if (next >= 0 && next < g.rows.length) {
+        this.inspectedGroupRow.set({ groupKey: sel.groupKey, rowIndex: next });
+      }
+      return;
+    }
     const idx = this.inspectedRowIndex();
     const total = this.displayRows().length;
     if (idx === null || total === 0) {

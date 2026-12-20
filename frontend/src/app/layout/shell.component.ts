@@ -26,12 +26,14 @@ import {
   LucideFolderOpen,
   LucideLock,
   LucideLogOut,
+  LucideMoon,
   LucidePanelLeft,
   LucidePanelRight,
   LucidePlug,
   LucideRefreshCw,
   LucideSearch,
   LucideShield,
+  LucideSun,
   LucideWifiOff,
   LucideX,
 } from '@lucide/angular';
@@ -50,6 +52,7 @@ import {
   buildLoginRequest,
 } from '../core/services/connection-store.service';
 import { SchemaStoreService } from '../core/services/schema-store.service';
+import { ThemeService } from '../core/services/theme.service';
 import { WorkspaceService } from '../core/services/workspace.service';
 import { DbEngineIconComponent } from '../shared/db-engine-icon.component';
 import { AdminTabComponent } from '../features/admin/admin-tab.component';
@@ -102,6 +105,8 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
     LucideArrowLeftRight,
     LucideShield,
     LucideLogOut,
+    LucideMoon,
+    LucideSun,
     LucideWifiOff,
     LucideX,
     LucideChevronDown,
@@ -112,18 +117,18 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
   ],
   template: `
     <div class="flex h-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-      <!-- Unified Top Bar -->
+      <!-- Unified Top Bar (Option 3: Ultra-Minimal Chrome) -->
       <header
         aria-label="Bayan top bar"
-        class="relative z-30 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 shadow-[var(--shadow-xs)]"
+        class="relative z-30 grid h-10 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 shadow-[var(--shadow-xs)]"
       >
-        <!-- Left: Brand + Inline Menu Bar + Clickable Connection Switcher -->
-        <div class="flex min-w-0 items-center gap-1.5">
+        <!-- Left: Brand + Clickable Connection Switcher -->
+        <div class="flex min-w-0 items-center gap-2 justify-self-start">
           <div
             [title]="'Bayan' + (configService.config()?.version ? ' v' + configService.config()!.version : '')"
             class="flex shrink-0 items-center gap-1.5"
           >
-            <span class="inline-flex h-6 w-6 items-center justify-center rounded bg-gradient-to-br from-indigo-500 via-blue-500 to-cyan-500 text-white shadow-xs">
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-indigo-500 via-blue-500 to-cyan-500 text-white shadow-xs">
               <svg
                 class="h-4 w-4"
                 viewBox="0 0 24 24"
@@ -141,16 +146,10 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                 <path d="M14.2 11.7c2.4.5 3.8 2 3.8 3.9 0 2.3-2.5 3.9-6.5 3.9-2.2 0-4.2-.3-5.5-.7" />
               </svg>
             </span>
-            <span class="hidden text-xs font-semibold tracking-tight 2xl:inline">Bayan</span>
+            @if (!authService.connected()) {
+              <span class="text-xs font-semibold tracking-tight">Bayan</span>
+            }
           </div>
-
-          <app-menu-bar
-            (openSearch)="openPalette()"
-            (openConnectionSwitcher)="openConnMenu()"
-            (disconnect)="disconnect()"
-          />
-
-          <span class="mx-0.5 h-4 w-px shrink-0 bg-[var(--border-subtle)]" aria-hidden="true"></span>
 
           @if (authService.session(); as sess) {
             <button
@@ -160,7 +159,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
               (click)="toggleConnMenu()"
               [attr.aria-expanded]="connMenuOpen()"
               title="Switch connection & actions (Cmd/Ctrl+Shift+K)"
-              class="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-xs hover:bg-[var(--bg-elevated)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+              class="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-transparent bg-[var(--bg-elevated)]/55 px-2 text-xs transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
             >
               <span
                 [class]="
@@ -171,7 +170,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                 "
               ></span>
               <app-db-engine-icon [engine]="sess.engine" [size]="14" class="shrink-0" />
-              <span class="max-w-36 truncate font-mono text-[11px] font-medium xl:max-w-44">
+              <span class="max-w-44 truncate font-mono text-[11px] font-medium xl:max-w-56">
                 {{ sessionDisplayLabel(sess) }}
               </span>
               @if (connectionLostMessage()) {
@@ -424,92 +423,108 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
           }
         </div>
 
-        @if (!authService.connected() && !authService.checking()) {
-          <button
-            type="button"
-            (click)="connectionStore.requestOpenManager()"
-            class="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2.5 text-xs font-medium hover:bg-[var(--bg-elevated)]"
-          >
-            <svg lucidePlug [size]="13"></svg>
-            <span>Connections</span>
-          </button>
-        }
-
-        <!-- Center: Search Trigger -->
-        @if (authService.connected()) {
-          <button
-            type="button"
-            (click)="openPalette()"
-            class="hidden h-7 w-48 items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs text-[var(--text-muted)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)] lg:inline-flex xl:w-64"
-          >
-            <span class="flex items-center gap-1.5 truncate">
-              <svg lucideSearch [size]="13"></svg>
-              <span class="truncate">Search tables, commands...</span>
-            </span>
-            <kbd class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 font-mono text-[10px]">
-              ⌘K
-            </kbd>
-          </button>
-        }
-
-        <!-- Right: Compact Actions + Adjacent Panel Toggles -->
-        @if (authService.connected()) {
-          <div
-            ngToolbar
-            orientation="horizontal"
-            aria-label="Quick actions"
-            class="flex shrink-0 items-center gap-1.5"
-          >
+        <!-- Center: True-Centered Search Trigger / Disconnected Action -->
+        <div class="flex items-center justify-self-center">
+          @if (authService.connected()) {
             <button
               type="button"
-              ngToolbarWidget
+              data-testid="top-bar-search-btn"
+              (click)="openPalette()"
+              class="hidden h-7 w-64 items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 px-2.5 text-xs text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-app)] hover:text-[var(--text-primary)] md:inline-flex lg:w-80 xl:w-96"
+            >
+              <span class="flex items-center gap-1.5 truncate">
+                <svg lucideSearch [size]="13" class="shrink-0"></svg>
+                <span class="truncate">Search tables, commands...</span>
+              </span>
+              <kbd class="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 font-mono text-[10px]">
+                ⌘K
+              </kbd>
+            </button>
+            <button
+              type="button"
               (click)="openPalette()"
               title="Quick Search (Cmd/Ctrl+K)"
               aria-label="Quick Search"
-              class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-elevated)] lg:hidden"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
             >
               <svg lucideSearch [size]="14"></svg>
             </button>
-
-            <!-- Adjacent Panel Toggle Pair -->
-            <div
-              role="group"
-              aria-label="Panel visibility toggles"
-              class="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-0.5"
+          } @else if (!authService.checking()) {
+            <button
+              type="button"
+              (click)="connectionStore.requestOpenManager()"
+              class="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2.5 text-xs font-medium hover:bg-[var(--bg-elevated)]"
             >
-              <button
-                type="button"
-                ngToolbarWidget
-                (click)="workspace.toggleLeftPanel()"
-                [attr.aria-expanded]="workspace.leftPanelOpen()"
-                [class.bg-[var(--bg-panel)]]="workspace.leftPanelOpen()"
-                [class.text-[var(--accent)]]="workspace.leftPanelOpen()"
-                [class.shadow-2xs]="workspace.leftPanelOpen()"
-                [class.text-[var(--text-muted)]]="!workspace.leftPanelOpen()"
-                aria-label="Toggle left sidebar"
-                title="Toggle left sidebar (Schema)"
-                class="inline-flex h-6 w-7 items-center justify-center rounded transition-colors hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-              >
-                <svg lucidePanelLeft [size]="14"></svg>
-              </button>
-              <button
-                type="button"
-                ngToolbarWidget
-                (click)="workspace.toggleRightPanel()"
-                [attr.aria-expanded]="workspace.rightPanelOpen()"
-                [class.bg-[var(--bg-panel)]]="workspace.rightPanelOpen()"
-                [class.text-[var(--accent)]]="workspace.rightPanelOpen()"
-                [class.shadow-2xs]="workspace.rightPanelOpen()"
-                [class.text-[var(--text-muted)]]="!workspace.rightPanelOpen()"
-                aria-label="Toggle right panel"
-                title="Toggle right panel (Row Inspector)"
-                class="inline-flex h-6 w-7 items-center justify-center rounded transition-colors hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-              >
-                <svg lucidePanelRight [size]="14"></svg>
-              </button>
-            </div>
-          </div>
-        }
+              <svg lucidePlug [size]="13"></svg>
+              <span>Connections</span>
+            </button>
+          }
+        </div>
+
+        <!-- Right: Borderless Utility Controls + App Menu -->
+        <div
+          ngToolbar
+          orientation="horizontal"
+          aria-label="Utility controls"
+          class="flex shrink-0 items-center gap-1 justify-self-end"
+        >
+          <button
+            type="button"
+            ngToolbarWidget
+            data-testid="top-bar-theme-toggle"
+            (click)="themeService.toggle()"
+            [attr.aria-label]="themeService.isDark() ? 'Switch to light theme' : 'Switch to dark theme'"
+            [title]="themeService.isDark() ? 'Switch to light theme' : 'Switch to dark theme'"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+          >
+            @if (themeService.isDark()) {
+              <svg lucideSun [size]="14"></svg>
+            } @else {
+              <svg lucideMoon [size]="14"></svg>
+            }
+          </button>
+
+          @if (authService.connected()) {
+            <span class="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" aria-hidden="true"></span>
+
+            <button
+              type="button"
+              ngToolbarWidget
+              (click)="workspace.toggleLeftPanel()"
+              [attr.aria-expanded]="workspace.leftPanelOpen()"
+              [class.bg-[var(--accent)]/12]="workspace.leftPanelOpen()"
+              [class.text-[var(--accent)]]="workspace.leftPanelOpen()"
+              [class.text-[var(--text-muted)]]="!workspace.leftPanelOpen()"
+              aria-label="Toggle left sidebar"
+              title="Toggle left sidebar (Schema)"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            >
+              <svg lucidePanelLeft [size]="14"></svg>
+            </button>
+            <button
+              type="button"
+              ngToolbarWidget
+              (click)="workspace.toggleRightPanel()"
+              [attr.aria-expanded]="workspace.rightPanelOpen()"
+              [class.bg-[var(--accent)]/12]="workspace.rightPanelOpen()"
+              [class.text-[var(--accent)]]="workspace.rightPanelOpen()"
+              [class.text-[var(--text-muted)]]="!workspace.rightPanelOpen()"
+              aria-label="Toggle right panel"
+              title="Toggle right panel (Row Inspector)"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            >
+              <svg lucidePanelRight [size]="14"></svg>
+            </button>
+
+            <span class="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" aria-hidden="true"></span>
+          }
+
+          <app-menu-bar
+            (openSearch)="openPalette()"
+            (openConnectionSwitcher)="openConnMenu()"
+            (disconnect)="disconnect()"
+          />
+        </div>
       </header>
 
       @if (authService.connected() && connectionLostMessage(); as lostMsg) {
@@ -706,6 +721,7 @@ export class ShellComponent {
   readonly authService = inject(AuthService);
   readonly connectionStore = inject(ConnectionStoreService);
   readonly schemaStore = inject(SchemaStoreService);
+  readonly themeService = inject(ThemeService);
   readonly workspace = inject(WorkspaceService);
 
   private readonly paletteRef = viewChild<CommandPaletteComponent>('palette');

@@ -440,6 +440,12 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 		return nil, err
 	}
 
+	hasDistinctSelect := cleanedSelect != "" && db.HasTopLevelDistinct(cleanedSelect)
+	groupPlan, err := db.BuildGroupByPlan(db.EngineSQLite, schema, QuoteIdentifier, req.GroupBy, req.Aggregates, hasDistinctSelect)
+	if err != nil {
+		return nil, err
+	}
+
 	colNames := make([]string, len(schema.Columns))
 	colSet := make(map[string]db.ColumnInfo, len(schema.Columns))
 	for i, col := range schema.Columns {
@@ -449,7 +455,12 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 
 	orderSQL := ""
 	if sortCol := strings.TrimSpace(req.SortColumn); sortCol != "" {
-		if _, ok := colSet[sortCol]; !ok {
+		_, isSchemaCol := colSet[sortCol]
+		validSort := isSchemaCol
+		if groupPlan != nil {
+			validSort = groupPlan.OutputAliases[sortCol] || (cleanedSelect != "" && isSchemaCol)
+		}
+		if !validSort {
 			return nil, fmt.Errorf("%w: unknown sort column %q", db.ErrInvalidInput, sortCol)
 		}
 		dir := "ASC"
@@ -457,11 +468,21 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 			dir = "DESC"
 		}
 		orderSQL = fmt.Sprintf(" ORDER BY %s %s", QuoteIdentifier(sortCol), dir)
+	} else if groupPlan != nil && groupPlan.DefaultOrder != "" {
+		orderSQL = " ORDER BY " + groupPlan.DefaultOrder
 	}
 
 	rel := qualifiedRelation(schema.Database, schema.Name)
 	selectExpr := strings.Join(colNames, ", ")
-	if cleanedSelect != "" {
+	if groupPlan != nil {
+		if cleanedSelect != "" && !hasDistinctSelect {
+			selectExpr = strings.Join(groupPlan.SelectExprs, ", ") + ", " + cleanedSelect
+		} else if cleanedSelect != "" {
+			selectExpr = cleanedSelect
+		} else {
+			selectExpr = strings.Join(groupPlan.SelectExprs, ", ")
+		}
+	} else if cleanedSelect != "" {
 		selectExpr = cleanedSelect
 	}
 	whereClause := ""
@@ -469,11 +490,16 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 		whereClause = " WHERE " + whereSQL
 	}
 
+	groupSQL := ""
 	countQ := "SELECT COUNT(*) FROM " + rel + whereClause
-	if cleanedSelect != "" && db.HasTopLevelDistinct(cleanedSelect) {
+	if groupPlan != nil {
+		groupByClause := strings.Join(groupPlan.GroupExprs, ", ")
+		groupSQL = " GROUP BY " + groupByClause
+		countQ = fmt.Sprintf("SELECT COUNT(*) FROM (SELECT 1 FROM %s%s GROUP BY %s) AS _bayan_grp_cnt", rel, whereClause, groupByClause)
+	} else if hasDistinctSelect {
 		countQ = fmt.Sprintf("SELECT COUNT(*) FROM (SELECT %s FROM %s%s) AS _bayan_cnt", cleanedSelect, rel, whereClause)
 	}
-	dataQ := fmt.Sprintf("SELECT %s FROM %s%s%s LIMIT %d OFFSET %d", selectExpr, rel, whereClause, orderSQL, pageSize, offset)
+	dataQ := fmt.Sprintf("SELECT %s FROM %s%s%s%s LIMIT %d OFFSET %d", selectExpr, rel, whereClause, groupSQL, orderSQL, pageSize, offset)
 
 	var totalRows int64
 	if err := c.db.QueryRowContext(ctx, countQ, whereArgs...).Scan(&totalRows); err != nil {
@@ -488,7 +514,7 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 
 	var resCols []db.ResultColumn
 	var pkCols []string
-	if cleanedSelect != "" {
+	if cleanedSelect != "" || groupPlan != nil {
 		colTypes, ctErr := rows.ColumnTypes()
 		if ctErr != nil {
 			return nil, fmt.Errorf("sqlite: column types: %w", ctErr)

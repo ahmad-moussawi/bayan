@@ -26,10 +26,15 @@ import {
 } from '@lucide/angular';
 import {
   ColumnInfo,
+  DateGroupGranularity,
+  GroupAggregate,
+  GroupBySpec,
   ResultColumn,
   RowFilter,
 } from '../../core/models/database.model';
 import { SqlClauseInputComponent } from '../../shared/sql-clause-input.component';
+import { isDateColumnType } from './date-filter.utils';
+import { formatGranularityLabel } from './group-by.utils';
 
 interface FilterOperatorDef {
   op: string;
@@ -169,11 +174,15 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
           class="inline-flex h-7 max-w-full items-stretch overflow-hidden rounded-md border border-[var(--accent)]/40 bg-[var(--bg-panel)] text-xs shadow-xs"
         >
           <!-- Column Segment -->
-          <span
-            class="flex items-center border-r border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 px-2 font-mono text-[11px] font-medium"
+          <button
+            type="button"
+            data-testid="filter-chip-col-btn"
+            (click)="unary ? toggleChipOperator(chipIdx) : openChipValues(chipIdx)"
+            [title]="unary ? 'Edit operator' : 'Edit filter value'"
+            class="flex items-center border-r border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 px-2 font-mono text-[11px] font-medium hover:bg-[var(--bg-elevated)]"
           >
             {{ filter.column }}
-          </span>
+          </button>
 
           <!-- Operator Segment -->
           <button
@@ -223,6 +232,7 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
             >
               <button
                 type="button"
+                data-testid="filter-chip-val-btn"
                 (click)="openChipValues(chipIdx)"
                 [title]="formatChipTooltip(filter)"
                 [attr.aria-expanded]="editingChipValIdx() === chipIdx"
@@ -325,11 +335,27 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
                   <div class="mb-2 flex max-h-24 flex-wrap gap-1 overflow-y-auto">
                     @for (v of vals; track $index; let vi = $index) {
                       @let hint = getFKHint(filter.column, v);
-                      <span class="inline-flex max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[11px]">
-                        <span class="max-w-32 truncate">{{ formatDisplayVal(v) }}</span>
-                        @if (hint) {
-                          <span class="max-w-24 truncate font-sans text-[10px] text-[var(--text-muted)]">{{ hint }}</span>
-                        }
+                      @let isEditingToken = editingTokenIdx() === vi;
+                      <span
+                        [class.border-[var(--accent)]]="isEditingToken"
+                        [class.bg-[var(--accent)]/12]="isEditingToken"
+                        [class.text-[var(--accent)]]="isEditingToken"
+                        [class.border-[var(--border-subtle)]]="!isEditingToken"
+                        [class.bg-[var(--bg-elevated)]]="!isEditingToken"
+                        class="inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px]"
+                      >
+                        <button
+                          type="button"
+                          data-testid="chip-val-token"
+                          (click)="startEditChipToken(vi, v)"
+                          title="Click to edit value"
+                          class="inline-flex max-w-full items-baseline gap-1 text-left hover:underline"
+                        >
+                          <span class="max-w-32 truncate">{{ formatDisplayVal(v) }}</span>
+                          @if (hint) {
+                            <span class="max-w-24 truncate font-sans text-[10px] text-[var(--text-muted)]">{{ hint }}</span>
+                          }
+                        </button>
                         <button
                           type="button"
                           (click)="removeChipValue(chipIdx, vi)"
@@ -359,24 +385,44 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
                 <div class="flex gap-1.5">
                   <input
                     #chipValueInput
-                    [ngModel]="chipInputText()"
-                    (ngModelChange)="chipInputText.set($event)"
+                    data-testid="chip-val-input"
+                    [value]="chipInputText()"
+                    (input)="chipInputText.set($any($event.target).value)"
                     (keydown)="onChipInputKeydown($event, chipIdx)"
                     name="chipInputText"
                     type="text"
-                    placeholder="Add value (Enter)..."
-                    aria-label="Add filter value"
+                    [placeholder]="editingTokenIdx() !== null ? 'Edit value (Enter)...' : 'Add value (Enter)...'"
+                    [attr.aria-label]="editingTokenIdx() !== null ? 'Edit filter value' : 'Add filter value'"
                     class="h-7 min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 font-mono text-[11px] focus:border-[var(--accent)] focus:outline-none"
                   />
                   <button
                     type="button"
-                    (click)="appendChipValue(chipIdx)"
+                    data-testid="chip-val-submit-btn"
+                    (click)="submitChipValue(chipIdx)"
                     class="inline-flex h-7 items-center gap-1 rounded bg-[var(--accent)] px-2 text-[11px] font-semibold text-white hover:opacity-90 dark:text-slate-950"
                   >
-                    <svg lucidePlus [size]="12"></svg>
-                    <span>Add</span>
+                    @if (editingTokenIdx() !== null) {
+                      <svg lucideCheck [size]="12"></svg>
+                      <span>Update</span>
+                    } @else {
+                      <svg lucidePlus [size]="12"></svg>
+                      <span>Add</span>
+                    }
                   </button>
                 </div>
+                @if (editingTokenIdx() !== null) {
+                  <div class="mt-1.5 flex items-center justify-end">
+                    <button
+                      type="button"
+                      data-testid="chip-val-add-mode-btn"
+                      (click)="cancelEditChipToken()"
+                      class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10"
+                    >
+                      <svg lucidePlus [size]="10"></svg>
+                      <span>Add new</span>
+                    </button>
+                  </div>
+                }
 
                 @let suggestions = distinctValuesForColumn(filter.column);
                 @if (suggestions.length > 0) {
@@ -512,7 +558,65 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
           </div>
         }
 
-        @if (filters().length > 0 || rawSelect().trim().length > 0 || rawWhere().trim().length > 0) {
+        <!-- Active GROUP BY Chips -->
+        @for (spec of groupBy(); track $index; let gIdx = $index) {
+          @let isDate = isDateColumn(spec.column);
+          <div
+            data-testid="group-by-chip"
+            class="inline-flex h-7 max-w-full items-stretch overflow-hidden rounded-md border border-indigo-500/40 bg-[var(--bg-panel)] text-xs shadow-xs"
+          >
+            <span class="flex items-center border-r border-[var(--border-subtle)] bg-indigo-500/12 px-1.5 font-mono text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-300">
+              GROUP BY
+            </span>
+            <span class="flex items-center border-r border-[var(--border-subtle)] px-2 font-mono text-[11px] font-medium">
+              {{ spec.column }}
+            </span>
+            @if (isDate) {
+              <button
+                type="button"
+                [attr.data-testid]="'group-chip-gran-' + gIdx"
+                (click)="cycleGroupGranularity(gIdx)"
+                title="Click to cycle granularity (Day → Month → Year → Exact)"
+                class="flex items-center border-r border-[var(--border-subtle)] px-1.5 text-[11px] font-medium text-indigo-700 hover:bg-[var(--bg-elevated)] dark:text-indigo-300"
+              >
+                {{ granularityLabel(spec.granularity) }}
+              </button>
+            }
+            <button
+              type="button"
+              [attr.data-testid]="'group-chip-remove-' + gIdx"
+              (click)="removeGroupBy(gIdx)"
+              [attr.aria-label]="'Remove group by ' + spec.column"
+              title="Remove grouping"
+              class="inline-flex items-center px-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+            >
+              <svg lucideX [size]="12"></svg>
+            </button>
+          </div>
+        }
+
+        @for (agg of aggregates(); track $index; let aIdx = $index) {
+          <div
+            data-testid="group-agg-chip"
+            class="inline-flex h-7 items-stretch overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs shadow-xs"
+          >
+            <span class="flex items-center px-2 font-mono text-[11px]">
+              <span class="font-semibold text-indigo-700 dark:text-indigo-300">{{ agg.fn }}</span>
+              <span>({{ agg.column }})</span>
+            </span>
+            <button
+              type="button"
+              [attr.data-testid]="'group-agg-chip-remove-' + aIdx"
+              (click)="removeAggregate(aIdx)"
+              aria-label="Remove aggregate"
+              class="inline-flex items-center border-l border-[var(--border-subtle)] px-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+            >
+              <svg lucideX [size]="11"></svg>
+            </button>
+          </div>
+        }
+
+        @if (filters().length > 0 || groupBy().length > 0 || rawSelect().trim().length > 0 || rawWhere().trim().length > 0) {
           <button
             type="button"
             (click)="clearAll()"
@@ -749,6 +853,8 @@ const DROPDOWN_POSITIONS: ConnectedPosition[] = [
 export class TableFilterBarComponent {
   readonly columns = input.required<ColumnInfo[]>();
   readonly filters = input.required<RowFilter[]>();
+  readonly groupBy = input<GroupBySpec[]>([]);
+  readonly aggregates = input<GroupAggregate[]>([]);
   readonly rawSelect = input<string>('');
   readonly rawWhere = input<string>('');
   readonly tableName = input<string>('');
@@ -761,6 +867,8 @@ export class TableFilterBarComponent {
   readonly triggerOrigin = input<CdkOverlayOrigin | undefined>(undefined);
 
   readonly filtersChange = output<RowFilter[]>();
+  readonly groupByChange = output<GroupBySpec[]>();
+  readonly aggregatesChange = output<GroupAggregate[]>();
   readonly rawSelectChange = output<string>();
   readonly rawWhereChange = output<string>();
 
@@ -781,6 +889,7 @@ export class TableFilterBarComponent {
   readonly hasVisibleRow = computed(
     () =>
       this.filters().length > 0 ||
+      this.groupBy().length > 0 ||
       this.rawSelectOpen() ||
       this.rawSelect().trim().length > 0 ||
       this.rawWhereOpen() ||
@@ -811,6 +920,7 @@ export class TableFilterBarComponent {
   // Chip inline edit popovers
   readonly editingChipOpIdx = signal<number | null>(null);
   readonly editingChipValIdx = signal<number | null>(null);
+  readonly editingTokenIdx = signal<number | null>(null);
   private pendingOperatorOverride: string | null = null;
   readonly chipInputText = signal('');
 
@@ -1189,6 +1299,7 @@ export class TableFilterBarComponent {
     this.addPopoverOpen.set(false);
     this.editingChipOpIdx.set(null);
     this.editingChipValIdx.set(null);
+    this.editingTokenIdx.set(null);
     this.pendingOperatorOverride = null;
   }
 
@@ -1201,6 +1312,7 @@ export class TableFilterBarComponent {
   onChipValDetach(chipIdx: number): void {
     if (this.editingChipValIdx() === chipIdx) {
       this.editingChipValIdx.set(null);
+      this.editingTokenIdx.set(null);
       this.pendingOperatorOverride = null;
     }
   }
@@ -1235,6 +1347,7 @@ export class TableFilterBarComponent {
     if (vals.length === 0) {
       // Transitioning from unary NULL check to value operator: ask for value first.
       this.pendingOperatorOverride = def.op;
+      this.editingTokenIdx.set(null);
       this.chipInputText.set('');
       this.editingChipValIdx.set(chipIdx);
       setTimeout(() => this.chipValueInputRef()?.nativeElement.focus(), 0);
@@ -1257,13 +1370,106 @@ export class TableFilterBarComponent {
   openChipValues(chipIdx: number): void {
     if (this.editingChipValIdx() === chipIdx) {
       this.editingChipValIdx.set(null);
+      this.editingTokenIdx.set(null);
       this.pendingOperatorOverride = null;
       return;
     }
     this.closeAllPopovers();
-    this.chipInputText.set('');
+    const curr = this.filters()[chipIdx];
+    const vals = curr ? this.getValues(curr) : [];
+    const prefillSingle = vals.length === 1 && !curr?.includeNull;
+    if (prefillSingle) {
+      this.editingTokenIdx.set(0);
+      this.chipInputText.set(vals[0]);
+    } else {
+      this.editingTokenIdx.set(null);
+      this.chipInputText.set('');
+    }
     this.editingChipValIdx.set(chipIdx);
-    setTimeout(() => this.chipValueInputRef()?.nativeElement.focus(), 0);
+    setTimeout(() => {
+      const el = this.chipValueInputRef()?.nativeElement;
+      if (!el) {
+        return;
+      }
+      el.focus();
+      if (prefillSingle) {
+        el.select();
+      }
+    }, 0);
+  }
+
+  startEditChipToken(valIdx: number, val: string): void {
+    if (this.editingTokenIdx() === valIdx) {
+      this.cancelEditChipToken();
+      return;
+    }
+    this.editingTokenIdx.set(valIdx);
+    this.chipInputText.set(val);
+    setTimeout(() => {
+      const el = this.chipValueInputRef()?.nativeElement;
+      el?.focus();
+      el?.select();
+    }, 0);
+  }
+
+  cancelEditChipToken(): void {
+    this.editingTokenIdx.set(null);
+    this.chipInputText.set('');
+    queueMicrotask(() => this.chipValueInputRef()?.nativeElement.focus());
+  }
+
+  submitChipValue(chipIdx: number): void {
+    const tokenIdx = this.editingTokenIdx();
+    if (tokenIdx === null) {
+      this.appendChipValue(chipIdx);
+      return;
+    }
+    const curr = this.filters()[chipIdx];
+    if (!curr) {
+      return;
+    }
+    const vals = this.getValues(curr);
+    if (tokenIdx < 0 || tokenIdx >= vals.length) {
+      this.editingTokenIdx.set(null);
+      this.appendChipValue(chipIdx);
+      return;
+    }
+    const nextVal = this.chipInputText();
+    const isSingleOnly = vals.length === 1 && !curr.includeNull;
+    if (vals[tokenIdx] === nextVal) {
+      if (isSingleOnly) {
+        this.closeAllPopovers();
+      } else {
+        this.editingTokenIdx.set(null);
+        this.chipInputText.set('');
+        queueMicrotask(() => this.chipValueInputRef()?.nativeElement.focus());
+      }
+      return;
+    }
+
+    const nextVals = vals.filter((v, idx) => idx === tokenIdx || v !== nextVal);
+    const updatedIdx = vals.slice(0, tokenIdx).filter((v) => v !== nextVal).length;
+    nextVals[updatedIdx] = nextVal;
+
+    const op = this.pendingOperatorOverride ?? curr.operator;
+    this.pendingOperatorOverride = null;
+    const upperOp = op.trim().toUpperCase();
+    this.updateFilterAt(chipIdx, {
+      column: curr.column,
+      operator: op,
+      value: nextVals[0],
+      values: nextVals,
+      combiner: curr.combiner ?? this.getOperatorDef(op).defaultCombiner,
+      ...(curr.includeNull && (upperOp === '=' || upperOp === '!=') ? { includeNull: true } : {}),
+    });
+
+    if (isSingleOnly) {
+      this.closeAllPopovers();
+    } else {
+      this.editingTokenIdx.set(null);
+      this.chipInputText.set('');
+      queueMicrotask(() => this.chipValueInputRef()?.nativeElement.focus());
+    }
   }
 
   toggleChipCombiner(event: MouseEvent, chipIdx: number): void {
@@ -1324,6 +1530,15 @@ export class TableFilterBarComponent {
     const curr = this.filters()[chipIdx];
     if (!curr) {
       return;
+    }
+    const editingIdx = this.editingTokenIdx();
+    if (editingIdx !== null) {
+      if (editingIdx === valIdx) {
+        this.editingTokenIdx.set(null);
+        this.chipInputText.set('');
+      } else if (editingIdx > valIdx) {
+        this.editingTokenIdx.set(editingIdx - 1);
+      }
     }
     const nextVals = this.getValues(curr).filter((_, i) => i !== valIdx);
     if (nextVals.length === 0) {
@@ -1411,7 +1626,7 @@ export class TableFilterBarComponent {
         return;
       }
       event.preventDefault();
-      this.appendChipValue(chipIdx);
+      this.submitChipValue(chipIdx);
     }
   }
 
@@ -1420,10 +1635,50 @@ export class TableFilterBarComponent {
     this.filtersChange.emit(this.filters().filter((_, i) => i !== chipIdx));
   }
 
+  isDateColumn(colName: string): boolean {
+    const col = this.columns().find((c) => c.name === colName);
+    return col ? isDateColumnType(col.type) : false;
+  }
+
+  granularityLabel(gran: DateGroupGranularity | undefined): string {
+    return formatGranularityLabel(gran);
+  }
+
+  cycleGroupGranularity(index: number): void {
+    const order: (DateGroupGranularity | undefined)[] = ['day', 'month', 'year', undefined];
+    const next = this.groupBy().map((g, i) => {
+      if (i !== index) {
+        return g;
+      }
+      const pos = order.indexOf(g.granularity);
+      const nextGran = order[(pos + 1) % order.length];
+      return nextGran ? { column: g.column, granularity: nextGran } : { column: g.column };
+    });
+    this.groupByChange.emit(next);
+  }
+
+  removeGroupBy(index: number): void {
+    const next = this.groupBy().filter((_, i) => i !== index);
+    this.groupByChange.emit(next);
+    if (next.length === 0 && this.aggregates().length > 0) {
+      this.aggregatesChange.emit([]);
+    }
+  }
+
+  removeAggregate(index: number): void {
+    this.aggregatesChange.emit(this.aggregates().filter((_, i) => i !== index));
+  }
+
   clearAll(): void {
     this.closeAllPopovers();
     if (this.filters().length > 0) {
       this.filtersChange.emit([]);
+    }
+    if (this.groupBy().length > 0) {
+      this.groupByChange.emit([]);
+    }
+    if (this.aggregates().length > 0) {
+      this.aggregatesChange.emit([]);
     }
     this.clearRawSelect();
     this.clearRawWhere();

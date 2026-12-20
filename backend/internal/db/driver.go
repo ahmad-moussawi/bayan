@@ -522,18 +522,32 @@ type ColumnValuesResult struct {
 	Related   *RelatedTableInfo   `json:"related,omitempty"`
 }
 
-// RowQueryRequest specifies pagination, sorting, and filters for browsing rows.
+// GroupBySpec defines one column (and optional date bucket granularity) in a GROUP BY clause.
+type GroupBySpec struct {
+	Column      string `json:"column"`
+	Granularity string `json:"granularity,omitempty"` // "" | "day" | "month" | "year"
+}
+
+// GroupAggregate defines an optional aggregate projection when grouping rows.
+type GroupAggregate struct {
+	Fn     string `json:"fn"`     // "COUNT" | "SUM" | "AVG" | "MIN" | "MAX"
+	Column string `json:"column"` // "*" (for COUNT) or valid schema column
+}
+
+// RowQueryRequest specifies pagination, sorting, filters, and grouping for browsing rows.
 type RowQueryRequest struct {
-	Database   string      `json:"database"`
-	Schema     string      `json:"schema,omitempty"`
-	Table      string      `json:"table"`
-	Page       int         `json:"page"`
-	PageSize   int         `json:"pageSize"`
-	SortColumn string      `json:"sortColumn,omitempty"`
-	SortDir    string      `json:"sortDir,omitempty"`
-	Filters    []RowFilter `json:"filters,omitempty"`
-	RawSelect  string      `json:"rawSelect,omitempty"`
-	RawWhere   string      `json:"rawWhere,omitempty"`
+	Database   string           `json:"database"`
+	Schema     string           `json:"schema,omitempty"`
+	Table      string           `json:"table"`
+	Page       int              `json:"page"`
+	PageSize   int              `json:"pageSize"`
+	SortColumn string           `json:"sortColumn,omitempty"`
+	SortDir    string           `json:"sortDir,omitempty"`
+	Filters    []RowFilter      `json:"filters,omitempty"`
+	RawSelect  string           `json:"rawSelect,omitempty"`
+	RawWhere   string           `json:"rawWhere,omitempty"`
+	GroupBy    []GroupBySpec    `json:"groupBy,omitempty"`
+	Aggregates []GroupAggregate `json:"aggregates,omitempty"`
 }
 
 // ResultColumn describes a column returned from a row browse or SQL query.

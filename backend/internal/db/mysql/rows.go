@@ -385,12 +385,32 @@ func buildSelectRowsSQL(schema *db.TableSchema, req db.RowQueryRequest) (countSQ
 		return "", "", nil, 0, 0, err
 	}
 
+	hasDistinctSelect := cleanedSelect != "" && db.HasTopLevelDistinct(cleanedSelect)
+	groupPlan, err := db.BuildGroupByPlan(db.EngineMySQL, schema, QuoteIdentifier, req.GroupBy, req.Aggregates, hasDistinctSelect)
+	if err != nil {
+		return "", "", nil, 0, 0, err
+	}
+
 	tbl := qualifiedTable(schema.Database, schema.Name)
 	selectExpr := "*"
-	if cleanedSelect != "" {
+	if groupPlan != nil {
+		if cleanedSelect != "" && !hasDistinctSelect {
+			selectExpr = strings.Join(groupPlan.SelectExprs, ", ") + ", " + cleanedSelect
+		} else if cleanedSelect != "" {
+			selectExpr = cleanedSelect
+		} else {
+			selectExpr = strings.Join(groupPlan.SelectExprs, ", ")
+		}
+	} else if cleanedSelect != "" {
 		selectExpr = cleanedSelect
 	}
-	if cleanedSelect != "" && db.HasTopLevelDistinct(cleanedSelect) {
+
+	groupSQL := ""
+	if groupPlan != nil {
+		groupByClause := strings.Join(groupPlan.GroupExprs, ", ")
+		groupSQL = " GROUP BY " + groupByClause
+		countSQL = fmt.Sprintf("SELECT COUNT(*) FROM (SELECT 1 FROM %s%s GROUP BY %s) AS _bayan_grp_cnt", tbl, whereSQL, groupByClause)
+	} else if hasDistinctSelect {
 		countSQL = fmt.Sprintf("SELECT COUNT(*) FROM (SELECT %s FROM %s%s) AS _bayan_cnt", cleanedSelect, tbl, whereSQL)
 	} else {
 		countSQL = "SELECT COUNT(*) FROM " + tbl + whereSQL
@@ -399,7 +419,11 @@ func buildSelectRowsSQL(schema *db.TableSchema, req db.RowQueryRequest) (countSQ
 	orderSQL := ""
 	if sortCol := strings.TrimSpace(req.SortColumn); sortCol != "" {
 		validCols := schemaColumnSet(schema)
-		if !validCols[sortCol] {
+		validSort := validCols[sortCol]
+		if groupPlan != nil {
+			validSort = groupPlan.OutputAliases[sortCol] || (cleanedSelect != "" && validCols[sortCol])
+		}
+		if !validSort {
 			return "", "", nil, 0, 0, fmt.Errorf("%w: unknown sort column %q", db.ErrInvalidInput, sortCol)
 		}
 		dir := "ASC"
@@ -407,10 +431,12 @@ func buildSelectRowsSQL(schema *db.TableSchema, req db.RowQueryRequest) (countSQ
 			dir = "DESC"
 		}
 		orderSQL = " ORDER BY " + QuoteIdentifier(sortCol) + " " + dir
+	} else if groupPlan != nil && groupPlan.DefaultOrder != "" {
+		orderSQL = " ORDER BY " + groupPlan.DefaultOrder
 	}
 
 	offset := (page - 1) * pageSize
-	dataSQL = fmt.Sprintf("SELECT %s FROM %s%s%s LIMIT %d OFFSET %d", selectExpr, tbl, whereSQL, orderSQL, pageSize, offset)
+	dataSQL = fmt.Sprintf("SELECT %s FROM %s%s%s%s LIMIT %d OFFSET %d", selectExpr, tbl, whereSQL, groupSQL, orderSQL, pageSize, offset)
 	return countSQL, dataSQL, whereArgs, page, pageSize, nil
 }
 
@@ -628,10 +654,10 @@ func (c *Conn) QueryRows(ctx context.Context, req db.RowQueryRequest) (*db.RowPa
 
 	var pkCols []string
 	if strings.TrimSpace(req.RawSelect) != "" {
-		if page == 1 && len(data) < pageSize && int64(len(data)) != totalRows {
+		if len(req.GroupBy) == 0 && page == 1 && len(data) < pageSize && int64(len(data)) != totalRows {
 			totalRows = int64(len(data))
 		}
-	} else {
+	} else if len(req.GroupBy) == 0 {
 		pkCols = primaryKeyColumns(schema)
 	}
 

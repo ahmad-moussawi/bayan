@@ -63,6 +63,22 @@ func handleQueryRows() http.HandlerFunc {
 			})
 		}
 
+		var groupBy []db.GroupBySpec
+		if rawGroupBy := strings.TrimSpace(q.Get("groupBy")); rawGroupBy != "" {
+			if err := json.Unmarshal([]byte(rawGroupBy), &groupBy); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid_group_by", "groupBy must be valid JSON array")
+				return
+			}
+		}
+
+		var aggregates []db.GroupAggregate
+		if rawAggs := strings.TrimSpace(q.Get("aggregates")); rawAggs != "" {
+			if err := json.Unmarshal([]byte(rawAggs), &aggregates); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid_aggregates", "aggregates must be valid JSON array")
+				return
+			}
+		}
+
 		res, err := sess.Conn.QueryRows(r.Context(), db.RowQueryRequest{
 			Database:   r.PathValue("db"),
 			Schema:     strings.TrimSpace(q.Get("schema")),
@@ -74,6 +90,8 @@ func handleQueryRows() http.HandlerFunc {
 			Filters:    filters,
 			RawSelect:  strings.TrimSpace(q.Get("rawSelect")),
 			RawWhere:   strings.TrimSpace(q.Get("rawWhere")),
+			GroupBy:    groupBy,
+			Aggregates: aggregates,
 		})
 		if err != nil {
 			writeDBError(w, err)

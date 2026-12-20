@@ -270,6 +270,20 @@ export interface ResultColumn {
   isBinary?: boolean;
 }
 
+export type DateGroupGranularity = 'day' | 'month' | 'year';
+
+export interface GroupBySpec {
+  column: string;
+  granularity?: DateGroupGranularity;
+}
+
+export type GroupAggregateFn = 'COUNT' | 'SUM' | 'AVG' | 'MIN' | 'MAX';
+
+export interface GroupAggregate {
+  fn: GroupAggregateFn;
+  column: string;
+}
+
 export interface RowFilter {
   column: string;
   operator: string;
@@ -405,6 +419,8 @@ export interface SavedTableFilterState {
   filters: RowFilter[];
   rawSelect?: string;
   rawWhere?: string;
+  groupBy?: GroupBySpec[];
+  aggregates?: GroupAggregate[];
   sortColumn?: string;
   sortDir?: 'asc' | 'desc' | '';
   pageSize?: number;

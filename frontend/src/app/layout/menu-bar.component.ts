@@ -1,373 +1,298 @@
-import { Menu, MenuBar, MenuItem } from '@angular/aria/menu';
+import {
+  CdkConnectedOverlay,
+  CdkOverlayOrigin,
+  ConnectedPosition,
+} from '@angular/cdk/overlay';
 import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
-  HostListener,
   computed,
   inject,
   output,
   signal,
   viewChild,
 } from '@angular/core';
-import { LucideCheck, LucideDatabase, LucideKeyboard } from '@lucide/angular';
+import {
+  LucideArrowLeftRight,
+  LucideDatabase,
+  LucideFolderOpen,
+  LucideInfo,
+  LucideKeyboard,
+  LucideLayoutGrid,
+  LucideLogOut,
+  LucideMenu,
+  LucidePlug,
+  LucidePlus,
+  LucideRefreshCw,
+  LucideShield,
+  LucideTable2,
+  LucideTerminal,
+  LucideTrash2,
+  LucideX,
+} from '@lucide/angular';
 import { AuthService } from '../core/services/auth.service';
 import { ConfigService } from '../core/services/config.service';
 import { ConnectionStoreService } from '../core/services/connection-store.service';
 import { SchemaStoreService } from '../core/services/schema-store.service';
-import { ThemeService } from '../core/services/theme.service';
 import { WorkspaceService } from '../core/services/workspace.service';
+
+const MENU_POSITIONS: ConnectedPosition[] = [
+  { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 6 },
+  { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -6 },
+];
 
 @Component({
   selector: 'app-menu-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'flex shrink-0 items-center' },
-  imports: [MenuBar, Menu, MenuItem, LucideCheck, LucideDatabase, LucideKeyboard],
+  imports: [
+    CdkOverlayOrigin,
+    CdkConnectedOverlay,
+    LucideArrowLeftRight,
+    LucideDatabase,
+    LucideFolderOpen,
+    LucideInfo,
+    LucideKeyboard,
+    LucideLayoutGrid,
+    LucideLogOut,
+    LucideMenu,
+    LucidePlug,
+    LucidePlus,
+    LucideRefreshCw,
+    LucideShield,
+    LucideTable2,
+    LucideTerminal,
+    LucideTrash2,
+    LucideX,
+  ],
   template: `
-    <nav
-      aria-label="Application menu bar"
-      class="flex items-center text-xs select-none"
+    <button
+      type="button"
+      cdkOverlayOrigin
+      #menuOrigin="cdkOverlayOrigin"
+      data-testid="app-menu-trigger"
+      (click)="toggleMenu()"
+      [attr.aria-expanded]="menuOpen()"
+      aria-haspopup="menu"
+      aria-label="Application menu"
+      title="Menu"
+      [class.bg-[var(--bg-elevated)]]="menuOpen()"
+      [class.text-[var(--text-primary)]]="menuOpen()"
+      [class.text-[var(--text-muted)]]="!menuOpen()"
+      class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+    >
+      <svg lucideMenu [size]="15"></svg>
+    </button>
+
+    <ng-template
+      cdkConnectedOverlay
+      [cdkConnectedOverlayOrigin]="menuOrigin"
+      [cdkConnectedOverlayOpen]="menuOpen()"
+      [cdkConnectedOverlayHasBackdrop]="true"
+      cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+      [cdkConnectedOverlayPositions]="menuPositions"
+      (backdropClick)="closeMenu()"
+      (detach)="closeMenu()"
     >
       <div
-        ngMenuBar
-        #menuBar="ngMenuBar"
-        (itemSelected)="onAction($event)"
-        class="flex items-center gap-0.5"
+        role="menu"
+        aria-label="Application menu"
+        data-testid="app-menu-popover"
+        (keydown.escape)="closeMenu()"
+        class="max-h-[80vh] w-64 overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1.5 text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
       >
-        <!-- File -->
-        <div class="relative">
-          <button
-            type="button"
-            ngMenuItem
-            value="menu:file"
-            [submenu]="fileMenu"
-            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
-          >
-            File
-          </button>
-          <div
-            ngMenu
-            #fileMenu="ngMenu"
-            [hidden]="!fileMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-52 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
-          >
+        @if (authService.connected()) {
+          <!-- Workspace -->
+          <div class="px-1.5">
+            <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Workspace
+            </div>
             <button
               type="button"
-              ngMenuItem
-              value="file:connections"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+              role="menuitem"
+              data-testid="app-menu-new-sql"
+              (click)="runAction('new-sql')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
-              <span>Manage Connections...</span>
+              <svg lucideTerminal [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">New SQL Query</span>
             </button>
             <button
               type="button"
-              ngMenuItem
-              value="file:switch-connection"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between gap-4 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+              role="menuitem"
+              (click)="runAction('open-db')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
-              <span>Switch Connection...</span>
-              <span class="font-mono text-[10px] text-[var(--text-muted)]">⌘/Ctrl+Shift+K</span>
+              <svg lucideFolderOpen [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">Open Database...</span>
             </button>
             <button
               type="button"
-              ngMenuItem
-              value="file:open-db"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+              role="menuitem"
+              [disabled]="isReadOnly() || !schemaStore.activeDatabase()"
+              (click)="runAction('new-table')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:pointer-events-none disabled:opacity-40"
             >
-              <span>Open Database...</span>
+              <svg lucideTable2 [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">New Table...</span>
             </button>
             <button
               type="button"
-              ngMenuItem
-              value="file:new-sql"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+              role="menuitem"
+              [disabled]="!schemaStore.activeDatabase()"
+              (click)="runAction('tables-overview')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:pointer-events-none disabled:opacity-40"
             >
-              <span>New SQL Query</span>
+              <svg lucideLayoutGrid [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">Database Tables &amp; Sizes</span>
             </button>
             <button
               type="button"
-              ngMenuItem
-              value="file:new-table"
-              [disabled]="!authService.connected() || isReadOnly() || !schemaStore.activeDatabase()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+              role="menuitem"
+              (click)="runAction('overview')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
-              <span>New Table...</span>
+              <svg lucideDatabase [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">Workspace Overview</span>
             </button>
             <button
               type="button"
-              ngMenuItem
-              value="file:transfer"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+              role="menuitem"
+              (click)="runAction('refresh-schema')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
-              <span>Import / Export...</span>
+              <svg lucideRefreshCw [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">Refresh Schema</span>
             </button>
-            <div class="my-1 border-t border-[var(--border-subtle)]"></div>
+            @if (canCloseActiveTab()) {
+              <button
+                type="button"
+                role="menuitem"
+                (click)="runAction('close-tab')"
+                class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+              >
+                <svg lucideX [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+                <span class="flex-1 truncate">Close Active Tab</span>
+              </button>
+            }
+          </div>
+
+          <div class="my-1.5 border-t border-[var(--border-subtle)]"></div>
+
+          <!-- Tools & Database -->
+          <div class="px-1.5">
+            <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Tools &amp; Database
+            </div>
             <button
               type="button"
-              ngMenuItem
-              value="file:close-tab"
-              [disabled]="!canCloseActiveTab()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+              role="menuitem"
+              (click)="runAction('transfer')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
-              <span>Close Active Tab</span>
+              <svg lucideArrowLeftRight [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">Import / Export...</span>
             </button>
             <button
               type="button"
-              ngMenuItem
-              value="file:disconnect"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+              role="menuitem"
+              (click)="runAction('admin')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
             >
-              <span>Disconnect</span>
+              <svg lucideShield [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">Server Admin &amp; Metrics</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              [disabled]="isReadOnly()"
+              (click)="runAction('create-db')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:pointer-events-none disabled:opacity-40"
+            >
+              <svg lucidePlus [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">Create Database...</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              [disabled]="isReadOnly()"
+              (click)="runAction('drop-db')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-red-600 hover:bg-red-500/10 disabled:pointer-events-none disabled:opacity-40 dark:text-red-400"
+            >
+              <svg lucideTrash2 [size]="13" class="shrink-0"></svg>
+              <span class="flex-1 truncate">Drop Database...</span>
             </button>
           </div>
+
+          <div class="my-1.5 border-t border-[var(--border-subtle)]"></div>
+        }
+
+        <!-- Connection -->
+        <div class="px-1.5">
+          <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Connection
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            (click)="runAction('connections')"
+            class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+          >
+            <svg lucidePlug [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+            <span class="flex-1 truncate">Manage Connections...</span>
+          </button>
+          @if (authService.connected()) {
+            <button
+              type="button"
+              role="menuitem"
+              (click)="runAction('switch-connection')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+            >
+              <svg lucideRefreshCw [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+              <span class="flex-1 truncate">Switch Connection...</span>
+              <kbd class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">⌘⇧K</kbd>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              (click)="runAction('disconnect')"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-red-600 hover:bg-red-500/10 dark:text-red-400"
+            >
+              <svg lucideLogOut [size]="13" class="shrink-0"></svg>
+              <span class="flex-1 truncate">Disconnect</span>
+            </button>
+          }
         </div>
 
-        <!-- Edit -->
-        <div class="relative">
-          <button
-            type="button"
-            ngMenuItem
-            value="menu:edit"
-            [submenu]="editMenu"
-            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
-          >
-            Edit
-          </button>
-          <div
-            ngMenu
-            #editMenu="ngMenu"
-            [hidden]="!editMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-52 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
-          >
-            <button
-              type="button"
-              ngMenuItem
-              value="edit:search"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Quick Search...</span>
-              <span class="font-mono text-[10px] text-[var(--text-muted)]">⌘/Ctrl+K</span>
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="edit:refresh-schema"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Refresh Schema</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- View -->
-        <div class="relative">
-          <button
-            type="button"
-            ngMenuItem
-            value="menu:view"
-            [submenu]="viewMenu"
-            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
-          >
-            View
-          </button>
-          <div
-            ngMenu
-            #viewMenu="ngMenu"
-            [hidden]="!viewMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-56 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
-          >
-            <button
-              type="button"
-              ngMenuItem
-              value="view:toggle-left-panel"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Left Sidebar (Schema)</span>
-              @if (workspace.leftPanelOpen()) {
-                <svg lucideCheck [size]="13"></svg>
-              }
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="view:toggle-right-panel"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Right Panel (Row Inspector)</span>
-              @if (workspace.rightPanelOpen()) {
-                <svg lucideCheck [size]="13"></svg>
-              }
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="view:toggle-theme"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
-            >
-              <span>{{ themeService.isDark() ? 'Switch to Light Theme' : 'Switch to Dark Theme' }}</span>
-            </button>
-            <div class="my-1 border-t border-[var(--border-subtle)]"></div>
-            <button
-              type="button"
-              ngMenuItem
-              value="view:overview"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Overview</span>
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="view:admin"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Server Admin &amp; Metrics</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Database -->
-        <div class="relative">
-          <button
-            type="button"
-            ngMenuItem
-            value="menu:database"
-            [submenu]="dbMenu"
-            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
-          >
-            Database
-          </button>
-          <div
-            ngMenu
-            #dbMenu="ngMenu"
-            [hidden]="!dbMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-56 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
-          >
-            <button
-              type="button"
-              ngMenuItem
-              value="db:open-db"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Open Database...</span>
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="db:tables-overview"
-              [disabled]="!authService.connected() || !schemaStore.activeDatabase()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Database Tables &amp; Sizes</span>
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="db:create-db"
-              [disabled]="!authService.connected() || isReadOnly()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Create Database...</span>
-            </button>
-            <div class="my-1 border-t border-[var(--border-subtle)]"></div>
-            <button
-              type="button"
-              ngMenuItem
-              value="db:new-sql"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Open SQL Query</span>
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="db:admin"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Metrics &amp; Process List</span>
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="db:users"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Users &amp; Privileges</span>
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="db:transfer"
-              [disabled]="!authService.connected()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <span>Import / Export Wizard</span>
-            </button>
-            <div class="my-1 border-t border-[var(--border-subtle)]"></div>
-            <button
-              type="button"
-              ngMenuItem
-              value="db:drop-db"
-              [disabled]="!authService.connected() || isReadOnly()"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-red-600 hover:bg-red-500/10 disabled:opacity-40 dark:text-red-400"
-            >
-              <span>Drop Database...</span>
-            </button>
-          </div>
-        </div>
+        <div class="my-1.5 border-t border-[var(--border-subtle)]"></div>
 
         <!-- Help -->
-        <div class="relative">
+        <div class="px-1.5">
+          <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Help
+          </div>
           <button
             type="button"
-            ngMenuItem
-            value="menu:help"
-            [submenu]="helpMenu"
-            class="rounded px-2 py-1 hover:bg-[var(--bg-elevated)] aria-expanded:bg-[var(--bg-elevated)]"
+            role="menuitem"
+            (click)="runAction('shortcuts')"
+            class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
-            Help
+            <svg lucideKeyboard [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+            <span class="flex-1 truncate">Keyboard Shortcuts</span>
           </button>
-          <div
-            ngMenu
-            #helpMenu="ngMenu"
-            [hidden]="!helpMenu.visible()"
-            class="absolute left-0 top-full z-50 mt-0.5 min-w-48 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1 shadow-[var(--shadow-popover)]"
+          <button
+            type="button"
+            role="menuitem"
+            (click)="runAction('about')"
+            class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
           >
-            <button
-              type="button"
-              ngMenuItem
-              value="help:shortcuts"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
-            >
-              <span>Keyboard Shortcuts</span>
-            </button>
-            <button
-              type="button"
-              ngMenuItem
-              value="help:about"
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
-            >
-              <span>About Bayan</span>
-            </button>
-          </div>
+            <svg lucideInfo [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
+            <span class="flex-1 truncate">About Bayan</span>
+          </button>
         </div>
       </div>
-    </nav>
+    </ng-template>
 
     <!-- About / Shortcuts Dialog -->
     <dialog
@@ -472,16 +397,16 @@ export class MenuBarComponent {
   readonly configService = inject(ConfigService);
   readonly connectionStore = inject(ConnectionStoreService);
   readonly schemaStore = inject(SchemaStoreService);
-  readonly themeService = inject(ThemeService);
   readonly workspace = inject(WorkspaceService);
-  private readonly hostEl = inject(ElementRef<HTMLElement>);
 
   readonly openSearch = output<void>();
   readonly openConnectionSwitcher = output<void>();
   readonly disconnect = output<void>();
 
-  private readonly menuBarRef = viewChild<MenuBar<string>>('menuBar');
   private readonly aboutDialogRef = viewChild<ElementRef<HTMLDialogElement>>('aboutDialog');
+
+  readonly menuPositions = MENU_POSITIONS;
+  readonly menuOpen = signal(false);
   readonly aboutMode = signal<'about' | 'shortcuts'>('about');
 
   readonly isReadOnly = computed(() => this.authService.session()?.readOnly ?? true);
@@ -490,96 +415,78 @@ export class MenuBarComponent {
     return !!id && this.workspace.canCloseTab(id);
   });
 
-  @HostListener('document:pointerdown', ['$event'])
-  onDocumentPointerDown(event: PointerEvent): void {
-    const target = event.target as Node | null;
-    if (target && !this.hostEl.nativeElement.contains(target)) {
-      this.menuBarRef()?.close();
-    }
+  toggleMenu(): void {
+    this.menuOpen.update((v) => !v);
   }
 
-  onAction(action: string | undefined): void {
-    this.menuBarRef()?.close();
-    if (!action || action.startsWith('menu:')) {
-      return;
-    }
+  closeMenu(): void {
+    this.menuOpen.set(false);
+  }
 
+  runAction(action: string): void {
+    this.closeMenu();
     switch (action) {
-      case 'file:connections':
+      case 'connections':
         this.connectionStore.requestOpenManager();
         break;
-      case 'file:switch-connection':
+      case 'switch-connection':
         this.openConnectionSwitcher.emit();
         break;
-      case 'file:open-db':
-      case 'db:open-db':
+      case 'open-db':
         this.schemaStore.requestOpenDbDialog();
         break;
-      case 'db:tables-overview':
+      case 'tables-overview':
         if (this.schemaStore.activeDatabase()) {
           this.workspace.openDatabaseTab(this.schemaStore.activeDatabase());
         }
         break;
-      case 'db:create-db':
+      case 'create-db':
         this.schemaStore.requestCreateDbDialog();
         break;
-      case 'db:drop-db':
+      case 'drop-db':
         this.schemaStore.requestDropDbDialog();
         break;
-      case 'file:new-sql':
-      case 'db:new-sql':
+      case 'new-sql':
         this.workspace.addSqlTab(this.schemaStore.activeDatabase() || undefined);
         break;
-      case 'file:new-table':
+      case 'new-table':
         if (this.schemaStore.activeDatabase()) {
           this.workspace.openCreateTableTab(this.schemaStore.activeDatabase());
         }
         break;
-      case 'file:transfer':
-      case 'db:transfer':
+      case 'transfer':
         this.workspace.openTransferTab(this.schemaStore.activeDatabase() || undefined);
         break;
-      case 'file:close-tab': {
+      case 'close-tab': {
         const id = this.workspace.activeTabId();
         if (id) {
           this.workspace.closeTab(id);
         }
         break;
       }
-      case 'file:disconnect':
+      case 'disconnect':
         this.disconnect.emit();
         break;
-      case 'edit:search':
+      case 'search':
         this.openSearch.emit();
         break;
-      case 'edit:refresh-schema':
+      case 'refresh-schema':
         void this.schemaStore.loadDatabases();
         if (this.schemaStore.activeDatabase()) {
           void this.schemaStore.refreshDatabase(this.schemaStore.activeDatabase());
         }
         break;
-      case 'view:toggle-left-panel':
-        this.workspace.toggleLeftPanel();
-        break;
-      case 'view:toggle-right-panel':
-        this.workspace.toggleRightPanel();
-        break;
-      case 'view:toggle-theme':
-        this.themeService.toggle();
-        break;
-      case 'view:overview':
+      case 'overview':
         this.workspace.openOverviewTab();
         break;
-      case 'view:admin':
-      case 'db:admin':
-      case 'db:users':
+      case 'admin':
         this.workspace.openAdminTab();
         break;
-      case 'help:shortcuts':
+      case 'shortcuts':
         this.aboutMode.set('shortcuts');
         this.aboutDialogRef()?.nativeElement.showModal();
         break;
-      case 'help:about':
+      case 'about':
         this.aboutMode.set('about');
         this.aboutDialogRef()?.nativeElement.showModal();
         break;
