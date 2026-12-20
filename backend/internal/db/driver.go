@@ -676,6 +676,12 @@ type ForceDropDatabaseManager interface {
 	DropDatabaseWithOptions(ctx context.Context, database string, force, preview bool) (*DDLResult, error)
 }
 
+// RowReturningInserter is an optional capability interface for drivers that can return
+// the inserted row (including auto-generated primary keys and defaults).
+type RowReturningInserter interface {
+	InsertRowReturning(ctx context.Context, database, table string, values map[string]any) (map[string]any, error)
+}
+
 type (
 	schemaCtxKey   struct{}
 	tableCtxKey    struct{}

@@ -47,6 +47,7 @@ export interface AppConfig {
   readOnly: boolean;
   version: string;
   desktop?: boolean;
+  devApiEnabled?: boolean;
   connectionsStorage?: 'file' | 'browser';
   keychainAvailable?: boolean;
   supportedEngines: string[];

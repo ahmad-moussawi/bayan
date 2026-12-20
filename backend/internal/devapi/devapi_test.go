@@ -1,0 +1,502 @@
+package devapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"bayan/internal/db"
+	_ "bayan/internal/db/sqlite"
+)
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func openSeededSQLite(t *testing.T, readOnly bool) (db.Conn, string) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "dev.sqlite")
+	drv, err := db.Get(db.EngineSQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := drv.Open(context.Background(), db.ConnectionConfig{
+		Engine:          db.EngineSQLite,
+		Database:        dbPath,
+		CreateIfMissing: true,
+		ReadOnly:        false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := `
+	CREATE TABLE users (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		email TEXT NOT NULL UNIQUE,
+		age INTEGER NOT NULL,
+		bio TEXT
+	);
+	INSERT INTO users (name, email, age, bio) VALUES
+		('Alice', 'alice@example.com', 30, 'Go dev'),
+		('Bob', 'bob@example.com', 22, NULL),
+		('Charlie', 'charlie@example.com', 19, 'Student');
+
+	CREATE TABLE memberships (
+		org_id INTEGER NOT NULL,
+		user_id INTEGER NOT NULL,
+		role TEXT NOT NULL,
+		PRIMARY KEY (org_id, user_id),
+		FOREIGN KEY (user_id) REFERENCES users(id)
+	);
+	INSERT INTO memberships (org_id, user_id, role) VALUES
+		(10, 1, 'admin'),
+		(10, 2, 'member');
+
+	CREATE VIEW adult_users AS
+		SELECT id, name, age FROM users WHERE age >= 21;
+	`
+	if _, err := conn.ExecuteQuery(context.Background(), db.ExecuteQueryRequest{
+		Database: "main",
+		SQL:      seed,
+	}, nil); err != nil {
+		t.Fatalf("seed db: %v", err)
+	}
+
+	if readOnly {
+		_ = conn.Close()
+		conn, err = drv.Open(context.Background(), db.ConnectionConfig{
+			Engine:   db.EngineSQLite,
+			Database: dbPath,
+			ReadOnly: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn, dbPath
+}
+
+func doReq(t *testing.T, method, url string, body any, headers map[string]string) (*http.Response, []byte) {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, url, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, raw
+}
+
+func TestDevAPIRESTCRUDFilteringAndDocs(t *testing.T) {
+	ctx := context.Background()
+	conn, _ := openSeededSQLite(t, false)
+	mgr := NewManager(testLogger())
+	t.Cleanup(mgr.CloseAll)
+
+	info, err := mgr.Start(ctx, "sess-1", conn, Config{
+		Database:   "main",
+		Addr:       "127.0.0.1:0",
+		ReadOnly:   false,
+		EnableREST: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if len(info.Tables) != 3 {
+		t.Fatalf("expected 3 tables/views, got %d: %+v", len(info.Tables), info.Tables)
+	}
+
+	// Discovery & health
+	resp, raw := doReq(t, http.MethodGet, info.BaseURL+"/", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Bayan Dev REST API") {
+		t.Fatalf("GET / failed: status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doReq(t, http.MethodGet, info.BaseURL+"/health", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"status":"ok"`) {
+		t.Fatalf("GET /health failed: status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doReq(t, http.MethodGet, info.BaseURL+"/rest", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"users"`) {
+		t.Fatalf("GET /rest failed: status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// OpenAPI & offline docs
+	resp, raw = doReq(t, http.MethodGet, info.OpenAPIURL, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /openapi.json status=%d body=%s", resp.StatusCode, raw)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec["openapi"] != "3.1.0" {
+		t.Fatalf("openapi version = %v, want 3.1.0", spec["openapi"])
+	}
+	resp, raw = doReq(t, http.MethodGet, info.DocsURL, nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("GET /docs failed: status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
+	// List with sort & fields
+	resp, raw = doReq(t, http.MethodGet, info.RestBaseURL+"/users?sort=-id&fields=id,name&limit=2&page=1", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET list status=%d body=%s", resp.StatusCode, raw)
+	}
+	var listRes struct {
+		Data []map[string]any `json:"data"`
+		Meta map[string]any   `json:"meta"`
+	}
+	if err := json.Unmarshal(raw, &listRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(listRes.Data) != 2 || listRes.Data[0]["name"] != "Charlie" || len(listRes.Data[0]) != 2 {
+		t.Fatalf("unexpected listRes.Data: %#v", listRes.Data)
+	}
+	if listRes.Meta["total"] != float64(3) || listRes.Meta["hasMore"] != true {
+		t.Fatalf("unexpected meta: %#v", listRes.Meta)
+	}
+
+	// Direct equality with dotted email value (must NOT be treated as operator)
+	resp, raw = doReq(t, http.MethodGet, info.RestBaseURL+"/users?email=alice@example.com", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"Alice"`) {
+		t.Fatalf("email equality filter failed: status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// Operator filter age=gte.21
+	resp, raw = doReq(t, http.MethodGet, info.RestBaseURL+"/users?age=gte.21", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("gte filter status=%d body=%s", resp.StatusCode, raw)
+	}
+	if err := json.Unmarshal(raw, &listRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(listRes.Data) != 2 {
+		t.Fatalf("age>=21 got %d rows, want 2: %#v", len(listRes.Data), listRes.Data)
+	}
+
+	// Bracket filter contains
+	resp, raw = doReq(t, http.MethodGet, info.RestBaseURL+"/users?filter[name][contains]=ali", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bracket filter status=%d body=%s", resp.StatusCode, raw)
+	}
+	if err := json.Unmarshal(raw, &listRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(listRes.Data) != 1 || listRes.Data[0]["name"] != "Alice" {
+		t.Fatalf("filter[name][contains]=ali got %#v", listRes.Data)
+	}
+
+	// IN filter
+	resp, raw = doReq(t, http.MethodGet, info.RestBaseURL+"/users?id=in.1,3", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("in filter status=%d body=%s", resp.StatusCode, raw)
+	}
+	if err := json.Unmarshal(raw, &listRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(listRes.Data) != 2 {
+		t.Fatalf("id=in.1,3 got %d rows, want 2", len(listRes.Data))
+	}
+
+	// IS NULL filter
+	resp, raw = doReq(t, http.MethodGet, info.RestBaseURL+"/users?bio=is.null", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("is.null filter status=%d body=%s", resp.StatusCode, raw)
+	}
+	if err := json.Unmarshal(raw, &listRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(listRes.Data) != 1 || listRes.Data[0]["name"] != "Bob" {
+		t.Fatalf("bio=is.null got %#v", listRes.Data)
+	}
+
+	// Invalid query param -> 400
+	resp, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/users?nonexistent_col=foo", nil, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid query param, got %d", resp.StatusCode)
+	}
+
+	// GET by single PK + 404
+	resp, raw = doReq(t, http.MethodGet, info.RestBaseURL+"/users/1", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"Alice"`) {
+		t.Fatalf("GET /users/1 failed: %d %s", resp.StatusCode, raw)
+	}
+	resp, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/users/999", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing row, got %d", resp.StatusCode)
+	}
+
+	// GET by composite PK
+	resp, raw = doReq(t, http.MethodGet, info.RestBaseURL+"/memberships/10,2", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"member"`) {
+		t.Fatalf("GET composite PK failed: %d %s", resp.StatusCode, raw)
+	}
+
+	// View is readable, not writable (405)
+	resp, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/adult_users", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET view failed: %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, http.MethodPost, info.RestBaseURL+"/adult_users", map[string]any{"name": "X"}, nil)
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on POST to view, got %d", resp.StatusCode)
+	}
+
+	// POST -> 201 with returning row
+	resp, raw = doReq(t, http.MethodPost, info.RestBaseURL+"/users", map[string]any{
+		"name":  "Dana",
+		"email": "dana@example.com",
+		"age":   27,
+	}, nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /users status=%d body=%s", resp.StatusCode, raw)
+	}
+	var createRes struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &createRes); err != nil {
+		t.Fatal(err)
+	}
+	if createRes.Data["id"] != float64(4) || createRes.Data["name"] != "Dana" {
+		t.Fatalf("unexpected created row: %#v", createRes.Data)
+	}
+
+	// PATCH -> 200 with updated row + 404
+	resp, raw = doReq(t, http.MethodPatch, info.RestBaseURL+"/users/4", map[string]any{"name": "Dana Updated"}, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"Dana Updated"`) {
+		t.Fatalf("PATCH /users/4 failed: %d %s", resp.StatusCode, raw)
+	}
+	resp, _ = doReq(t, http.MethodPatch, info.RestBaseURL+"/users/999", map[string]any{"name": "Nobody"}, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on PATCH missing row, got %d", resp.StatusCode)
+	}
+
+	// DELETE -> 200 + 404
+	resp, _ = doReq(t, http.MethodDelete, info.RestBaseURL+"/users/4", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /users/4 failed: %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, http.MethodDelete, info.RestBaseURL+"/users/4", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on second DELETE, got %d", resp.StatusCode)
+	}
+
+	// Schema refresh picks up new table
+	if _, err := conn.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL:      `CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT NOT NULL);`,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	refreshed, err := mgr.Refresh(ctx, "sess-1", info.ID)
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if len(refreshed.Tables) != 4 {
+		t.Fatalf("after Refresh, expected 4 tables, got %d", len(refreshed.Tables))
+	}
+	resp, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/tags", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected new table /rest/tags to return 200, got %d", resp.StatusCode)
+	}
+}
+
+func TestDevAPIReadOnlyAPIKeyCORSAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+	conn, _ := openSeededSQLite(t, false)
+	mgr := NewManager(testLogger())
+	t.Cleanup(mgr.CloseAll)
+
+	// Non-loopback rejected when AllowNonLoopback is false
+	if _, err := mgr.Start(ctx, "sess-1", conn, Config{
+		Database:         "main",
+		Addr:             "0.0.0.0:0",
+		AllowNonLoopback: false,
+	}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for non-loopback bind, got %v", err)
+	}
+
+	info, err := mgr.Start(ctx, "sess-1", conn, Config{
+		Database:    "main",
+		Addr:        "127.0.0.1:0",
+		ReadOnly:    true,
+		APIKey:      "secret-key-123",
+		CORSOrigins: []string{"http://localhost:3000"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.HasAPIKey != true {
+		t.Fatal("expected HasAPIKey=true")
+	}
+
+	// CORS preflight succeeds without API key
+	resp, _ := doReq(t, http.MethodOptions, info.RestBaseURL+"/users", nil, map[string]string{
+		"Origin": "http://localhost:3000",
+	})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("OPTIONS status=%d, want 204", resp.StatusCode)
+	}
+	if resp.Header.Get("Access-Control-Allow-Origin") != "http://localhost:3000" {
+		t.Fatalf("unexpected CORS header: %q", resp.Header.Get("Access-Control-Allow-Origin"))
+	}
+
+	// /health and /docs bypass API key
+	resp, _ = doReq(t, http.MethodGet, info.BaseURL+"/health", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/health should bypass auth, got %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, http.MethodGet, info.DocsURL, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/docs should bypass auth, got %d", resp.StatusCode)
+	}
+
+	// REST requires API key
+	resp, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/users", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without key, got %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/users", nil, map[string]string{
+		"Authorization": "Bearer secret-key-123",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with Bearer key, got %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, http.MethodGet, info.RestBaseURL+"/users", nil, map[string]string{
+		"X-API-Key": "secret-key-123",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with X-API-Key, got %d", resp.StatusCode)
+	}
+
+	// Read-only rejects writes with 403
+	authHeaders := map[string]string{"X-API-Key": "secret-key-123"}
+	resp, _ = doReq(t, http.MethodPost, info.RestBaseURL+"/users", map[string]any{"name": "X"}, authHeaders)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on POST in read-only mode, got %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, http.MethodPatch, info.RestBaseURL+"/users/1", map[string]any{"name": "X"}, authHeaders)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on PATCH in read-only mode, got %d", resp.StatusCode)
+	}
+	resp, _ = doReq(t, http.MethodDelete, info.RestBaseURL+"/users/1", nil, authHeaders)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on DELETE in read-only mode, got %d", resp.StatusCode)
+	}
+
+	// Session isolation & StopBySession
+	if len(mgr.List("other-session")) != 0 {
+		t.Fatal("other session must not see endpoints")
+	}
+	if len(mgr.List("sess-1")) != 1 {
+		t.Fatal("sess-1 should see 1 endpoint")
+	}
+	mgr.StopBySession("sess-1")
+	if len(mgr.List("sess-1")) != 0 {
+		t.Fatal("expected StopBySession to remove endpoint")
+	}
+
+	client := &http.Client{Timeout: 300 * time.Millisecond}
+	if _, err := client.Get(info.BaseURL + "/health"); err == nil {
+		t.Fatal("expected stopped listener to refuse connections")
+	}
+}
+
+func TestDevAPIMountedMode(t *testing.T) {
+	ctx := context.Background()
+	conn, _ := openSeededSQLite(t, false)
+	mgr := NewManager(testLogger())
+	t.Cleanup(mgr.CloseAll)
+
+	info, err := mgr.Start(ctx, "sess-m", conn, Config{
+		Database:      "main",
+		ReadOnly:      false,
+		EnableREST:    true,
+		MountedOnly:   true,
+		BaseURLPrefix: "http://bayan.test/dev-api",
+	})
+	if err != nil {
+		t.Fatalf("Start mounted: %v", err)
+	}
+	if !info.Mounted {
+		t.Fatal("expected Mounted=true")
+	}
+	wantBase := "http://bayan.test/dev-api/" + info.ID
+	if info.BaseURL != wantBase || info.RestBaseURL != wantBase+"/rest" || info.DocsURL != wantBase+"/docs" || info.OpenAPIURL != wantBase+"/openapi.json" {
+		t.Fatalf("unexpected mounted URLs: %+v", info)
+	}
+
+	dispatch := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		if !mgr.ServeMounted(info.ID, rec, req) {
+			t.Fatalf("ServeMounted(%s) returned false", path)
+		}
+		return rec
+	}
+
+	if rec := dispatch("/"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Bayan Dev REST API") {
+		t.Fatalf("mounted GET / failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := dispatch("/health"); rec.Code != http.StatusOK {
+		t.Fatalf("mounted GET /health failed: %d", rec.Code)
+	}
+	if rec := dispatch("/docs"); rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("mounted GET /docs failed: %d", rec.Code)
+	}
+	oaRec := dispatch("/openapi.json")
+	if oaRec.Code != http.StatusOK {
+		t.Fatalf("mounted GET /openapi.json failed: %d", oaRec.Code)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(oaRec.Body.Bytes(), &spec); err != nil {
+		t.Fatal(err)
+	}
+	servers, _ := spec["servers"].([]any)
+	if len(servers) == 0 || servers[0].(map[string]any)["url"] != wantBase {
+		t.Fatalf("openapi servers[0].url = %#v, want %q", servers, wantBase)
+	}
+	if rec := dispatch("/rest/users"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Alice"`) {
+		t.Fatalf("mounted GET /rest/users failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	if err := mgr.Stop(ctx, "sess-m", info.ID); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	if mgr.ServeMounted(info.ID, rec, httptest.NewRequest(http.MethodGet, "/health", nil)) {
+		t.Fatal("expected ServeMounted to return false after Stop")
+	}
+}

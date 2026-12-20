@@ -6,6 +6,9 @@ addr: 127.0.0.1:8080
 # Restrict all sessions to read-only operations
 read_only: false
 
+# Allow UI-managed local REST Dev API listeners in server mode (always enabled in local mode)
+# enable_dev_api: false
+
 # Open default browser automatically on startup (local mode only)
 open_browser: false
 

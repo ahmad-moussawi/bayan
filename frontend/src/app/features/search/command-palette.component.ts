@@ -13,6 +13,7 @@ import { FormsModule } from '@angular/forms';
 import { LucideSearch } from '@lucide/angular';
 import { ProgrammableKind, SearchResult } from '../../core/models/database.model';
 import { AuthService } from '../../core/services/auth.service';
+import { ConfigService } from '../../core/services/config.service';
 import { ConnectionStoreService } from '../../core/services/connection-store.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import { SchemaStoreService } from '../../core/services/schema-store.service';
@@ -91,6 +92,7 @@ interface PaletteItem {
 export class CommandPaletteComponent {
   private readonly api = inject(DbApiService);
   private readonly authService = inject(AuthService, { optional: true });
+  private readonly configService = inject(ConfigService, { optional: true });
   private readonly connectionStore = inject(ConnectionStoreService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly schemaStore = inject(SchemaStoreService);
@@ -169,6 +171,18 @@ export class CommandPaletteComponent {
         subtitle: 'Metrics, Processes, Users, Variables',
         action: () => this.workspace.openAdminTab(),
       },
+      ...(this.configService?.config()?.devApiEnabled
+        ? [
+            {
+              id: 'cmd:dev-api',
+              badge: 'API',
+              title: 'Open REST API Server',
+              subtitle: 'Expose database as REST + OpenAPI',
+              action: () =>
+                this.workspace.openDevApiTab(this.schemaStore.activeDatabase() || undefined),
+            },
+          ]
+        : []),
       {
         id: 'cmd:theme',
         badge: 'CMD',

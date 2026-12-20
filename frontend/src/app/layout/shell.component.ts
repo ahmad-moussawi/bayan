@@ -44,6 +44,7 @@ import {
 } from '../core/models/session.model';
 import { AuthService } from '../core/services/auth.service';
 import { ConfigService } from '../core/services/config.service';
+import { DevApiService } from '../core/services/dev-api.service';
 import {
   CONNECTION_COLOR_CLASSES,
   ConnectionColor,
@@ -58,6 +59,7 @@ import { DbEngineIconComponent } from '../shared/db-engine-icon.component';
 import { AdminTabComponent } from '../features/admin/admin-tab.component';
 import { ConnectionManagerDialogComponent } from '../features/connections/connection-manager-dialog.component';
 import { DatabaseOverviewComponent } from '../features/database-overview/database-overview.component';
+import { DevApiTabComponent } from '../features/dev-api/dev-api-tab.component';
 import { DatabaseDialogsComponent } from '../features/explorer/database-dialogs.component';
 import { SchemaExplorerComponent } from '../features/explorer/schema-explorer.component';
 import { CommandPaletteComponent } from '../features/search/command-palette.component';
@@ -91,6 +93,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
     ProgrammableViewerComponent,
     TransferTabComponent,
     AdminTabComponent,
+    DevApiTabComponent,
     ConnectionManagerDialogComponent,
     CommandPaletteComponent,
     MenuBarComponent,
@@ -485,6 +488,20 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
           </button>
 
           @if (authService.connected()) {
+            @if (devApiService && devApiService.activeCount() > 0) {
+              <button
+                type="button"
+                ngToolbarWidget
+                data-testid="top-bar-dev-api-pill"
+                (click)="workspace.openDevApiTab()"
+                title="Open running REST API endpoints"
+                class="inline-flex h-6 items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/12 px-2 text-[10px] font-semibold text-teal-700 hover:bg-teal-500/20 dark:text-teal-300"
+              >
+                <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-teal-500"></span>
+                <span>API ({{ devApiService.activeCount() }})</span>
+              </button>
+            }
+
             <span class="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" aria-hidden="true"></span>
 
             <button
@@ -667,6 +684,11 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
                           />
                         } @else if (tab.kind === 'admin') {
                           <app-admin-tab />
+                        } @else if (tab.kind === 'dev-api') {
+                          <app-dev-api-tab
+                            [initialDatabase]="tab.database"
+                            [initialSchema]="tab.schema"
+                          />
                         } @else {
                           <app-sql-tab
                             [sql]="tab.sql ?? ''"
@@ -719,6 +741,7 @@ import { WorkspaceTabBarComponent } from './workspace-tab-bar.component';
 export class ShellComponent {
   readonly configService = inject(ConfigService);
   readonly authService = inject(AuthService);
+  readonly devApiService = inject(DevApiService, { optional: true });
   readonly connectionStore = inject(ConnectionStoreService);
   readonly schemaStore = inject(SchemaStoreService);
   readonly themeService = inject(ThemeService);
@@ -794,6 +817,7 @@ export class ShellComponent {
             this.syncedPersistenceKey = null;
             this.workspaceMountKey.set(null);
             this.schemaStore.reset();
+            this.devApiService?.reset();
             this.workspace.resetOnDisconnect();
             this.connectionStore.setActiveConnectionId(null);
           }
@@ -814,6 +838,7 @@ export class ShellComponent {
               void this.schemaStore.loadDatabases(sess.database || undefined);
             }
           } else {
+            this.devApiService?.reset();
             this.workspace.resetOnDisconnect();
             this.syncedPersistenceKey = nextKey;
             this.workspaceMountKey.set(sess.id);
@@ -1066,6 +1091,7 @@ export class ShellComponent {
     if (!this.authService.connected()) {
       this.connectionStore.setActiveConnectionId(null);
       this.schemaStore.reset();
+      this.devApiService?.reset();
       this.workspace.resetOnDisconnect();
     }
   }

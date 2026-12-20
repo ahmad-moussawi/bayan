@@ -80,6 +80,14 @@ func main() {
 				},
 			})
 		},
+		OpenURL: func(targetURL string) error {
+			ctx := getCtx()
+			if ctx == nil {
+				return fmt.Errorf("desktop window is not ready")
+			}
+			wailsruntime.BrowserOpenURL(ctx, targetURL)
+			return nil
+		},
 	}, logger)
 	if err != nil {
 		logger.Error("failed to initialize Bayan desktop", "error", err)

@@ -69,6 +69,7 @@ type Config struct {
 	SessionTTL            time.Duration  `yaml:"session_ttl"`
 	MaxOpenConns          int            `yaml:"max_open_conns"`
 	MaxIdleConns          int            `yaml:"max_idle_conns"`
+	EnableDevAPI          bool           `yaml:"enable_dev_api"`
 	Servers               []ServerPreset `yaml:"servers"`
 }
 
@@ -78,6 +79,7 @@ type Overrides struct {
 	Addr            *string
 	ReadOnly        *bool
 	OpenBrowser     *bool
+	EnableDevAPI    *bool
 	ConnectionsFile *string
 	TLSCert         *string
 	TLSKey          *string
@@ -158,6 +160,15 @@ func Load(configPath string, overrides Overrides) (*Config, error) {
 // TLSEnabled reports whether native HTTPS listener certificates are configured.
 func (c *Config) TLSEnabled() bool {
 	return strings.TrimSpace(c.TLSCert) != "" && strings.TrimSpace(c.TLSKey) != ""
+}
+
+// DevAPIEnabled reports whether the UI-managed Dev API feature is permitted.
+// Enabled by default in local mode; opt-in via enable_dev_api in server mode.
+func (c *Config) DevAPIEnabled() bool {
+	if c == nil {
+		return false
+	}
+	return c.Mode == ModeLocal || c.EnableDevAPI
 }
 
 // Validate checks configuration values and normalizes server preset fields.
@@ -427,6 +438,13 @@ func applyEnv(cfg *Config) error {
 	if v, ok := os.LookupEnv("BAYAN_ALLOWED_SQLITE_PATTERNS"); ok {
 		cfg.AllowedSQLitePatterns = splitCommaList(v)
 	}
+	if v := strings.TrimSpace(os.Getenv("BAYAN_ENABLE_DEV_API")); v != "" {
+		parsed, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid BAYAN_ENABLE_DEV_API %q: %w", v, err)
+		}
+		cfg.EnableDevAPI = parsed
+	}
 	return nil
 }
 
@@ -442,6 +460,9 @@ func applyOverrides(cfg *Config, o Overrides) {
 	}
 	if o.OpenBrowser != nil {
 		cfg.OpenBrowser = *o.OpenBrowser
+	}
+	if o.EnableDevAPI != nil {
+		cfg.EnableDevAPI = *o.EnableDevAPI
 	}
 	if o.ConnectionsFile != nil {
 		cfg.ConnectionsFile = *o.ConnectionsFile

@@ -5,7 +5,7 @@ import { AuthService } from './auth.service';
 export interface WorkspaceTab {
   id: string;
   title: string;
-  kind: 'overview' | 'database' | 'table' | 'sql' | 'create-table' | 'programmable' | 'transfer' | 'admin';
+  kind: 'overview' | 'database' | 'table' | 'sql' | 'create-table' | 'programmable' | 'transfer' | 'admin' | 'dev-api';
   closable: boolean;
   pinned?: boolean;
   database?: string;
@@ -435,6 +435,37 @@ export class WorkspaceService {
           title: 'Server Admin',
           kind: 'admin',
           closable: true,
+        },
+      ]);
+    }
+    this.activeTabId.set(id);
+  }
+
+  openDevApiTab(database?: string, schema?: string): void {
+    const id = 'dev-api';
+    const existing = this.tabs().find((t) => t.id === id);
+    if (existing) {
+      this.tabs.update((list) =>
+        list.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                database: database ?? t.database,
+                schema: database !== undefined ? schema : (schema ?? t.schema),
+              }
+            : t
+        )
+      );
+    } else {
+      this.tabs.update((list) => [
+        ...list,
+        {
+          id,
+          title: 'REST API',
+          kind: 'dev-api',
+          closable: true,
+          database,
+          schema,
         },
       ]);
     }

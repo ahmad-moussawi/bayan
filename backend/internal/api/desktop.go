@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,11 +21,12 @@ import (
 
 const maxPickedFiles = 64
 
-// DesktopHooks provides native OS file dialogs when running inside a desktop shell.
+// DesktopHooks provides native OS dialogs and external URL opening when running inside a desktop shell.
 type DesktopHooks struct {
 	SaveFile         func(defaultFilename string) (string, error)
 	OpenFile         func(title string) (string, error)
 	OpenDatabaseFile func(title string) (string, error)
+	OpenURL          func(targetURL string) error
 }
 
 type desktopExportHTTPRequest struct {
@@ -389,6 +391,33 @@ func handleDesktopPickDatabaseFile(hooks *DesktopHooks) http.HandlerFunc {
 			"cancelled": false,
 			"path":      path,
 		})
+	}
+}
+
+func handleDesktopOpenURL(hooks *DesktopHooks) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if hooks == nil || hooks.OpenURL == nil {
+			writeJSONError(w, http.StatusNotImplemented, "unsupported", "native open URL handler unavailable")
+			return
+		}
+		var req struct {
+			URL string `json:"url"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+		rawURL := strings.TrimSpace(req.URL)
+		parsed, err := url.Parse(rawURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			writeJSONError(w, http.StatusBadRequest, "invalid_url", "only http and https URLs with a valid host can be opened")
+			return
+		}
+		if err := hooks.OpenURL(parsed.String()); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "open_url_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"opened": true})
 	}
 }
 

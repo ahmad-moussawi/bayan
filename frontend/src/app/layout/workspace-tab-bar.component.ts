@@ -744,6 +744,11 @@ export class WorkspaceTabBarComponent {
           label: 'ADM',
           classes: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
         };
+      case 'dev-api':
+        return {
+          label: 'API',
+          classes: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
+        };
       case 'sql':
         return {
           label: 'SQL',

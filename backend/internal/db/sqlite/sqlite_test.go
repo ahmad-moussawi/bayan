@@ -1083,4 +1083,44 @@ func TestQueryRowsGroupByAndDateBuckets(t *testing.T) {
 	}
 }
 
+func TestInsertRowReturning(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "ret.sqlite")
+	c := openTestSQLite(t, dbPath, true, false)
+
+	if _, err := c.ExecuteQuery(ctx, db.ExecuteQueryRequest{
+		Database: "main",
+		SQL: `CREATE TABLE notes (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			title TEXT NOT NULL DEFAULT 'untitled',
+			count INTEGER NOT NULL DEFAULT 0
+		);`,
+	}, nil); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	row, err := c.InsertRowReturning(ctx, "main", "notes", map[string]any{
+		"title": "hello",
+	})
+	if err != nil {
+		t.Fatalf("InsertRowReturning: %v", err)
+	}
+	if row["id"] != int64(1) || row["title"] != "hello" || row["count"] != int64(0) {
+		t.Fatalf("unexpected returned row: %#v", row)
+	}
+
+	emptyRow, err := c.InsertRowReturning(ctx, "main", "notes", map[string]any{})
+	if err != nil {
+		t.Fatalf("InsertRowReturning empty: %v", err)
+	}
+	if emptyRow["id"] != int64(2) || emptyRow["title"] != "untitled" || emptyRow["count"] != int64(0) {
+		t.Fatalf("unexpected returned empty row: %#v", emptyRow)
+	}
+
+	ro := openTestSQLite(t, dbPath, false, true)
+	if _, err := ro.InsertRowReturning(ctx, "main", "notes", map[string]any{"title": "nope"}); !errors.Is(err, db.ErrReadOnly) {
+		t.Fatalf("expected ErrReadOnly on read-only connection, got %v", err)
+	}
+}
+
 func ptrString(s string) *string { return &s }

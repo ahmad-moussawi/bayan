@@ -856,6 +856,88 @@ func (c *Conn) InsertRow(ctx context.Context, database, table string, values map
 	return n, nil
 }
 
+func (c *Conn) InsertRowReturning(ctx context.Context, database, table string, values map[string]any) (map[string]any, error) {
+	if c.cfg.ReadOnly {
+		return nil, db.ErrReadOnly
+	}
+	schema, err := c.GetTableSchema(ctx, database, table)
+	if err != nil {
+		return nil, err
+	}
+	colSet := make(map[string]db.ColumnInfo, len(schema.Columns))
+	for _, col := range schema.Columns {
+		colSet[col.Name] = col
+	}
+
+	cols := make([]string, 0, len(values))
+	phs := make([]string, 0, len(values))
+	args := make([]any, 0, len(values))
+	for k, v := range values {
+		if _, ok := colSet[k]; !ok {
+			return nil, fmt.Errorf("%w: unknown column %q", db.ErrInvalidInput, k)
+		}
+		cols = append(cols, QuoteIdentifier(k))
+		phs = append(phs, "?")
+		args = append(args, v)
+	}
+
+	rel := qualifiedRelation(schema.Database, schema.Name)
+	var stmt string
+	if len(cols) == 0 {
+		stmt = fmt.Sprintf("INSERT INTO %s DEFAULT VALUES RETURNING *", rel)
+	} else {
+		stmt = fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) RETURNING *", rel, strings.Join(cols, ", "), strings.Join(phs, ", "))
+	}
+
+	rows, err := c.db.QueryContext(ctx, stmt, args...)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: insert row returning: %w", err)
+	}
+	defer rows.Close()
+
+	colTypes, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: column types: %w", err)
+	}
+	resultCols := make([]db.ResultColumn, len(colTypes))
+	for i, ct := range colTypes {
+		t := ct.DatabaseTypeName()
+		resultCols[i] = db.ResultColumn{
+			Name:     ct.Name(),
+			Type:     t,
+			IsBinary: db.IsBinaryColumnType(t),
+		}
+	}
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("sqlite: insert row returning: %w", err)
+		}
+		out := make(map[string]any, len(values))
+		for k, v := range values {
+			out[k] = v
+		}
+		return out, nil
+	}
+
+	dest := make([]any, len(resultCols))
+	ptrs := make([]any, len(resultCols))
+	for i := range dest {
+		ptrs[i] = &dest[i]
+	}
+	if err := rows.Scan(ptrs...); err != nil {
+		return nil, fmt.Errorf("sqlite: scan inserted row: %w", err)
+	}
+	out := make(map[string]any, len(resultCols))
+	for i, col := range resultCols {
+		out[col.Name] = normalizeSQLiteValue(dest[i], col)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sqlite: iterate inserted row: %w", err)
+	}
+	return out, nil
+}
+
 func buildKeyPredicate(schema *db.TableSchema, key map[string]any) (string, []any, bool, error) {
 	colSet := make(map[string]db.ColumnInfo, len(schema.Columns))
 	for _, col := range schema.Columns {

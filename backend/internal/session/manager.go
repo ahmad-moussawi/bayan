@@ -66,6 +66,7 @@ type Manager struct {
 	maxSessions int
 	mu          sync.RWMutex
 	items       map[string]*Session
+	onClose     func(*Session)
 	stopCh      chan struct{}
 	doneCh      chan struct{}
 	once        sync.Once
@@ -94,6 +95,13 @@ func NewManager(ttl, reaperInterval time.Duration) *Manager {
 func (m *Manager) SetMaxSessions(limit int) {
 	m.mu.Lock()
 	m.maxSessions = limit
+	m.mu.Unlock()
+}
+
+// SetOnClose registers a callback invoked whenever a session is deleted, evicted, reaped, or closed.
+func (m *Manager) SetOnClose(fn func(*Session)) {
+	m.mu.Lock()
+	m.onClose = fn
 	m.mu.Unlock()
 }
 
@@ -152,9 +160,10 @@ func (m *Manager) Create(meta Meta, conn db.Conn) (*Session, error) {
 		toClose = append(toClose, oldest)
 	}
 	m.items[id] = sess
+	onClose := m.onClose
 	m.mu.Unlock()
 
-	closeSessions(toClose)
+	closeSessions(toClose, onClose)
 	return sess, nil
 }
 
@@ -183,8 +192,9 @@ func (m *Manager) Get(id string) (*Session, bool) {
 	}
 	if now.Sub(sess.LastUsedAt) > m.ttl {
 		delete(m.items, id)
+		onClose := m.onClose
 		m.mu.Unlock()
-		closeSessions([]*Session{sess})
+		closeSessions([]*Session{sess}, onClose)
 		return nil, false
 	}
 	sess.LastUsedAt = now
@@ -200,10 +210,10 @@ func (m *Manager) Delete(id string) {
 	if ok {
 		delete(m.items, id)
 	}
+	onClose := m.onClose
 	m.mu.Unlock()
 	if ok {
-		sess.cancelAllQueries()
-		_ = sess.Conn.Close()
+		closeSessions([]*Session{sess}, onClose)
 	}
 }
 
@@ -343,16 +353,20 @@ func (m *Manager) CloseAll() {
 			all = append(all, s)
 			delete(m.items, k)
 		}
+		onClose := m.onClose
 		m.mu.Unlock()
 
-		closeSessions(all)
+		closeSessions(all, onClose)
 	})
 }
 
-func closeSessions(list []*Session) {
+func closeSessions(list []*Session, onClose func(*Session)) {
 	for _, sess := range list {
 		if sess == nil {
 			continue
+		}
+		if onClose != nil {
+			onClose(sess)
 		}
 		sess.cancelAllQueries()
 		_ = sess.Conn.Close()
@@ -385,9 +399,10 @@ func (m *Manager) reapExpired() {
 			delete(m.items, id)
 		}
 	}
+	onClose := m.onClose
 	m.mu.Unlock()
 
-	closeSessions(expired)
+	closeSessions(expired, onClose)
 }
 
 func (s *Session) cancelAllQueries() {

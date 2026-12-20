@@ -9,6 +9,7 @@ import (
 	"bayan/internal/config"
 	"bayan/internal/connections"
 	"bayan/internal/db"
+	"bayan/internal/devapi"
 	"bayan/internal/secrets"
 	"bayan/internal/session"
 	"bayan/internal/version"
@@ -25,6 +26,7 @@ type configResponse struct {
 	ReadOnly           bool                  `json:"readOnly"`
 	Version            string                `json:"version"`
 	Desktop            bool                  `json:"desktop,omitempty"`
+	DevAPIEnabled      bool                  `json:"devApiEnabled"`
 	ConnectionsStorage string                `json:"connectionsStorage"`
 	KeychainAvailable  bool                  `json:"keychainAvailable"`
 	SupportedEngines   []string              `json:"supportedEngines"`
@@ -35,6 +37,7 @@ type configResponse struct {
 type HandlerOptions struct {
 	Secrets secrets.Store
 	Desktop *DesktopHooks
+	DevAPI  *devapi.Manager
 }
 
 // NewHandler constructs the root HTTP handler for Bayan API + embedded SPA using the OS keychain in local mode.
@@ -57,6 +60,15 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 	sec := opts.Secrets
 	if sec == nil {
 		sec = secrets.DisabledStore{}
+	}
+	devAPIs := opts.DevAPI
+	if devAPIs == nil {
+		devAPIs = devapi.NewManager(logger)
+	}
+	if sessions != nil {
+		sessions.SetOnClose(func(s *session.Session) {
+			devAPIs.StopBySession(s.ID)
+		})
 	}
 
 	var connStore *connections.Store
@@ -87,6 +99,7 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 			ReadOnly:           cfg.ReadOnly,
 			Version:            version.Version,
 			Desktop:            opts.Desktop != nil,
+			DevAPIEnabled:      cfg.DevAPIEnabled(),
 			ConnectionsStorage: connectionsStorage,
 			KeychainAvailable:  keychainAvailable,
 			SupportedEngines:   db.SupportedEngines(),
@@ -156,6 +169,7 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 		mux.HandleFunc("POST /api/v1/desktop/export", requireSession(sessions, handleDesktopExport(sessions, opts.Desktop)))
 		mux.HandleFunc("POST /api/v1/desktop/pick-import-file", requireSession(sessions, handleDesktopPickImportFile(opts.Desktop, pickedStore)))
 		mux.HandleFunc("POST /api/v1/desktop/import", requireSession(sessions, handleDesktopImport(sessions, pickedStore)))
+		mux.HandleFunc("POST /api/v1/desktop/open-url", requireSession(sessions, handleDesktopOpenURL(opts.Desktop)))
 	}
 
 	// Server Administration & Users
@@ -170,10 +184,19 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 	mux.HandleFunc("DELETE /api/v1/admin/users", requireSession(sessions, handleDropUser()))
 	mux.HandleFunc("POST /api/v1/admin/users/privileges", requireSession(sessions, handleChangePrivileges()))
 
+	// Local Dev API (REST + OpenAPI)
+	mux.HandleFunc("GET /api/v1/dev-api/endpoints", requireSession(sessions, handleListDevAPIEndpoints(cfg, devAPIs)))
+	mux.HandleFunc("POST /api/v1/dev-api/endpoints", requireSession(sessions, handleStartDevAPIEndpoint(cfg, devAPIs)))
+	mux.HandleFunc("POST /api/v1/dev-api/endpoints/{id}/refresh", requireSession(sessions, handleRefreshDevAPIEndpoint(cfg, devAPIs)))
+	mux.HandleFunc("DELETE /api/v1/dev-api/endpoints/{id}", requireSession(sessions, handleStopDevAPIEndpoint(cfg, devAPIs)))
+
 	// Return structured JSON 404 for unknown API paths instead of falling back to index.html.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not_found", "endpoint not found")
 	})
+
+	// Path-mounted Dev API endpoints (used in server mode / Docker / remote deployments).
+	mux.Handle("/dev-api/", handleMountedDevAPI(cfg, devAPIs))
 
 	mux.Handle("/", web.SPAHandler())
 

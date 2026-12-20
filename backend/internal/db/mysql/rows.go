@@ -932,6 +932,86 @@ func (c *Conn) InsertRow(ctx context.Context, database, table string, values map
 	return affected, nil
 }
 
+func (c *Conn) InsertRowReturning(ctx context.Context, database, table string, values map[string]any) (map[string]any, error) {
+	schema, err := c.GetTableSchema(ctx, database, table)
+	if err != nil {
+		return nil, err
+	}
+	sqlStr, args, err := buildInsertSQL(schema, values)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.db.ExecContext(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, fmt.Errorf("mysql: insert row: %w", err)
+	}
+
+	copyValues := func() map[string]any {
+		out := make(map[string]any, len(values))
+		for k, v := range values {
+			out[k] = v
+		}
+		return out
+	}
+
+	pkCols := primaryKeyColumns(schema)
+	if len(pkCols) == 0 {
+		return copyValues(), nil
+	}
+
+	lookupKey := make(map[string]any, len(pkCols))
+	if len(pkCols) == 1 {
+		pkCol := pkCols[0]
+		if v, ok := values[pkCol]; ok && v != nil {
+			lookupKey[pkCol] = v
+		} else if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			lookupKey[pkCol] = id
+		} else {
+			return copyValues(), nil
+		}
+	} else {
+		for _, pkCol := range pkCols {
+			v, ok := values[pkCol]
+			if !ok {
+				return copyValues(), nil
+			}
+			lookupKey[pkCol] = v
+		}
+	}
+
+	whereSQL, whereArgs, _, err := buildKeyPredicate(schema, lookupKey)
+	if err != nil {
+		return copyValues(), nil
+	}
+	selectSQL := fmt.Sprintf("SELECT * FROM %s WHERE %s LIMIT 1",
+		qualifiedTable(schema.Database, schema.Name),
+		whereSQL,
+	)
+	rows, err := c.db.QueryContext(ctx, selectSQL, whereArgs...)
+	if err != nil {
+		return copyValues(), nil
+	}
+	defer rows.Close()
+
+	colTypes, err := rows.ColumnTypes()
+	if err != nil {
+		return copyValues(), nil
+	}
+	cols := buildResultColumns(colTypes)
+	if !rows.Next() {
+		return copyValues(), nil
+	}
+	rowVals, err := scanRowValues(rows, cols)
+	if err != nil {
+		return copyValues(), nil
+	}
+	out := make(map[string]any, len(cols))
+	for i, col := range cols {
+		out[col.Name] = rowVals[i]
+	}
+	return out, nil
+}
+
 func (c *Conn) UpdateRow(ctx context.Context, database, table string, key map[string]any, changes map[string]any) (int64, error) {
 	schema, err := c.GetTableSchema(ctx, database, table)
 	if err != nil {

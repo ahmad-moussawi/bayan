@@ -16,6 +16,7 @@ import (
 	_ "bayan/internal/db/mysql"
 	_ "bayan/internal/db/postgres"
 	_ "bayan/internal/db/sqlite"
+	"bayan/internal/devapi"
 	"bayan/internal/secrets"
 	"bayan/internal/session"
 	"bayan/internal/version"
@@ -24,17 +25,19 @@ import (
 
 const sessionCookieName = "bayan_session"
 
-// DesktopHooks provides native OS file dialogs to the embedded Bayan backend.
+// DesktopHooks provides native OS file dialogs and external URL opening to the embedded Bayan backend.
 type DesktopHooks struct {
 	SaveFile         func(defaultFilename string) (string, error)
 	OpenFile         func(title string) (string, error)
 	OpenDatabaseFile func(title string) (string, error)
+	OpenURL          func(targetURL string) error
 }
 
 // DesktopApp wraps the Bayan HTTP/SSE backend and embedded frontend for in-process desktop shells (e.g. Wails).
 type DesktopApp struct {
 	cfg      *config.Config
 	sessions *session.Manager
+	devAPIs  *devapi.Manager
 	handler  http.Handler
 }
 
@@ -53,20 +56,24 @@ func NewDesktop(configPath string, hooks DesktopHooks, logger *slog.Logger) (*De
 	}
 
 	sessions := session.NewManager(cfg.SessionTTL, time.Minute)
+	devAPIs := devapi.NewManager(logger)
 	apiHooks := &api.DesktopHooks{
 		SaveFile:         hooks.SaveFile,
 		OpenFile:         hooks.OpenFile,
 		OpenDatabaseFile: hooks.OpenDatabaseFile,
+		OpenURL:          hooks.OpenURL,
 	}
 
 	inner := api.NewHandlerWithOptions(cfg, sessions, api.HandlerOptions{
 		Secrets: secrets.NewDefaultStore(true),
 		Desktop: apiHooks,
+		DevAPI:  devAPIs,
 	}, logger)
 
 	return &DesktopApp{
 		cfg:      cfg,
 		sessions: sessions,
+		devAPIs:  devAPIs,
 		handler:  newDesktopSessionBridge(inner),
 	}, nil
 }
@@ -86,9 +93,15 @@ func (a *DesktopApp) Version() string {
 	return version.Version
 }
 
-// Close shuts down active database sessions cleanly.
+// Close shuts down active database sessions and dev API listeners cleanly.
 func (a *DesktopApp) Close() {
-	if a != nil && a.sessions != nil {
+	if a == nil {
+		return
+	}
+	if a.devAPIs != nil {
+		a.devAPIs.CloseAll()
+	}
+	if a.sessions != nil {
 		a.sessions.CloseAll()
 	}
 }

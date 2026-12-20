@@ -294,3 +294,48 @@ func TestSQLiteServerPathValidation(t *testing.T) {
 		t.Fatal("expected validate() to reject read_only SQLite preset pointing to missing file even when create_if_missing=true")
 	}
 }
+
+func TestDevAPIEnabled(t *testing.T) {
+	localCfg := DefaultConfig()
+	localCfg.Mode = ModeLocal
+	if !localCfg.DevAPIEnabled() {
+		t.Error("expected DevAPIEnabled()=true in local mode")
+	}
+
+	serverCfg := DefaultConfig()
+	serverCfg.Mode = ModeServer
+	if serverCfg.DevAPIEnabled() {
+		t.Error("expected DevAPIEnabled()=false in server mode by default")
+	}
+	serverCfg.EnableDevAPI = true
+	if !serverCfg.DevAPIEnabled() {
+		t.Error("expected DevAPIEnabled()=true in server mode when enable_dev_api=true")
+	}
+
+	var nilCfg *Config
+	if nilCfg.DevAPIEnabled() {
+		t.Error("expected DevAPIEnabled()=false for nil config")
+	}
+
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+	t.Setenv("BAYAN_MODE", ModeServer)
+	t.Setenv("BAYAN_ENABLE_DEV_API", "true")
+	loaded, err := Load("", Overrides{})
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if !loaded.DevAPIEnabled() {
+		t.Error("expected DevAPIEnabled()=true when BAYAN_ENABLE_DEV_API=true")
+	}
+
+	t.Setenv("BAYAN_ENABLE_DEV_API", "")
+	trueVal := true
+	overridden, err := Load("", Overrides{EnableDevAPI: &trueVal})
+	if err != nil {
+		t.Fatalf("Load() override unexpected error: %v", err)
+	}
+	if !overridden.DevAPIEnabled() {
+		t.Error("expected DevAPIEnabled()=true when Overrides.EnableDevAPI=true in server mode")
+	}
+}

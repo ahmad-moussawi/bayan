@@ -163,4 +163,23 @@ describe('WorkspaceService', () => {
     workspace.closeTabsForDatabase('app');
     expect(workspace.tabs().some((t) => t.database === 'app')).toBe(false);
   });
+
+  it('opens a singleton dev-api tab and updates target database/schema on reopen', () => {
+    TestBed.configureTestingModule({});
+    const workspace = TestBed.inject(WorkspaceService);
+
+    workspace.openDevApiTab('shop', 'public');
+    expect(workspace.activeTabId()).toBe('dev-api');
+    let tab = workspace.tabs().find((t) => t.id === 'dev-api');
+    expect(tab?.kind).toBe('dev-api');
+    expect(tab?.title).toBe('REST API');
+    expect(tab?.database).toBe('shop');
+    expect(tab?.schema).toBe('public');
+
+    workspace.openDevApiTab('analytics');
+    expect(workspace.tabs().filter((t) => t.kind === 'dev-api').length).toBe(1);
+    tab = workspace.tabs().find((t) => t.id === 'dev-api');
+    expect(tab?.database).toBe('analytics');
+    expect(tab?.schema).toBeUndefined();
+  });
 });

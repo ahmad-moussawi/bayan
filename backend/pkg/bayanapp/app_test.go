@@ -146,11 +146,16 @@ func TestDesktopSessionBridgeAndNativeTransfer(t *testing.T) {
 	sessions := session.NewManager(time.Minute, time.Minute)
 	defer sessions.CloseAll()
 
+	var openedURL string
 	inner := api.NewHandlerWithOptions(&cfg, sessions, api.HandlerOptions{
 		Secrets: secrets.DisabledStore{},
 		Desktop: &api.DesktopHooks{
 			SaveFile: func(string) (string, error) { return saveTarget, nil },
 			OpenFile: func(string) (string, error) { return pickTarget, nil },
+			OpenURL: func(target string) error {
+				openedURL = target
+				return nil
+			},
 		},
 	}, nil)
 	handler := newDesktopSessionBridge(inner)
@@ -257,6 +262,28 @@ func TestDesktopSessionBridgeAndNativeTransfer(t *testing.T) {
 	handler.ServeHTTP(pickRec, pickReq)
 	if pickRec.Code != http.StatusOK || !strings.Contains(pickRec.Body.String(), `"fileToken":"file-`) {
 		t.Fatalf("pick-import-file = %d body=%s", pickRec.Code, pickRec.Body.String())
+	}
+
+	// Desktop open-url invokes OpenURL for valid http/https URLs and rejects unsafe schemes.
+	openOkReq := httptest.NewRequest(http.MethodPost, "/api/v1/desktop/open-url", bytes.NewBufferString(`{"url":"http://127.0.0.1:4000/docs"}`))
+	openOkReq.Host = "wails.localhost"
+	openOkReq.Header.Set("Origin", "wails://wails.localhost")
+	openOkReq.Header.Set("X-Bayan-CSRF", loginPayload.CSRFToken)
+	openOkRec := httptest.NewRecorder()
+	handler.ServeHTTP(openOkRec, openOkReq)
+	if openOkRec.Code != http.StatusOK || openedURL != "http://127.0.0.1:4000/docs" {
+		t.Fatalf("open-url ok = %d opened=%q body=%s", openOkRec.Code, openedURL, openOkRec.Body.String())
+	}
+	for _, bad := range []string{`{"url":"file:///etc/passwd"}`, `{"url":"javascript:alert(1)"}`} {
+		badReq := httptest.NewRequest(http.MethodPost, "/api/v1/desktop/open-url", bytes.NewBufferString(bad))
+		badReq.Host = "wails.localhost"
+		badReq.Header.Set("Origin", "wails://wails.localhost")
+		badReq.Header.Set("X-Bayan-CSRF", loginPayload.CSRFToken)
+		badRec := httptest.NewRecorder()
+		handler.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("open-url %s = %d, want 400", bad, badRec.Code)
+		}
 	}
 
 	// Logout clears stored bridge cookie so follow-up /desktop/export returns 401.

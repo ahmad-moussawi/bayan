@@ -32,6 +32,7 @@ import {
   LucideFileCode,
   LucideFolder,
   LucideFolderOpen,
+  LucideGlobe,
   LucideLayers,
   LucidePlus,
   LucideRefreshCw,
@@ -57,6 +58,7 @@ import {
   extractApiError,
   isConnectionDroppedMessage,
 } from '../../core/services/auth.service';
+import { ConfigService } from '../../core/services/config.service';
 import { ConnectionStoreService, buildLoginRequest } from '../../core/services/connection-store.service';
 import { DbApiService } from '../../core/services/db-api.service';
 import {
@@ -125,6 +127,7 @@ export interface DatabaseContextMenuState {
     LucideFileCode,
     LucideFolder,
     LucideFolderOpen,
+    LucideGlobe,
     LucideLayers,
     LucidePlus,
     LucideRefreshCw,
@@ -615,6 +618,18 @@ export interface DatabaseContextMenuState {
           <svg lucideArrowLeftRight [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
           <span>Import / Export...</span>
         </button>
+        @if (devApiEnabled()) {
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="db-menu-rest-api"
+            (click)="openDevApiFromDbMenu(dbMenu.database)"
+            class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+          >
+            <svg lucideGlobe [size]="13" class="shrink-0 text-teal-600 dark:text-teal-400"></svg>
+            <span>Expose REST API...</span>
+          </button>
+        }
         <button
           type="button"
           role="menuitem"
@@ -1120,9 +1135,11 @@ export interface DatabaseContextMenuState {
 })
 export class SchemaExplorerComponent {
   readonly schemaStore = inject(SchemaStoreService);
+  private readonly configService = inject(ConfigService, { optional: true });
   private readonly api = inject(DbApiService);
   private readonly savedTableFilters = inject(SavedTableFilterService);
   private readonly workspace = inject(WorkspaceService);
+  readonly devApiEnabled = computed(() => !!this.configService?.config()?.devApiEnabled);
   readonly auth = inject(AuthService);
   private readonly connectionStore = inject(ConnectionStoreService, { optional: true });
   private readonly clipboard = inject(Clipboard);
@@ -2047,6 +2064,12 @@ export class SchemaExplorerComponent {
     this.dbContextMenu.set(null);
     this.schemaStore.setActiveDatabase(dbName);
     this.workspace.openTransferTab(dbName);
+  }
+
+  openDevApiFromDbMenu(dbName: string): void {
+    this.dbContextMenu.set(null);
+    this.schemaStore.setActiveDatabase(dbName);
+    this.workspace.openDevApiTab(dbName);
   }
 
   copyDatabaseName(dbName: string, quoted: boolean): void {

@@ -1,0 +1,348 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"bayan/internal/config"
+	"bayan/internal/db"
+	_ "bayan/internal/db/sqlite"
+	"bayan/internal/devapi"
+	"bayan/internal/secrets"
+	"bayan/internal/session"
+)
+
+func createSQLiteTestSession(t *testing.T, readOnly bool) (string, *session.Manager, *devapi.Manager, http.Handler, *http.Cookie, string) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "api_dev.sqlite")
+	drv, err := db.Get(db.EngineSQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := drv.Open(context.Background(), db.ConnectionConfig{
+		Engine:          db.EngineSQLite,
+		Database:        dbPath,
+		CreateIfMissing: true,
+		ReadOnly:        false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecuteQuery(context.Background(), db.ExecuteQueryRequest{
+		Database: "main",
+		SQL:      `CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL); INSERT INTO items(name) VALUES ('widget');`,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeLocal
+	sessions := session.NewManager(time.Minute, time.Minute)
+	devAPIs := devapi.NewManager(testLogger())
+	t.Cleanup(func() {
+		devAPIs.CloseAll()
+		sessions.CloseAll()
+	})
+	h := NewHandlerWithOptions(&cfg, sessions, HandlerOptions{
+		Secrets: secrets.DisabledStore{},
+		DevAPI:  devAPIs,
+	}, testLogger())
+
+	loginBody, _ := json.Marshal(map[string]any{
+		"engine":   "sqlite",
+		"database": dbPath,
+		"readOnly": readOnly,
+	})
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	loginReq.Host = "127.0.0.1:8080"
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var authRes authResponse
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &authRes); err != nil {
+		t.Fatal(err)
+	}
+	var sessCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			sessCookie = c
+			break
+		}
+	}
+	if sessCookie == nil {
+		t.Fatal("missing session cookie")
+	}
+	return dbPath, sessions, devAPIs, h, sessCookie, authRes.CSRFToken
+}
+
+func doAPIReq(h http.Handler, method, path string, cookie *http.Cookie, csrf string, body any) *httptest.ResponseRecorder {
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, r)
+	req.Host = "127.0.0.1:8080"
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	if csrf != "" {
+		req.Header.Set(csrfHeaderName, csrf)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestConfigReportsDevAPIEnabled(t *testing.T) {
+	t.Run("local mode enabled", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.Mode = config.ModeLocal
+		sessions := session.NewManager(time.Minute, time.Minute)
+		defer sessions.CloseAll()
+		h := NewHandler(&cfg, sessions, testLogger())
+
+		rec := doAPIReq(h, http.MethodGet, "/api/v1/config", nil, "", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d", rec.Code)
+		}
+		var body configResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if !body.DevAPIEnabled {
+			t.Error("expected devApiEnabled=true in local mode")
+		}
+	})
+
+	t.Run("server mode disabled by default returns 403", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.Mode = config.ModeServer
+		sessions := session.NewManager(time.Minute, time.Minute)
+		defer sessions.CloseAll()
+		h := NewHandler(&cfg, sessions, testLogger())
+
+		rec := doAPIReq(h, http.MethodGet, "/api/v1/config", nil, "", nil)
+		var body configResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.DevAPIEnabled {
+			t.Error("expected devApiEnabled=false in server mode by default")
+		}
+
+		// Create a fake session directly to verify 403 guard.
+		drv, _ := db.Get(db.EngineSQLite)
+		conn, _ := drv.Open(context.Background(), db.ConnectionConfig{Engine: db.EngineSQLite, Database: ":memory:"})
+		sess, err := sessions.Create(session.Meta{Engine: "sqlite", Database: "main"}, conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie := &http.Cookie{Name: sessionCookieName, Value: sess.ID}
+		listRec := doAPIReq(h, http.MethodGet, "/api/v1/dev-api/endpoints", cookie, sess.CSRFToken, nil)
+		if listRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 in server mode without enable_dev_api, got %d: %s", listRec.Code, listRec.Body.String())
+		}
+	})
+}
+
+func TestDevAPIManagementLifecycle(t *testing.T) {
+	_, _, _, h, cookie, csrf := createSQLiteTestSession(t, false)
+
+	// Start endpoint
+	startRec := doAPIReq(h, http.MethodPost, "/api/v1/dev-api/endpoints", cookie, csrf, map[string]any{
+		"database": "main",
+		"port":     0,
+		"readOnly": false,
+	})
+	if startRec.Code != http.StatusCreated {
+		t.Fatalf("POST start failed: %d %s", startRec.Code, startRec.Body.String())
+	}
+	var ep devapi.EndpointInfo
+	if err := json.Unmarshal(startRec.Body.Bytes(), &ep); err != nil {
+		t.Fatal(err)
+	}
+	if ep.ID == "" || ep.RestBaseURL == "" {
+		t.Fatalf("unexpected endpoint info: %+v", ep)
+	}
+
+	// Hit live REST endpoint
+	resp, err := http.Get(ep.RestBaseURL + "/items")
+	if err != nil {
+		t.Fatalf("GET live /rest/items: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"widget"`) {
+		t.Fatalf("unexpected live response: %d %s", resp.StatusCode, raw)
+	}
+
+	// List
+	listRec := doAPIReq(h, http.MethodGet, "/api/v1/dev-api/endpoints", cookie, csrf, nil)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), ep.ID) {
+		t.Fatalf("GET list failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+
+	// Refresh
+	refreshRec := doAPIReq(h, http.MethodPost, "/api/v1/dev-api/endpoints/"+ep.ID+"/refresh", cookie, csrf, nil)
+	if refreshRec.Code != http.StatusOK {
+		t.Fatalf("POST refresh failed: %d %s", refreshRec.Code, refreshRec.Body.String())
+	}
+
+	// Logout should stop the running listener
+	logoutRec := doAPIReq(h, http.MethodPost, "/api/v1/auth/logout", cookie, csrf, nil)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("POST logout failed: %d %s", logoutRec.Code, logoutRec.Body.String())
+	}
+	client := &http.Client{Timeout: 300 * time.Millisecond}
+	if _, err := client.Get(ep.BaseURL + "/health"); err == nil {
+		t.Fatal("expected logout to stop dev API listener")
+	}
+}
+
+func TestDevAPIReadOnlySessionForcesReadOnly(t *testing.T) {
+	_, _, _, h, cookie, csrf := createSQLiteTestSession(t, true)
+	startRec := doAPIReq(h, http.MethodPost, "/api/v1/dev-api/endpoints", cookie, csrf, map[string]any{
+		"database": "main",
+		"port":     0,
+		"readOnly": false,
+	})
+	if startRec.Code != http.StatusCreated {
+		t.Fatalf("POST start failed: %d %s", startRec.Code, startRec.Body.String())
+	}
+	var ep devapi.EndpointInfo
+	if err := json.Unmarshal(startRec.Body.Bytes(), &ep); err != nil {
+		t.Fatal(err)
+	}
+	if !ep.ReadOnly {
+		t.Fatal("expected read-only session to force endpoint ReadOnly=true")
+	}
+}
+
+func TestDevAPIServerModeMountedEndpoints(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "mounted.sqlite")
+	drv, err := db.Get(db.EngineSQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := drv.Open(context.Background(), db.ConnectionConfig{
+		Engine:          db.EngineSQLite,
+		Database:        dbPath,
+		CreateIfMissing: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecuteQuery(context.Background(), db.ExecuteQueryRequest{
+		Database: "main",
+		SQL:      `CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL); INSERT INTO items(name) VALUES ('mounted-one');`,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeServer
+	cfg.EnableDevAPI = true
+	sessions := session.NewManager(time.Minute, time.Minute)
+	devAPIs := devapi.NewManager(testLogger())
+	t.Cleanup(func() {
+		devAPIs.CloseAll()
+		sessions.CloseAll()
+	})
+	h := NewHandlerWithOptions(&cfg, sessions, HandlerOptions{
+		Secrets: secrets.DisabledStore{},
+		DevAPI:  devAPIs,
+	}, testLogger())
+
+	sess, err := sessions.Create(session.Meta{Engine: "sqlite", Database: "main", ReadOnly: false}, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: sess.ID}
+
+	startBody, _ := json.Marshal(map[string]any{
+		"database": "main",
+		"readOnly": false,
+	})
+	startReq := httptest.NewRequest(http.MethodPost, "/api/v1/dev-api/endpoints", bytes.NewReader(startBody))
+	startReq.Host = "bayan.example.com"
+	startReq.AddCookie(cookie)
+	startReq.Header.Set(csrfHeaderName, sess.CSRFToken)
+	startReq.Header.Set("Content-Type", "application/json")
+	startRec := httptest.NewRecorder()
+	h.ServeHTTP(startRec, startReq)
+	if startRec.Code != http.StatusCreated {
+		t.Fatalf("POST start failed: %d %s", startRec.Code, startRec.Body.String())
+	}
+
+	var ep devapi.EndpointInfo
+	if err := json.Unmarshal(startRec.Body.Bytes(), &ep); err != nil {
+		t.Fatal(err)
+	}
+	wantBase := "http://bayan.example.com/dev-api/" + ep.ID
+	if !ep.Mounted || ep.BaseURL != wantBase {
+		t.Fatalf("unexpected mounted endpoint: %+v (want baseUrl %q)", ep, wantBase)
+	}
+
+	// GET /dev-api/{id}/rest/items
+	getReq := httptest.NewRequest(http.MethodGet, "/dev-api/"+ep.ID+"/rest/items", nil)
+	getReq.Host = "bayan.example.com"
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK || !strings.Contains(getRec.Body.String(), `"mounted-one"`) {
+		t.Fatalf("GET mounted items failed: %d %s", getRec.Code, getRec.Body.String())
+	}
+
+	// GET /dev-api/{id}/openapi.json & /docs
+	oaRec := httptest.NewRecorder()
+	h.ServeHTTP(oaRec, httptest.NewRequest(http.MethodGet, "/dev-api/"+ep.ID+"/openapi.json", nil))
+	if oaRec.Code != http.StatusOK || !strings.Contains(oaRec.Body.String(), wantBase) {
+		t.Fatalf("GET mounted openapi failed: %d %s", oaRec.Code, oaRec.Body.String())
+	}
+	docsRec := httptest.NewRecorder()
+	h.ServeHTTP(docsRec, httptest.NewRequest(http.MethodGet, "/dev-api/"+ep.ID+"/docs", nil))
+	if docsRec.Code != http.StatusOK || !strings.Contains(docsRec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("GET mounted docs failed: %d", docsRec.Code)
+	}
+
+	// Cross-origin POST must bypass sameOriginGuard and return CORS headers + 201 Created
+	postReq := httptest.NewRequest(http.MethodPost, "/dev-api/"+ep.ID+"/rest/items", strings.NewReader(`{"name":"from-browser"}`))
+	postReq.Host = "bayan.example.com"
+	postReq.Header.Set("Origin", "http://localhost:3000")
+	postReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	postReq.Header.Set("Content-Type", "application/json")
+	postRec := httptest.NewRecorder()
+	h.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusCreated || !strings.Contains(postRec.Body.String(), `"from-browser"`) {
+		t.Fatalf("cross-origin POST mounted item failed: %d %s", postRec.Code, postRec.Body.String())
+	}
+	if postRec.Header().Get("Access-Control-Allow-Origin") == "" {
+		t.Fatal("expected CORS Access-Control-Allow-Origin header on mounted POST")
+	}
+
+	// Logout immediately unmounts endpoint -> 404
+	logoutRec := doAPIReq(h, http.MethodPost, "/api/v1/auth/logout", cookie, sess.CSRFToken, nil)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("logout failed: %d", logoutRec.Code)
+	}
+	afterRec := httptest.NewRecorder()
+	h.ServeHTTP(afterRec, httptest.NewRequest(http.MethodGet, "/dev-api/"+ep.ID+"/rest/items", nil))
+	if afterRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after logout, got %d", afterRec.Code)
+	}
+}

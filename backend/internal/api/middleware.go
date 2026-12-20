@@ -123,6 +123,10 @@ func isLoopbackHost(hostHeader string) bool {
 
 func sameOriginGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/dev-api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if isMutatingMethod(r.Method) {
 			if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" &&
 				!strings.EqualFold(sfs, "same-origin") &&

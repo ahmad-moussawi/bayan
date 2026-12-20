@@ -21,11 +21,23 @@ import (
 	_ "bayan/internal/db/mysql"
 	_ "bayan/internal/db/postgres"
 	_ "bayan/internal/db/sqlite"
+	"bayan/internal/devapi"
+	"bayan/internal/secrets"
 	"bayan/internal/session"
 	"bayan/internal/version"
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "api" || os.Args[1] == "rest") {
+		if err := runDevAPICLI(os.Args[1], os.Args[2:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return
+			}
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var (
 		modeFlag            string
 		addrFlag            string
@@ -35,6 +47,7 @@ func main() {
 		tlsKeyFlag          string
 		readOnlyFlag        bool
 		openFlag            bool
+		enableDevAPIFlag    bool
 		versionFlag         bool
 	)
 
@@ -46,6 +59,7 @@ func main() {
 	flag.StringVar(&tlsKeyFlag, "tls-key", "", "path to TLS private key PEM file to enable native HTTPS")
 	flag.BoolVar(&readOnlyFlag, "read-only", false, "enforce read-only mode")
 	flag.BoolVar(&openFlag, "open", false, "open browser on startup (local mode)")
+	flag.BoolVar(&enableDevAPIFlag, "enable-dev-api", false, "allow UI-managed REST API endpoints in server mode (always enabled in local mode)")
 	flag.BoolVar(&versionFlag, "version", false, "print version information and exit")
 	flag.Parse()
 
@@ -71,6 +85,9 @@ func main() {
 	}
 	if setFlags["open"] {
 		overrides.OpenBrowser = &openFlag
+	}
+	if setFlags["enable-dev-api"] {
+		overrides.EnableDevAPI = &enableDevAPIFlag
 	}
 	if setFlags["connections-file"] {
 		overrides.ConnectionsFile = &connectionsFileFlag
@@ -113,13 +130,19 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 	sessions := session.NewManager(cfg.SessionTTL, time.Minute)
 	defer sessions.CloseAll()
 
+	devAPIs := devapi.NewManager(logger)
+	defer devAPIs.CloseAll()
+
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("bind %s: %w", cfg.Addr, err)
 	}
 
 	srv := &http.Server{
-		Handler:           api.NewHandler(cfg, sessions, logger),
+		Handler: api.NewHandlerWithOptions(cfg, sessions, api.HandlerOptions{
+			Secrets: secrets.NewDefaultStore(cfg.Mode == config.ModeLocal),
+			DevAPI:  devAPIs,
+		}, logger),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

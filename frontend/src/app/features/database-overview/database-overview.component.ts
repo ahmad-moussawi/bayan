@@ -22,6 +22,7 @@ import {
   LucideDownload,
   LucideEraser,
   LucideEye,
+  LucideGlobe,
   LucideLayers,
   LucidePlus,
   LucideRefreshCw,
@@ -100,6 +101,7 @@ function effectiveTotalSize(obj: ObjectSummary): number {
     LucideDownload,
     LucideEraser,
     LucideEye,
+    LucideGlobe,
     LucideLayers,
     LucidePlus,
     LucideRefreshCw,
@@ -212,6 +214,17 @@ function effectiveTotalSize(obj: ObjectSummary): number {
               <svg lucideDownload [size]="13"></svg>
               <span>Export DB</span>
             </button>
+            @if (devApiEnabled()) {
+              <button
+                type="button"
+                data-testid="db-overview-rest-api-btn"
+                (click)="workspace.openDevApiTab(database(), schemaFilter() || undefined)"
+                class="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 font-medium hover:opacity-85"
+              >
+                <svg lucideGlobe [size]="13" class="text-teal-600 dark:text-teal-400"></svg>
+                <span>REST API</span>
+              </button>
+            }
             <button
               type="button"
               (click)="refresh()"
@@ -1023,6 +1036,7 @@ export class DatabaseOverviewComponent {
   readonly isReadOnly = computed(
     () => !!this.authService.session()?.readOnly || !!this.configService.config()?.readOnly
   );
+  readonly devApiEnabled = computed(() => !!this.configService.config()?.devApiEnabled);
   readonly systemDatabaseSet = computed(() => {
     const list = this.capabilities()?.systemDatabases;
     if (list && list.length > 0) {

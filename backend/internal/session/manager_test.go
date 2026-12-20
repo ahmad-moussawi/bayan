@@ -308,3 +308,30 @@ func TestExportTrackerProgressAndCancel(t *testing.T) {
 		t.Fatalf("CancelExport(missing) = %v, want ErrExportNotFound", err)
 	}
 }
+
+func TestSetOnCloseCallback(t *testing.T) {
+	mgr := NewManager(time.Minute, time.Minute)
+	var closedIDs []string
+	mgr.SetOnClose(func(s *Session) {
+		closedIDs = append(closedIDs, s.ID)
+	})
+
+	s1, err := mgr.Create(Meta{Label: "one", Engine: "sqlite"}, &stubConn{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := mgr.Create(Meta{Label: "two", Engine: "sqlite"}, &stubConn{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr.Delete(s1.ID)
+	if len(closedIDs) != 1 || closedIDs[0] != s1.ID {
+		t.Fatalf("after Delete, closedIDs = %v, want [%s]", closedIDs, s1.ID)
+	}
+
+	mgr.CloseAll()
+	if len(closedIDs) != 2 || closedIDs[1] != s2.ID {
+		t.Fatalf("after CloseAll, closedIDs = %v, want [%s %s]", closedIDs, s1.ID, s2.ID)
+	}
+}

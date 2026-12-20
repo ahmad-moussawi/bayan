@@ -17,6 +17,7 @@ import {
   LucideArrowLeftRight,
   LucideDatabase,
   LucideFolderOpen,
+  LucideGlobe,
   LucideInfo,
   LucideKeyboard,
   LucideLayoutGrid,
@@ -52,6 +53,7 @@ const MENU_POSITIONS: ConnectedPosition[] = [
     LucideArrowLeftRight,
     LucideDatabase,
     LucideFolderOpen,
+    LucideGlobe,
     LucideInfo,
     LucideKeyboard,
     LucideLayoutGrid,
@@ -194,6 +196,18 @@ const MENU_POSITIONS: ConnectedPosition[] = [
               <svg lucideArrowLeftRight [size]="13" class="shrink-0 text-[var(--text-muted)]"></svg>
               <span class="flex-1 truncate">Import / Export...</span>
             </button>
+            @if (configService.config()?.devApiEnabled) {
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="app-menu-dev-api"
+                (click)="runAction('dev-api')"
+                class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--bg-elevated)]"
+              >
+                <svg lucideGlobe [size]="13" class="shrink-0 text-teal-600 dark:text-teal-400"></svg>
+                <span class="flex-1 truncate">REST API Server...</span>
+              </button>
+            }
             <button
               type="button"
               role="menuitem"
@@ -456,6 +470,9 @@ export class MenuBarComponent {
         break;
       case 'transfer':
         this.workspace.openTransferTab(this.schemaStore.activeDatabase() || undefined);
+        break;
+      case 'dev-api':
+        this.workspace.openDevApiTab(this.schemaStore.activeDatabase() || undefined);
         break;
       case 'close-tab': {
         const id = this.workspace.activeTabId();

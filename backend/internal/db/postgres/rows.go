@@ -1203,6 +1203,60 @@ func (c *Conn) InsertRow(ctx context.Context, database, table string, values map
 	return tag.RowsAffected(), nil
 }
 
+func (c *Conn) InsertRowReturning(ctx context.Context, database, table string, values map[string]any) (map[string]any, error) {
+	schema, err := c.GetTableSchema(ctx, database, table)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		sqlStr string
+		args   []any
+	)
+	if len(values) == 0 {
+		sqlStr = fmt.Sprintf("INSERT INTO %s DEFAULT VALUES RETURNING *", qualifiedRelation(schema.Schema, schema.Name))
+	} else {
+		sqlStr, args, err = buildInsertSQL(schema, values)
+		if err != nil {
+			return nil, err
+		}
+		sqlStr += " RETURNING *"
+	}
+
+	p, err := c.poolForDB(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := p.Query(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: insert row returning: %w", err)
+	}
+	defer rows.Close()
+
+	cols := buildResultColumns(rows.FieldDescriptions(), rows.TypeMap())
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("postgres: insert row returning: %w", err)
+		}
+		out := make(map[string]any, len(values))
+		for k, v := range values {
+			out[k] = v
+		}
+		return out, nil
+	}
+	rowVals, err := scanRowValues(rows, cols)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: scan inserted row: %w", err)
+	}
+	out := make(map[string]any, len(cols))
+	for i, col := range cols {
+		out[col.Name] = rowVals[i]
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: iterate inserted row: %w", err)
+	}
+	return out, nil
+}
+
 func (c *Conn) UpdateRow(ctx context.Context, database, table string, key map[string]any, changes map[string]any) (int64, error) {
 	schema, err := c.GetTableSchema(ctx, database, table)
 	if err != nil {
