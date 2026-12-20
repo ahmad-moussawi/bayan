@@ -61,7 +61,7 @@ describe('ColumnFilterPopoverComponent', () => {
 
   it('loads FK values with labels, emits resolved labels, and supports unchecking from all-selected mode', async () => {
     const fixture = await mount();
-    const emitted: (RowFilter | null)[] = [];
+    const emitted: (RowFilter | RowFilter[] | null)[] = [];
     fixture.componentInstance.applyFilter.subscribe((f) => emitted.push(f));
 
     const host: HTMLElement = fixture.nativeElement;
@@ -91,7 +91,7 @@ describe('ColumnFilterPopoverComponent', () => {
   it('supports Only button for 1-click single value selection and switches FK display column', async () => {
     const fixture = await mount();
     const displayChanges: string[] = [];
-    const emitted: (RowFilter | null)[] = [];
+    const emitted: (RowFilter | RowFilter[] | null)[] = [];
     fixture.componentInstance.displayColumnChange.subscribe((c) => displayChanges.push(c));
     fixture.componentInstance.applyFilter.subscribe((f) => emitted.push(f));
 
@@ -127,7 +127,7 @@ describe('ColumnFilterPopoverComponent', () => {
     const fixture = await mount([
       { column: 'account_id', operator: '=', value: '1', values: ['1'], combiner: 'OR' },
     ]);
-    const emitted: (RowFilter | null)[] = [];
+    const emitted: (RowFilter | RowFilter[] | null)[] = [];
     fixture.componentInstance.applyFilter.subscribe((f) => emitted.push(f));
 
     const host: HTMLElement = fixture.nativeElement;
@@ -150,7 +150,7 @@ describe('ColumnFilterPopoverComponent', () => {
 
   it('emits IS NULL when only (NULL) is checked', async () => {
     const fixture = await mount();
-    const emitted: (RowFilter | null)[] = [];
+    const emitted: (RowFilter | RowFilter[] | null)[] = [];
     fixture.componentInstance.applyFilter.subscribe((f) => emitted.push(f));
 
     const host: HTMLElement = fixture.nativeElement;
@@ -217,7 +217,7 @@ describe('ColumnFilterPopoverComponent', () => {
     );
 
     const fixture = await mount();
-    const emitted: (RowFilter | null)[] = [];
+    const emitted: (RowFilter | RowFilter[] | null)[] = [];
     fixture.componentInstance.applyFilter.subscribe((f) => emitted.push(f));
 
     const host: HTMLElement = fixture.nativeElement;
@@ -270,5 +270,195 @@ describe('ColumnFilterPopoverComponent', () => {
 
     expect(fixture.nativeElement.textContent).toContain('99');
     expect(fixture.nativeElement.textContent).toContain('Legacy Corp');
+    expect(fixture.nativeElement.querySelector('[data-testid="date-filter-presets"]')).toBeNull();
+  });
+
+  it('shows presets, preserves default Values list, and supports Year/Month/Day & custom range on date columns', async () => {
+    queryColumnValuesSpy.mockResolvedValue({
+      column: 'created_at',
+      values: [
+        { value: '2025-06-15 10:00:00', count: 2 },
+        { value: '2026-12-20 09:00:00', count: 4 },
+      ],
+      nullCount: 0,
+      hasMore: false,
+    });
+
+    const emitted: (RowFilter | RowFilter[] | null)[] = [];
+    const fixture = TestBed.createComponent(ColumnFilterPopoverComponent);
+    fixture.componentRef.setInput('database', 'app');
+    fixture.componentRef.setInput('table', 'orders');
+    fixture.componentRef.setInput('column', 'created_at');
+    fixture.componentRef.setInput('columnType', 'datetime');
+    fixture.componentInstance.applyFilter.subscribe((f) => emitted.push(f));
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.componentInstance.result()).toBeTruthy();
+    });
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement;
+    // Presets and mode switcher visible; default tab is Values with checkboxes preserved
+    expect(host.querySelector('[data-testid="date-filter-presets"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="date-tab-values"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(host.textContent).toContain('2025-06-15 10:00:00');
+
+    // Quick preset emits half-open [>=, <] range
+    (host.querySelector('[data-testid="date-preset-today"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(Array.isArray(emitted[0])).toBe(true);
+    const todayFilters = emitted[0] as RowFilter[];
+    expect(todayFilters.length).toBe(2);
+    expect(todayFilters[0].operator).toBe('>=');
+    expect(todayFilters[1].operator).toBe('<');
+
+    // Switch to By Date tab -> Sliding Year -> Month -> Day drill-down
+    (host.querySelector('[data-testid="date-tab-date"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    const track = host.querySelector('[data-testid="date-drill-track"]') as HTMLElement;
+    expect(comp.dateDrillStep()).toBe('year');
+    expect(track.style.transform).toContain('translateX(0%)');
+    expect(host.querySelector('[data-testid="date-drill-back"]')).toBeNull();
+
+    // Pick year 2025 -> slides to Months step
+    (host.querySelector('[data-testid="date-year-opt-2025"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(comp.dateDrillStep()).toBe('month');
+    expect(track.style.transform).toContain('translateX(-33.3333%)');
+    expect(host.querySelector('[data-testid="date-drill-back"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="date-drill-breadcrumb"]')?.textContent).toContain('2025');
+    expect(host.querySelector('[data-testid="date-select-whole-year"]')?.textContent).toContain(
+      'All of 2025'
+    );
+
+    // Pick June -> slides to Days mini calendar
+    (host.querySelector('[data-testid="date-month-opt-6"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(comp.dateDrillStep()).toBe('day');
+    expect(track.style.transform).toContain('translateX(-66.6667%)');
+    expect(host.querySelector('[data-testid="date-drill-breadcrumb"]')?.textContent).toContain('Jun');
+    expect(host.querySelector('[data-testid="date-day-opt-1"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="date-day-opt-30"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="date-day-opt-31"]')).toBeNull();
+
+    // Pick day 15 -> preview & Apply emit half-open [>=, <]
+    (host.querySelector('[data-testid="date-day-opt-15"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(host.querySelector('[data-testid="date-range-preview"]')?.textContent?.trim()).toBe(
+      '2025-06-15'
+    );
+
+    (host.querySelector('[data-testid="col-filter-apply"]') as HTMLButtonElement).click();
+    expect(emitted[1]).toEqual([
+      { column: 'created_at', operator: '>=', value: '2025-06-15' },
+      { column: 'created_at', operator: '<', value: '2025-06-16' },
+    ]);
+
+    // Toggling the same day off falls back to whole month
+    (host.querySelector('[data-testid="date-day-opt-15"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(comp.selectedDay()).toBeNull();
+    expect(host.querySelector('[data-testid="date-range-preview"]')?.textContent?.trim()).toBe(
+      '2025-06-01 – 2025-06-30'
+    );
+
+    // Back button steps day -> month -> year
+    (host.querySelector('[data-testid="date-drill-back"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(comp.dateDrillStep()).toBe('month');
+    (host.querySelector('[data-testid="date-drill-back"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(comp.dateDrillStep()).toBe('year');
+
+    // Custom range validates start <= end and converts inclusive end to < nextDay
+    (host.querySelector('[data-testid="date-submode-custom"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const fromInput = host.querySelector('[data-testid="date-custom-from"]') as HTMLInputElement;
+    const toInput = host.querySelector('[data-testid="date-custom-to"]') as HTMLInputElement;
+
+    fromInput.value = '2026-12-10';
+    fromInput.dispatchEvent(new Event('input'));
+    toInput.value = '2026-12-05';
+    toInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(
+      (host.querySelector('[data-testid="col-filter-apply"]') as HTMLButtonElement).disabled
+    ).toBe(true);
+
+    toInput.value = '2026-12-12';
+    toInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    (host.querySelector('[data-testid="col-filter-apply"]') as HTMLButtonElement).click();
+    expect(emitted[2]).toEqual([
+      { column: 'created_at', operator: '>=', value: '2026-12-10' },
+      { column: 'created_at', operator: '<', value: '2026-12-13' },
+    ]);
+  });
+
+  it('restores existing Year/Month filter and active preset when reopening popover', async () => {
+    queryColumnValuesSpy.mockResolvedValue({
+      column: 'created_at',
+      values: [],
+      nullCount: 0,
+      hasMore: false,
+    });
+
+    const fixture = TestBed.createComponent(ColumnFilterPopoverComponent);
+    fixture.componentRef.setInput('database', 'app');
+    fixture.componentRef.setInput('table', 'orders');
+    fixture.componentRef.setInput('column', 'created_at');
+    fixture.componentRef.setInput('columnType', 'date');
+    fixture.componentRef.setInput('activeFilters', [
+      { column: 'created_at', operator: '>=', value: '2026-01-01' },
+      { column: 'created_at', operator: '<', value: '2027-01-01' },
+    ]);
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.componentInstance.result()).toBeTruthy();
+    });
+
+    const comp = fixture.componentInstance;
+    expect(comp.dateTab()).toBe('date');
+    expect(comp.dateSubMode()).toBe('hierarchy');
+    expect(comp.dateDrillStep()).toBe('month');
+    expect(comp.selectedYear()).toBe(2026);
+    expect(comp.selectedMonth()).toBeNull();
+    expect(comp.existingFilterNotice()).toBeNull();
+  });
+
+  it('restores day calendar step when reopening popover with an active month/day filter', async () => {
+    queryColumnValuesSpy.mockResolvedValue({
+      column: 'created_at',
+      values: [],
+      nullCount: 0,
+      hasMore: false,
+    });
+
+    const fixture = TestBed.createComponent(ColumnFilterPopoverComponent);
+    fixture.componentRef.setInput('database', 'app');
+    fixture.componentRef.setInput('table', 'orders');
+    fixture.componentRef.setInput('column', 'created_at');
+    fixture.componentRef.setInput('columnType', 'date');
+    fixture.componentRef.setInput('activeFilters', [
+      { column: 'created_at', operator: '>=', value: '2026-12-05' },
+      { column: 'created_at', operator: '<', value: '2026-12-06' },
+    ]);
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.componentInstance.result()).toBeTruthy();
+    });
+
+    const comp = fixture.componentInstance;
+    expect(comp.dateTab()).toBe('date');
+    expect(comp.dateSubMode()).toBe('hierarchy');
+    expect(comp.dateDrillStep()).toBe('day');
+    expect(comp.selectedYear()).toBe(2026);
+    expect(comp.selectedMonth()).toBe(12);
+    expect(comp.selectedDay()).toBe(5);
   });
 });

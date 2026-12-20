@@ -2400,19 +2400,37 @@ export class TableBrowserComponent {
     this.openColumnFilterOrigin.set(null);
   }
 
-  onColumnFilterApply(colName: string, nextFilter: RowFilter | null): void {
+  onColumnFilterApply(colName: string, nextFilter: RowFilter | RowFilter[] | null): void {
     this.closeColumnFilter();
     const curr = this.activeFilters();
-    const existingIdx = curr.findIndex((f) => f.column === colName);
+    const withoutCol = curr.filter((f) => f.column !== colName);
     let next: RowFilter[];
     if (nextFilter === null) {
-      next = curr.filter((f) => f.column !== colName);
-    } else if (existingIdx >= 0) {
-      next = curr
-        .map((f, i) => (i === existingIdx ? nextFilter : f))
-        .filter((f, i) => f.column !== colName || i === existingIdx);
+      next = withoutCol;
     } else {
-      next = [...curr, nextFilter];
+      const additions = Array.isArray(nextFilter) ? nextFilter : [nextFilter];
+      if (additions.length === 0) {
+        next = withoutCol;
+      } else {
+        const existingIdx = curr.findIndex((f) => f.column === colName);
+        if (existingIdx >= 0) {
+          const before: RowFilter[] = [];
+          const after: RowFilter[] = [];
+          curr.forEach((f, i) => {
+            if (f.column === colName) {
+              return;
+            }
+            if (i < existingIdx) {
+              before.push(f);
+            } else {
+              after.push(f);
+            }
+          });
+          next = [...before, ...additions, ...after];
+        } else {
+          next = [...withoutCol, ...additions];
+        }
+      }
     }
     this.onFiltersChange(next);
   }

@@ -1025,4 +1025,37 @@ describe('TableBrowserComponent', () => {
     );
     expect(fixture.componentInstance.dataViewMode()).toBe('json');
   });
+
+  it('replaces and clears multi-bound date range filters via onColumnFilterApply', async () => {
+    const fixture = await mountBrowser();
+    const comp = fixture.componentInstance;
+
+    comp.activeFilters.set([{ column: 'status', operator: '=', values: ['active'] }]);
+    comp.onColumnFilterApply('created_at', [
+      { column: 'created_at', operator: '>=', value: '2026-12-01' },
+      { column: 'created_at', operator: '<', value: '2027-01-01' },
+    ]);
+    expect(comp.activeFilters()).toEqual([
+      { column: 'status', operator: '=', values: ['active'] },
+      { column: 'created_at', operator: '>=', value: '2026-12-01' },
+      { column: 'created_at', operator: '<', value: '2027-01-01' },
+    ]);
+
+    // Replace existing created_at range with single-day range without losing status filter
+    comp.onColumnFilterApply('created_at', [
+      { column: 'created_at', operator: '>=', value: '2026-12-20' },
+      { column: 'created_at', operator: '<', value: '2026-12-21' },
+    ]);
+    expect(comp.activeFilters()).toEqual([
+      { column: 'status', operator: '=', values: ['active'] },
+      { column: 'created_at', operator: '>=', value: '2026-12-20' },
+      { column: 'created_at', operator: '<', value: '2026-12-21' },
+    ]);
+
+    // Clearing removes all bounds for created_at
+    comp.onColumnFilterApply('created_at', null);
+    expect(comp.activeFilters()).toEqual([
+      { column: 'status', operator: '=', values: ['active'] },
+    ]);
+  });
 });
