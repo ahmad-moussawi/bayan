@@ -4,12 +4,14 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   computed,
   effect,
   inject,
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
@@ -17,12 +19,21 @@ import {
   LucideChevronLeft,
   LucideChevronRight,
   LucideCopy,
+  LucideMaximize2,
   LucideRotateCcw,
   LucideSave,
   LucideSearch,
   LucideX,
 } from '@lucide/angular';
 import { ResultColumn } from '../../core/models/database.model';
+import { ThemeService } from '../../core/services/theme.service';
+import {
+  JsonCodeEditorComponent,
+  JsonValidationResult,
+  isJsonContainerString,
+  tryFormatJson,
+  validateJsonText,
+} from '../../shared/json-code-editor.component';
 
 interface FieldDraft {
   value: string;
@@ -35,10 +46,12 @@ interface FieldDraft {
   imports: [
     CdkScrollable,
     FormsModule,
+    JsonCodeEditorComponent,
     LucideChevronLeft,
     LucideChevronRight,
     LucideCopy,
     LucideCheck,
+    LucideMaximize2,
     LucideX,
     LucideSearch,
     LucideRotateCcw,
@@ -155,7 +168,10 @@ interface FieldDraft {
           @for (item of filteredFields(); track item.column.name; let idx = $index) {
             @let draft = getDraft(item.column.name, item.raw);
             @let dirty = isFieldDirty(item.column.name);
-            <div class="px-2.5 py-1.5">
+            <div
+              data-testid="inspector-field"
+              class="group px-2.5 py-1.5"
+            >
               <div class="mb-1 flex items-center justify-between gap-1">
                 <div class="flex min-w-0 items-center gap-1">
                   <label
@@ -180,7 +196,14 @@ interface FieldDraft {
                   }
                 </div>
 
-                <div class="flex shrink-0 items-center gap-1">
+                <div
+                  data-testid="inspector-field-actions"
+                  class="flex shrink-0 items-center gap-1 transition-opacity duration-100 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+                  [class.opacity-0]="copiedKey() !== item.column.name"
+                  [class.pointer-events-none]="copiedKey() !== item.column.name"
+                  [class.opacity-100]="copiedKey() === item.column.name"
+                  [class.pointer-events-auto]="copiedKey() === item.column.name"
+                >
                   @if (!readOnly() && !item.column.isBinary) {
                     <button
                       type="button"
@@ -215,6 +238,100 @@ interface FieldDraft {
                 <div class="truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 py-1 font-mono text-[11px] text-[var(--text-muted)]">
                   {{ draft.isNull ? 'NULL' : draft.value || 'Binary' }}
                 </div>
+              } @else if (isJsonField(item.column.name)) {
+                @if (draft.isNull) {
+                  <button
+                    type="button"
+                    data-testid="inspector-json-null"
+                    (click)="!readOnly() && initJsonValueFromNull(item.column.name)"
+                    [disabled]="readOnly()"
+                    class="flex h-7 w-full items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-left font-mono text-[11px] italic text-[var(--text-muted)] hover:border-[var(--border-strong)] disabled:cursor-default disabled:hover:border-[var(--border-subtle)]"
+                  >
+                    <span>NULL</span>
+                    @if (!readOnly()) {
+                      <span class="font-sans text-[10px] not-italic opacity-0 transition-opacity group-hover:opacity-100">
+                        Click to edit JSON
+                      </span>
+                    }
+                  </button>
+                } @else {
+                  @let validation = getJsonValidation(draft.value);
+                  <div
+                    data-testid="inspector-json-field"
+                    class="overflow-hidden rounded border bg-[var(--bg-app)]"
+                    [class.border-rose-500]="!validation.valid"
+                    [class.border-[var(--accent)]]="validation.valid && dirty"
+                    [class.border-[var(--border-subtle)]]="validation.valid && !dirty"
+                  >
+                    <div class="flex items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[10px]">
+                      <div class="flex min-w-0 items-center gap-1.5">
+                        @if (validation.valid) {
+                          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"></span>
+                          <span class="font-mono font-semibold text-[var(--text-primary)]">JSON</span>
+                          @if (validation.summary) {
+                            <span class="truncate text-[var(--text-muted)]">{{ validation.summary }}</span>
+                          }
+                        } @else {
+                          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500"></span>
+                          <span class="font-semibold text-rose-600 dark:text-rose-400">Invalid JSON</span>
+                        }
+                      </div>
+                      <div class="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                        @if (!readOnly()) {
+                          <button
+                            type="button"
+                            data-testid="json-format-btn"
+                            (click)="formatJsonField(item.column.name, 2)"
+                            [disabled]="!validation.valid"
+                            title="Format JSON (2 spaces)"
+                            class="rounded px-1 py-0.5 font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                          >
+                            Format
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="json-minify-btn"
+                            (click)="formatJsonField(item.column.name)"
+                            [disabled]="!validation.valid"
+                            title="Minify JSON"
+                            class="rounded px-1 py-0.5 font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                          >
+                            Minify
+                          </button>
+                        }
+                        <button
+                          type="button"
+                          data-testid="json-expand-btn"
+                          (click)="openJsonModal(item.column.name)"
+                          title="Expand JSON editor"
+                          [attr.aria-label]="'Expand ' + item.column.name + ' JSON editor'"
+                          class="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                        >
+                          <svg lucideMaximize2 [size]="10"></svg>
+                        </button>
+                      </div>
+                    </div>
+
+                    <app-json-code-editor
+                      [value]="draft.value"
+                      [dark]="themeService.isDark()"
+                      [readOnly]="readOnly()"
+                      [ariaLabel]="item.column.name + ' JSON editor'"
+                      (valueChange)="onFieldInput(item.column.name, $event)"
+                      (commit)="onJsonCommit()"
+                      (escapeKey)="revertField(item.column.name, item.raw)"
+                    />
+
+                    @if (!validation.valid && validation.error) {
+                      <div
+                        data-testid="json-validation-error"
+                        class="border-t border-rose-500/30 bg-rose-500/10 px-2 py-1 font-mono text-[10px] text-rose-700 dark:text-rose-300"
+                      >
+                        {{ validation.error }}
+                      </div>
+                    }
+                  </div>
+                }
               } @else if (isMultilineField(item.column, draft.value)) {
                 <textarea
                   [id]="'insp-f-' + idx"
@@ -266,7 +383,8 @@ interface FieldDraft {
               <button
                 type="button"
                 (click)="commitAllChanges()"
-                [disabled]="saving()"
+                [disabled]="saving() || hasInvalidDirtyJson()"
+                [title]="hasInvalidDirtyJson() ? 'Fix invalid JSON before saving' : 'Save changes'"
                 class="inline-flex h-6 items-center gap-1 rounded bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:text-slate-950"
               >
                 <svg lucideSave [size]="11"></svg>
@@ -277,11 +395,103 @@ interface FieldDraft {
         }
       }
     </aside>
+
+    <!-- Expanded JSON Editor Modal -->
+    <dialog
+      #jsonModal
+      data-testid="json-editor-modal"
+      (close)="onJsonModalClose()"
+      class="m-auto w-full max-w-3xl overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/50"
+    >
+      @if (expandedJsonField(); as jf) {
+        <div class="flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2.5">
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="truncate font-mono text-xs font-semibold">{{ jf.column.name }}</span>
+              <span class="font-mono text-[11px] text-[var(--text-muted)]">{{ jf.column.type }}</span>
+              @if (jf.validation.valid) {
+                <span class="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                  <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                  <span>Valid JSON{{ jf.validation.summary ? ' · ' + jf.validation.summary : '' }}</span>
+                </span>
+              } @else {
+                <span class="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                  <span class="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
+                  <span>Invalid JSON</span>
+                </span>
+              }
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              @if (!readOnly()) {
+                <button
+                  type="button"
+                  (click)="formatJsonField(jf.column.name, 2)"
+                  [disabled]="!jf.validation.valid"
+                  class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+                >
+                  Format
+                </button>
+                <button
+                  type="button"
+                  (click)="formatJsonField(jf.column.name)"
+                  [disabled]="!jf.validation.valid"
+                  class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+                >
+                  Minify
+                </button>
+              }
+              <button
+                type="button"
+                (click)="copyField(jf.column.name, jf.draft)"
+                class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-elevated)]"
+              >
+                @if (copiedKey() === jf.column.name) {
+                  <svg lucideCheck [size]="11" class="text-emerald-600 dark:text-emerald-400"></svg>
+                  <span>Copied</span>
+                } @else {
+                  <svg lucideCopy [size]="11"></svg>
+                  <span>Copy</span>
+                }
+              </button>
+              <button
+                type="button"
+                (click)="closeJsonModal()"
+                class="rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 dark:text-slate-950"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+
+          <app-json-code-editor
+            [value]="jf.draft.value"
+            [dark]="themeService.isDark()"
+            [readOnly]="readOnly()"
+            [showLineNumbers]="true"
+            minHeight="18rem"
+            maxHeight="62vh"
+            [ariaLabel]="jf.column.name + ' expanded JSON editor'"
+            (valueChange)="onFieldInput(jf.column.name, $event)"
+            (commit)="closeJsonModal()"
+            (escapeKey)="closeJsonModal()"
+          />
+
+          @if (!jf.validation.valid && jf.validation.error) {
+            <div class="border-t border-rose-500/30 bg-rose-500/10 px-4 py-1.5 font-mono text-[11px] text-rose-700 dark:text-rose-300">
+              {{ jf.validation.error }}
+            </div>
+          }
+        </div>
+      }
+    </dialog>
   `,
 })
 export class RowInspectorComponent {
   private readonly clipboard = inject(Clipboard);
   private readonly destroyRef = inject(DestroyRef);
+  readonly themeService = inject(ThemeService);
+
+  private readonly jsonModalRef = viewChild<ElementRef<HTMLDialogElement>>('jsonModal');
 
   readonly columns = input.required<ResultColumn[]>();
   readonly row = input<unknown[] | null>(null);
@@ -301,12 +511,50 @@ export class RowInspectorComponent {
   readonly fieldFilter = signal('');
   readonly copiedKey = signal<string | null>(null);
   readonly drafts = signal<Record<string, FieldDraft>>({});
+  private readonly initialValues = signal<Record<string, string>>({});
+  readonly expandedJsonCol = signal<string | null>(null);
   readonly resizingWidth = signal(false);
 
+  private copyTimer: ReturnType<typeof setTimeout> | null = null;
   private dragStartX = 0;
   private dragStartWidth = 320;
   private activeResizePointerId: number | null = null;
   private activeResizeHandle: HTMLElement | null = null;
+
+  readonly jsonFields = computed<Set<string>>(() => {
+    const cols = this.columns();
+    const row = this.row();
+    const set = new Set<string>();
+    cols.forEach((col, idx) => {
+      const raw = row?.[idx];
+      if (/\bjsonb?\b/i.test(col.type)) {
+        set.add(col.name);
+      } else if (raw !== null && raw !== undefined && typeof raw === 'object') {
+        set.add(col.name);
+      } else if (typeof raw === 'string' && isJsonContainerString(raw)) {
+        set.add(col.name);
+      }
+    });
+    return set;
+  });
+
+  readonly expandedJsonField = computed(() => {
+    const colName = this.expandedJsonCol();
+    const row = this.row();
+    if (!colName || !row) {
+      return null;
+    }
+    const cols = this.columns();
+    const idx = cols.findIndex((c) => c.name === colName);
+    if (idx === -1) {
+      return null;
+    }
+    const column = cols[idx];
+    const raw = row[idx];
+    const draft = this.getDraft(colName, raw);
+    const validation = this.getJsonValidation(draft.value);
+    return { column, raw, draft, validation };
+  });
 
   readonly filteredFields = computed(() => {
     const q = this.fieldFilter().trim().toLowerCase();
@@ -324,6 +572,7 @@ export class RowInspectorComponent {
     }
     const cols = this.columns();
     const currentDrafts = this.drafts();
+    const initVals = this.initialValues();
     const changes: Record<string, string | null> = {};
 
     cols.forEach((col, idx) => {
@@ -332,7 +581,7 @@ export class RowInspectorComponent {
       }
       const raw = row[idx];
       const origIsNull = raw === null || raw === undefined;
-      const origText = origIsNull ? '' : this.rawToText(raw);
+      const origText = origIsNull ? '' : (initVals[col.name] ?? this.rawToText(raw));
       const draft = currentDrafts[col.name];
       if (!draft) {
         return;
@@ -347,15 +596,38 @@ export class RowInspectorComponent {
 
   readonly dirtyCount = computed(() => Object.keys(this.dirtyMap()).length);
 
+  readonly hasInvalidDirtyJson = computed(() => {
+    const dirty = this.dirtyMap();
+    const cols = this.columns();
+    for (const col of cols) {
+      if (!/\bjsonb?\b/i.test(col.type)) {
+        continue;
+      }
+      if (!Object.prototype.hasOwnProperty.call(dirty, col.name)) {
+        continue;
+      }
+      const nextVal = dirty[col.name];
+      if (nextVal !== null && !validateJsonText(nextVal).valid) {
+        return true;
+      }
+    }
+    return false;
+  });
+
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.activeResizePointerId = null;
       this.activeResizeHandle = null;
       this.resizingWidth.set(false);
+      if (this.copyTimer) {
+        clearTimeout(this.copyTimer);
+      }
     });
 
     effect(() => {
       this.copiedKey.set(null);
+      this.expandedJsonCol.set(null);
+      this.jsonModalRef()?.nativeElement.close?.();
       this.initDrafts(this.columns(), this.row());
     });
   }
@@ -423,18 +695,79 @@ export class RowInspectorComponent {
   private initDrafts(cols: ResultColumn[], row: unknown[] | null): void {
     if (!row) {
       this.drafts.set({});
+      this.initialValues.set({});
       return;
     }
     const next: Record<string, FieldDraft> = {};
+    const nextInit: Record<string, string> = {};
     cols.forEach((col, idx) => {
       const raw = row[idx];
       const isNull = raw === null || raw === undefined;
-      next[col.name] = {
-        isNull,
-        value: isNull ? '' : this.rawToText(raw),
-      };
+      let text = isNull ? '' : this.rawToText(raw);
+      const shouldPrettyJson =
+        !isNull &&
+        (/\bjsonb?\b/i.test(col.type) ||
+          typeof raw === 'object' ||
+          (typeof raw === 'string' && isJsonContainerString(raw)));
+      if (shouldPrettyJson) {
+        text = tryFormatJson(text, 2) ?? text;
+      }
+      next[col.name] = { isNull, value: text };
+      nextInit[col.name] = text;
     });
     this.drafts.set(next);
+    this.initialValues.set(nextInit);
+  }
+
+  isJsonField(name: string): boolean {
+    return this.jsonFields().has(name);
+  }
+
+  getJsonValidation(value: string): JsonValidationResult {
+    return validateJsonText(value);
+  }
+
+  initJsonValueFromNull(colName: string): void {
+    this.drafts.update((curr) => {
+      const prev = curr[colName];
+      const value = prev?.value?.trim() ? prev.value : '{}';
+      return {
+        ...curr,
+        [colName]: { value, isNull: false },
+      };
+    });
+  }
+
+  formatJsonField(colName: string, indent?: number): void {
+    const draft = this.drafts()[colName];
+    if (!draft || draft.isNull) {
+      return;
+    }
+    const formatted = tryFormatJson(draft.value, indent);
+    if (formatted === null) {
+      return;
+    }
+    this.onFieldInput(colName, formatted);
+  }
+
+  openJsonModal(colName: string): void {
+    this.expandedJsonCol.set(colName);
+    this.jsonModalRef()?.nativeElement.showModal?.();
+  }
+
+  closeJsonModal(): void {
+    this.jsonModalRef()?.nativeElement.close?.();
+    this.expandedJsonCol.set(null);
+  }
+
+  onJsonModalClose(): void {
+    this.expandedJsonCol.set(null);
+  }
+
+  onJsonCommit(): void {
+    if (this.dirtyCount() > 0 && !this.readOnly() && !this.saving() && !this.hasInvalidDirtyJson()) {
+      this.commitAllChanges();
+    }
   }
 
   isPK(name: string): boolean {
@@ -516,11 +849,12 @@ export class RowInspectorComponent {
     }
   }
 
-  private revertField(colName: string, raw: unknown): void {
+  revertField(colName: string, raw: unknown): void {
     const isNull = raw === null || raw === undefined;
+    const origText = isNull ? '' : (this.initialValues()[colName] ?? this.rawToText(raw));
     this.drafts.update((curr) => ({
       ...curr,
-      [colName]: { isNull, value: isNull ? '' : this.rawToText(raw) },
+      [colName]: { isNull, value: origText },
     }));
   }
 
@@ -529,6 +863,9 @@ export class RowInspectorComponent {
   }
 
   commitAllChanges(): void {
+    if (this.hasInvalidDirtyJson()) {
+      return;
+    }
     const changes = this.dirtyMap();
     if (Object.keys(changes).length === 0) {
       return;
@@ -536,10 +873,18 @@ export class RowInspectorComponent {
     this.saveChanges.emit(changes);
   }
 
+  private markCopied(key: string): void {
+    this.copiedKey.set(key);
+    if (this.copyTimer) {
+      clearTimeout(this.copyTimer);
+    }
+    this.copyTimer = setTimeout(() => this.copiedKey.set(null), 1500);
+  }
+
   copyField(colName: string, draft: FieldDraft): void {
     const text = draft.isNull ? 'NULL' : draft.value;
     this.clipboard.copy(text);
-    this.copiedKey.set(colName);
+    this.markCopied(colName);
   }
 
   copyRowJSON(): void {
@@ -553,6 +898,6 @@ export class RowInspectorComponent {
       obj[col.name] = row[i] ?? null;
     });
     this.clipboard.copy(JSON.stringify(obj, null, 2));
-    this.copiedKey.set('__row__');
+    this.markCopied('__row__');
   }
 }
