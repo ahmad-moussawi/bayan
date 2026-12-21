@@ -93,6 +93,11 @@ func (a *DesktopApp) Version() string {
 	return version.Version
 }
 
+// Commit returns the embedded Bayan git commit hash.
+func (a *DesktopApp) Commit() string {
+	return version.Commit
+}
+
 // Close shuts down active database sessions and dev API listeners cleanly.
 func (a *DesktopApp) Close() {
 	if a == nil {

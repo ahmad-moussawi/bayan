@@ -109,6 +109,13 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
 
+      - name: Resolve build metadata
+        id: build-meta
+        shell: bash
+        run: |
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push image
         uses: docker/build-push-action@v6
         with:
@@ -119,7 +126,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ github.ref_name }}
-            COMMIT=${{ github.sha }}
+            COMMIT=${{ steps.build-meta.outputs.commit }}
+            BUILD_DATE=${{ steps.build-meta.outputs.build_date }}
 
   desktop-release:
     needs: release
@@ -141,6 +149,30 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+
+      - name: Sync build metadata and Wails productVersion
+        id: build-meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          PRODUCT_VERSION="$(printf '%s' "${{ github.ref_name }}" | sed -nE 's/^v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')"
+          if [[ -z "$PRODUCT_VERSION" ]]; then
+            PRODUCT_VERSION="0.1.0"
+          fi
+          node -e '
+            const fs = require("fs");
+            const path = "desktop/wails.json";
+            const data = JSON.parse(fs.readFileSync(path, "utf8"));
+            data.info.productVersion = process.argv[1];
+            fs.writeFileSync(path, JSON.stringify(data, null, 2) + "\n");
+          ' "$PRODUCT_VERSION"
+          {
+            echo "commit=${COMMIT}"
+            echo "build_date=${BUILD_DATE}"
+            echo "product_version=${PRODUCT_VERSION}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build and sync frontend assets (Unix)
         if: runner.os != 'Windows'
@@ -186,7 +218,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: desktop
         run: |
-          wails build -s -skipbindings -tags webkit2_41 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
+          wails build -s -skipbindings -tags webkit2_41 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }} -X bayan/internal/version.Commit=${{ steps.build-meta.outputs.commit }} -X bayan/internal/version.BuildDate=${{ steps.build-meta.outputs.build_date }}"
           mkdir -p dist-pkg
           cp build/bin/Bayan dist-pkg/bayan-desktop
           cp build/linux/bayan.desktop dist-pkg/bayan.desktop
@@ -198,7 +230,7 @@ jobs:
         working-directory: desktop
         shell: pwsh
         run: |
-          wails build -s -skipbindings -nsis -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
+          wails build -s -skipbindings -nsis -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }} -X bayan/internal/version.Commit=${{ steps.build-meta.outputs.commit }} -X bayan/internal/version.BuildDate=${{ steps.build-meta.outputs.build_date }}"
           Copy-Item build/bin/Bayan.exe "../bayan-desktop_${{ github.ref_name }}_windows_amd64.exe"
           Copy-Item build/bin/Bayan-amd64-installer.exe "../bayan-desktop_${{ github.ref_name }}_windows_amd64-setup.exe"
 
@@ -218,11 +250,11 @@ jobs:
             rm -rf "$stage"
           }
 
-          wails build -s -skipbindings -platform darwin/arm64 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
+          wails build -s -skipbindings -platform darwin/arm64 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }} -X bayan/internal/version.Commit=${{ steps.build-meta.outputs.commit }} -X bayan/internal/version.BuildDate=${{ steps.build-meta.outputs.build_date }}"
           make_dmg arm64
           rm -rf build/bin/Bayan.app
 
-          wails build -s -skipbindings -platform darwin/amd64 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }}"
+          wails build -s -skipbindings -platform darwin/amd64 -ldflags="-s -w -X bayan/internal/version.Version=${{ github.ref_name }} -X bayan/internal/version.Commit=${{ steps.build-meta.outputs.commit }} -X bayan/internal/version.BuildDate=${{ steps.build-meta.outputs.build_date }}"
           make_dmg amd64
 
       - name: Upload desktop artifacts to GitHub Release

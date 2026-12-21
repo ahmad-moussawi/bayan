@@ -17,6 +17,7 @@ import (
 	_ "bayan/internal/db/mysql"
 	_ "bayan/internal/db/sqlite"
 	"bayan/internal/session"
+	"bayan/internal/version"
 )
 
 func testLogger() *slog.Logger {
@@ -61,6 +62,12 @@ func TestAPIHealthAndConfig(t *testing.T) {
 		if body.Status != "ok" {
 			t.Errorf("status = %q, want ok", body.Status)
 		}
+		if body.Version != version.Version {
+			t.Errorf("version = %q, want %q", body.Version, version.Version)
+		}
+		if body.Commit != version.Commit {
+			t.Errorf("commit = %q, want %q", body.Commit, version.Commit)
+		}
 	})
 
 	t.Run("GET /api/v1/config", func(t *testing.T) {
@@ -78,6 +85,15 @@ func TestAPIHealthAndConfig(t *testing.T) {
 		}
 		if body.Mode != config.ModeLocal {
 			t.Errorf("mode = %q, want local", body.Mode)
+		}
+		if body.Version != version.Version {
+			t.Errorf("version = %q, want %q", body.Version, version.Version)
+		}
+		if body.Commit != version.Commit {
+			t.Errorf("commit = %q, want %q", body.Commit, version.Commit)
+		}
+		if body.BuildDate != version.BuildDate {
+			t.Errorf("buildDate = %q, want %q", body.BuildDate, version.BuildDate)
 		}
 		if !slices.Contains(body.SupportedEngines, "mysql") || !slices.Contains(body.SupportedEngines, "mariadb") {
 			t.Errorf("supportedEngines = %v, expected mysql and mariadb", body.SupportedEngines)

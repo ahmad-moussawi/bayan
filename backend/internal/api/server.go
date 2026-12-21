@@ -19,12 +19,15 @@ import (
 type healthResponse struct {
 	Status  string `json:"status"`
 	Version string `json:"version"`
+	Commit  string `json:"commit,omitempty"`
 }
 
 type configResponse struct {
 	Mode               string                `json:"mode"`
 	ReadOnly           bool                  `json:"readOnly"`
 	Version            string                `json:"version"`
+	Commit             string                `json:"commit,omitempty"`
+	BuildDate          string                `json:"buildDate,omitempty"`
 	Desktop            bool                  `json:"desktop,omitempty"`
 	DevAPIEnabled      bool                  `json:"devApiEnabled"`
 	ConnectionsStorage string                `json:"connectionsStorage"`
@@ -86,6 +89,7 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 		writeJSON(w, http.StatusOK, healthResponse{
 			Status:  "ok",
 			Version: version.Version,
+			Commit:  version.Commit,
 		})
 	})
 
@@ -98,6 +102,8 @@ func NewHandlerWithOptions(cfg *config.Config, sessions *session.Manager, opts H
 			Mode:               cfg.Mode,
 			ReadOnly:           cfg.ReadOnly,
 			Version:            version.Version,
+			Commit:             version.Commit,
+			BuildDate:          version.BuildDate,
 			Desktop:            opts.Desktop != nil,
 			DevAPIEnabled:      cfg.DevAPIEnabled(),
 			ConnectionsStorage: connectionsStorage,

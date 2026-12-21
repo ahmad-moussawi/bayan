@@ -46,6 +46,8 @@ export interface AppConfig {
   mode: 'local' | 'server';
   readOnly: boolean;
   version: string;
+  commit?: string;
+  buildDate?: string;
   desktop?: boolean;
   devApiEnabled?: boolean;
   connectionsStorage?: 'file' | 'browser';
@@ -57,4 +59,5 @@ export interface AppConfig {
 export interface HealthResponse {
   status: string;
   version: string;
+  commit?: string;
 }

@@ -340,6 +340,12 @@ const MENU_POSITIONS: ConnectedPosition[] = [
               <dt class="text-[var(--text-muted)]">Version</dt>
               <dd class="font-mono">{{ configService.config()?.version || 'dev' }}</dd>
             </div>
+            @if (commitHash(); as commit) {
+              <div class="flex justify-between">
+                <dt class="text-[var(--text-muted)]">Commit</dt>
+                <dd class="font-mono">{{ commit }}</dd>
+              </div>
+            }
             <div class="flex justify-between">
               <dt class="text-[var(--text-muted)]">Mode</dt>
               <dd class="font-mono uppercase">{{ configService.config()?.mode || 'local' }}</dd>
@@ -424,6 +430,10 @@ export class MenuBarComponent {
   readonly aboutMode = signal<'about' | 'shortcuts'>('about');
 
   readonly isReadOnly = computed(() => this.authService.session()?.readOnly ?? true);
+  readonly commitHash = computed(() => {
+    const commit = this.configService.config()?.commit?.trim();
+    return commit && commit !== 'none' ? commit : null;
+  });
   readonly canCloseActiveTab = computed(() => {
     const id = this.workspace.activeTabId();
     return !!id && this.workspace.canCloseTab(id);

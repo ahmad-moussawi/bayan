@@ -102,6 +102,11 @@ func main() {
 		appMenu.Append(menu.WindowMenu())
 	}
 
+	aboutVersion := desktopApp.Version()
+	if commit := desktopApp.Commit(); commit != "" && commit != "none" {
+		aboutVersion = fmt.Sprintf("%s (%s)", aboutVersion, commit)
+	}
+
 	err = wails.Run(&options.App{
 		Title:     "Bayan",
 		Width:     1320,
@@ -126,7 +131,7 @@ func main() {
 			DisableEscapeExitsFullscreen: true,
 			About: &mac.AboutInfo{
 				Title:   "Bayan",
-				Message: fmt.Sprintf("Modern MySQL, MariaDB, PostgreSQL & SQLite IDE\nVersion %s", desktopApp.Version()),
+				Message: fmt.Sprintf("Modern MySQL, MariaDB, PostgreSQL & SQLite IDE\nVersion %s", aboutVersion),
 				Icon:    appIcon,
 			},
 		},
